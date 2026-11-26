@@ -92,6 +92,130 @@ function lineAndColumn(text: string, offset: number): string {
   return `line ${before.length}, column ${before[before.length - 1].length + 1}`;
 }
 
+function findJsonErrorPosition(text: string): number | undefined {
+  let index = text.charCodeAt(0) === 0xfeff ? 1 : 0;
+  let errorPosition: number | undefined;
+  const fail = (position = index) => {
+    errorPosition = position;
+    return false;
+  };
+  const whitespace = () => {
+    while (text[index] === " " || text[index] === "\t" || text[index] === "\n" || text[index] === "\r") index++;
+  };
+  const string = (): boolean => {
+    if (text[index] !== '"') return fail();
+    index++;
+    while (index < text.length) {
+      const code = text.charCodeAt(index);
+      if (code === 0x22) {
+        index++;
+        return true;
+      }
+      if (code < 0x20) return fail();
+      if (code === 0x5c) {
+        index++;
+        const escaped = text[index];
+        if (escaped === "u") {
+          for (let digit = 1; digit <= 4; digit++) {
+            if (!/[0-9a-f]/i.test(text[index + digit] ?? "")) return fail(index + digit);
+          }
+          index += 5;
+        } else if (escaped === '"' || escaped === "\\" || escaped === "/" || (escaped !== undefined && "bfnrt".includes(escaped))) {
+          index++;
+        } else {
+          return fail(index);
+        }
+      } else {
+        index++;
+      }
+    }
+    return fail(text.length);
+  };
+  const value = (): boolean => {
+    const character = text[index];
+    if (character === '"') return string();
+    if (character === "{") {
+      index++;
+      whitespace();
+      if (text[index] === "}") {
+        index++;
+        return true;
+      }
+      while (true) {
+        if (!string()) return false;
+        whitespace();
+        if (text[index] !== ":") return fail();
+        index++;
+        whitespace();
+        if (!value()) return false;
+        whitespace();
+        if (text[index] === "}") {
+          index++;
+          return true;
+        }
+        if (text[index] !== ",") return fail();
+        index++;
+        whitespace();
+      }
+    }
+    if (character === "[") {
+      index++;
+      whitespace();
+      if (text[index] === "]") {
+        index++;
+        return true;
+      }
+      while (true) {
+        if (!value()) return false;
+        whitespace();
+        if (text[index] === "]") {
+          index++;
+          return true;
+        }
+        if (text[index] !== ",") return fail();
+        index++;
+        whitespace();
+      }
+    }
+    if (character === "t" || character === "f" || character === "n") {
+      const literal = character === "t" ? "true" : character === "f" ? "false" : "null";
+      for (const expected of literal) {
+        if (text[index] !== expected) return fail();
+        index++;
+      }
+      return true;
+    }
+    if (character === "-" || (character >= "0" && character <= "9")) {
+      if (text[index] === "-") index++;
+      if (text[index] === "0") {
+        index++;
+      } else if (text[index] >= "1" && text[index] <= "9") {
+        while (text[index] >= "0" && text[index] <= "9") index++;
+      } else {
+        return fail();
+      }
+      if (text[index] === ".") {
+        index++;
+        if (!(text[index] >= "0" && text[index] <= "9")) return fail();
+        while (text[index] >= "0" && text[index] <= "9") index++;
+      }
+      if (text[index] === "e" || text[index] === "E") {
+        index++;
+        if (text[index] === "+" || text[index] === "-") index++;
+        if (!(text[index] >= "0" && text[index] <= "9")) return fail();
+        while (text[index] >= "0" && text[index] <= "9") index++;
+      }
+      return true;
+    }
+    return fail();
+  };
+
+  whitespace();
+  if (!value()) return errorPosition;
+  whitespace();
+  return index === text.length ? undefined : index;
+}
+
 /** The file as saved, validated. A missing file is an empty config. */
 function readStored(path: string): StoredFile {
   let text: string;
@@ -105,12 +229,14 @@ function readStored(path: string): StoredFile {
   if (!text.trim()) return {};
 
   let raw: unknown;
+  const jsonText = text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
   try {
-    raw = JSON.parse(text);
+    raw = JSON.parse(jsonText);
   } catch (error) {
     // V8's message can quote part of the file, which may hold a key. Keep only the position.
     const position = /position (\d+)/.exec(String((error as Error).message))?.[1];
-    const where = position ? ` at ${lineAndColumn(text, Number(position))}` : "";
+    const offset = position === undefined ? findJsonErrorPosition(text) : Number(position) + (jsonText === text ? 0 : 1);
+    const where = offset === undefined ? "" : ` at ${lineAndColumn(text, offset)}`;
     throw new ConfigError(`The config file ${path} is not valid JSON${where}.`);
   }
   const parsed = storedConfigSchema.safeParse(raw);

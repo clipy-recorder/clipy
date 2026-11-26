@@ -1,7 +1,7 @@
 import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ConfigError, configPath, loadConfig, presetProvider, saveConfig, type ModelPreset } from "../src/index.js";
 
 let dir: string;
@@ -31,6 +31,17 @@ function errorOf(fn: () => unknown): ConfigError {
     return error as ConfigError;
   }
   throw new Error("expected a ConfigError");
+}
+
+function errorWithoutV8Position(fn: () => unknown): ConfigError {
+  const parse = vi.spyOn(JSON, "parse").mockImplementation(() => {
+    throw new SyntaxError("Unexpected token");
+  });
+  try {
+    return errorOf(fn);
+  } finally {
+    parse.mockRestore();
+  }
 }
 
 describe("configPath", () => {
@@ -277,6 +288,25 @@ describe("a malformed file", () => {
     expect(error.message).toMatch(/not valid JSON at line 2, column \d+/);
     expect(error.message).not.toContain("sk-secret-123");
     expect(error.stack ?? "").not.toContain("sk-secret-123");
+  });
+
+  it("locates an unquoted value when V8 omits the position without exposing it", () => {
+    writeConfig('{\n  "model": { "preset": "openai", "apiKey": sk-or-123 }\n}');
+    const error = errorWithoutV8Position(() => loadConfig(env));
+    expect(error.message).toContain("not valid JSON at line 2, column 44");
+    expect(error.message).not.toContain("sk-or-123");
+  });
+
+  it("locates a single-quoted string when V8 omits the position", () => {
+    writeConfig("{\n  \"model\": { \"preset\": 'deepgram' }\n}");
+    const error = errorWithoutV8Position(() => loadConfig(env));
+    expect(error.message).toContain("not valid JSON at line 2, column 24");
+    expect(error.message).not.toContain("deepgram");
+  });
+
+  it("accepts a UTF-8 BOM before JSON", () => {
+    writeConfig('\uFEFF{"model":{"preset":"openai","apiKey":"test"}}');
+    expect(loadConfig(env).modelPreset).toBe("openai");
   });
 
   it("names the bad field", () => {
