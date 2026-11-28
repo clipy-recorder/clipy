@@ -113,23 +113,29 @@ export async function chatJSON<T = unknown>(opts: ChatOptions): Promise<{ parsed
     // Rules only. The planner's schema accepts an empty list.
     return { parsed: { moments: [] } as T, raw: { text: "" } };
   }
-  const res = await fetch(`${provider.baseUrl.replace(/\/+$/, "")}/chat/completions`, {
-    method: "POST",
-    redirect: "error",
-    signal: opts.signal,
-    headers: {
-      "Content-Type": "application/json",
-      ...(provider.apiKey ? { Authorization: `Bearer ${provider.apiKey}` } : {}),
-      ...provider.headers,
-    },
-    body: JSON.stringify({
-      model: provider.model,
-      messages: opts.messages,
-      temperature: opts.temperature,
-      max_tokens: opts.maxTokens,
-      response_format: { type: "json_object" },
-    }),
-  });
+  const post = (body: Record<string, unknown>) =>
+    fetch(`${provider.baseUrl.replace(/\/+$/, "")}/chat/completions`, {
+      method: "POST",
+      redirect: "error",
+      signal: opts.signal,
+      headers: {
+        "Content-Type": "application/json",
+        ...(provider.apiKey ? { Authorization: `Bearer ${provider.apiKey}` } : {}),
+        ...provider.headers,
+      },
+      body: JSON.stringify(body),
+    });
+  const request = {
+    model: provider.model,
+    messages: opts.messages,
+    response_format: { type: "json_object" },
+  };
+  let res = await post({ ...request, temperature: opts.temperature, max_tokens: opts.maxTokens });
+  if (res.status === 400 && (await rejectsSamplingParams(res))) {
+    // OpenAI reasoning models (gpt-5, o-series) refuse `max_tokens` and any
+    // non-default `temperature`. Ask once more the way they accept.
+    res = await post({ ...request, max_completion_tokens: opts.maxTokens });
+  }
   if (!res.ok) {
     // The body can echo the transcript, so it is not included in the message.
     throw new LLMError({
@@ -182,6 +188,32 @@ export const MODEL_ERROR = {
   unparseable: "Model provider JSON parse failed",
   tooLarge: "Model provider answer was too large",
 } as const;
+
+/** Largest HTTP 400 body read to see which parameter the provider refused. */
+const MAX_ERROR_BYTES = 64 * 1024;
+
+/**
+ * Did a 400 answer refuse `max_tokens` or `temperature`? OpenAI names the
+ * parameter in `error.param` and in the message. Only that is looked at: the
+ * body can echo the transcript, so it never reaches an error message.
+ */
+async function rejectsSamplingParams(res: Response): Promise<boolean> {
+  let text: string;
+  try {
+    text = await readCapped(res, MAX_ERROR_BYTES);
+  } catch {
+    return false;
+  }
+  let error: { param?: unknown; message?: unknown } | undefined;
+  try {
+    error = (JSON.parse(text) as { error?: typeof error } | null)?.error;
+  } catch {
+    return false;
+  }
+  if (!error || typeof error !== "object") return false;
+  if (error.param === "max_tokens" || error.param === "temperature") return true;
+  return typeof error.message === "string" && /'(max_tokens|temperature)'/.test(error.message);
+}
 
 async function readCapped(res: Response, maxBytes: number): Promise<string> {
   const tooLarge = () => new LLMError({ message: MODEL_ERROR.tooLarge, transient: false, upstreamStatus: res.status });
