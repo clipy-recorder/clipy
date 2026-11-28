@@ -48,7 +48,11 @@ export async function checkCapture(platform: Platform = currentPlatform(), opts:
   }
   const devicesText = devices.stdout + devices.stderr;
   const encoders = await run(ffmpeg, ["-hide_banner", "-encoders"], env);
-  if (!pickH264Encoder(encoders.stdout + encoders.stderr, platform)) {
+
+   if (encoders.status === null) {
+    problems.push(`ffmpeg at ${ffmpeg} could not list encoders`);
+    hints.push(INSTALL_FFMPEG[platform]);
+  } else if (!pickH264Encoder(encoders.stdout + encoders.stderr, platform)) {
     problems.push("this ffmpeg has no H.264 encoder (libx264)");
     hints.push(INSTALL_FFMPEG[platform]);
   }
