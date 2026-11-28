@@ -4,7 +4,7 @@
  * installed and PowerShell on Windows. Parsers are pure and unit tested.
  */
 import { encodePowerShell, windowsScreensScript } from "./scripts.js";
-import { currentPlatform, ffmpegPath, realRunner, type Runner } from "./proc.js";
+import { currentPlatform, ffmpegPath, findExecutable, realRunner, type Runner } from "./proc.js";
 import { xEnv } from "./xauth.js";
 import type { CaptureSource, Platform } from "./types.js";
 import type { Rect } from "./ffmpegArgs.js";
@@ -174,13 +174,14 @@ export async function listAvfoundation(run: Runner = realRunner, env: NodeJS.Pro
 export function parseDshowAudioDevices(text: string): string[] {
   const out: string[] = [];
   let legacyAudio = false;
-  for (const line of text.split("\n")) {
+  for (const line of text.split(/\r?\n/)) {
     if (/DirectShow audio devices/i.test(line)) legacyAudio = true;
     else if (/DirectShow video devices/i.test(line)) legacyAudio = false;
     if (/Alternative name/i.test(line)) continue;
-    const tagged = /\]\s+"(.+)"\s+\((audio|video|none)\)\s*$/.exec(line);
+    const tagged = /\]\s+"(.+)"\s+\(([^()]+)\)\s*$/.exec(line);
     if (tagged) {
-      if (tagged[2] === "audio") out.push(tagged[1]);
+      const types = tagged[2].split(",").map((t) => t.trim().toLowerCase());
+      if (types.includes("audio")) out.push(tagged[1]);
       continue;
     }
     const legacy = /\]\s+"(.+)"\s*$/.exec(line);
@@ -215,7 +216,8 @@ export function parseScreensLine(text: string): ScreenInfo[] {
 }
 
 export async function windowsScreens(run: Runner = realRunner, env: NodeJS.ProcessEnv = process.env): Promise<ScreenInfo[]> {
-  const r = await run("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", encodePowerShell(windowsScreensScript())], env);
+  const powershell = findExecutable("powershell.exe", "win32", env) ?? findExecutable("pwsh.exe", "win32", env) ?? "powershell.exe";
+  const r = await run(powershell, ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", encodePowerShell(windowsScreensScript())], env);
   return r.status === 0 ? primaryFirst(parseScreensLine(r.stdout)) : [];
 }
 
@@ -233,15 +235,57 @@ export async function listDshowAudio(run: Runner = realRunner, env: NodeJS.Proce
 }
 
 // ---------------------------------------------------------------------------
+// Microphones
+// ---------------------------------------------------------------------------
+
+/**
+ * `pactl list short sources`: `0\talsa_input.pci-0000_00_1f.3.analog-stereo\tmodule-alsa-card.c\ts16le 2ch 44100Hz\tSUSPENDED`.
+ * `.monitor` sources are the sound an output is playing, not a microphone.
+ */
+export function parsePactlSources(text: string): string[] {
+  const out: string[] = [];
+  for (const line of text.split(/\r?\n/)) {
+    const name = line.split("\t")[1]?.trim();
+    if (!name || name.endsWith(".monitor") || out.includes(name)) continue;
+    out.push(name);
+  }
+  return out;
+}
+
+/**
+ * Names that `startCapture({ microphone })` accepts: avfoundation audio
+ * devices on macOS, dshow audio devices on Windows, PulseAudio sources on
+ * Linux (or ALSA's `default` when PulseAudio cannot be asked).
+ */
+export async function listMicrophones(platform: Platform = currentPlatform(), opts: Omit<ListOptions, "xDisplay"> = {}): Promise<string[]> {
+  const run = opts.run ?? realRunner;
+  const env = opts.env ?? process.env;
+  if (platform === "linux") {
+    const r = await run("pactl", ["list", "short", "sources"], env);
+    const names = r.status === 0 ? parsePactlSources(r.stdout) : [];
+    return names.length > 0 ? names : ["default"];
+  }
+  if (platform === "darwin") {
+    const devices = await listAvfoundation(run, env);
+    return unique(devices?.audio.map((d) => d.name) ?? []);
+  }
+  return unique(await listDshowAudio(run, env));
+}
+
+function unique(names: string[]): string[] {
+  return [...new Set(names)];
+}
+
+// ---------------------------------------------------------------------------
 // Source ids
 // ---------------------------------------------------------------------------
 
 export type ParsedSource = { kind: "display"; index: number } | { kind: "window"; id: number };
 
-/** "display:0" / "0" / "window:0x1a00003". */
+/** "display:0" / "0" / "window:0x1a00003". Prefixes and hex digits are read in any case. */
 export function parseSourceId(id: string | undefined): ParsedSource {
   if (id === undefined || id === "" || id === "main") return { kind: "display", index: 0 };
-  const display = /^(?:display:)?(\d+)$/.exec(id);
+  const display = /^(?:display:)?(\d+)$/i.exec(id);
   if (display) return { kind: "display", index: Number(display[1]) };
   const window = /^window:(0x[0-9a-f]+|\d+)$/i.exec(id);
   if (window) return { kind: "window", id: window[1].startsWith("0x") || window[1].startsWith("0X") ? parseInt(window[1], 16) : Number(window[1]) };
