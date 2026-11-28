@@ -443,6 +443,18 @@ describe("saveConfig", () => {
     expect(loadConfig(env).model).toBeNull();
   });
 
+  it("keeps a $schema key, so an editor still checks the file after a save", () => {
+    const $schema = "https://raw.githubusercontent.com/clipy-recorder/clipy/main/packages/config/config.schema.json";
+    writeConfig({ $schema, transcription: { kind: "local" } });
+    saveConfig({ model: { preset: "ollama" } }, env);
+    expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({
+      $schema,
+      version: 1,
+      model: { preset: "ollama" },
+      transcription: { kind: "local" },
+    });
+  });
+
   it("refuses an invalid patch without touching the file", () => {
     saveConfig({ model: { preset: "openrouter", apiKey: "sk-or" } }, env);
     const before = readFileSync(file, "utf8");

@@ -1,0 +1,196 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://raw.githubusercontent.com/clipy-recorder/clipy/main/packages/config/config.schema.json",
+  "title": "Clipy Local config.json",
+  "description": "Settings for Clipy Local: which model provider picks spoken moments and how recordings are transcribed.",
+  "type": "object",
+  "additionalProperties": {},
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "description": "The JSON Schema editors use to check this file."
+    },
+    "version": {
+      "type": "number",
+      "const": 1
+    },
+    "model": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "preset": {
+              "type": "string",
+              "enum": [
+                "openrouter",
+                "openai",
+                "gemini",
+                "groq",
+                "ollama",
+                "lmstudio",
+                "custom"
+              ],
+              "description": "Which provider. `custom` is any other OpenAI-compatible endpoint."
+            },
+            "apiKey": {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "\\S",
+              "description": "Required for openrouter, openai, gemini and groq."
+            },
+            "model": {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "\\S",
+              "description": "Defaults per preset; required for ollama, lmstudio and custom."
+            },
+            "baseUrl": {
+              "type": "string",
+              "pattern": "^\\s*[Hh][Tt][Tt][Pp][Ss]?:",
+              "description": "Required for custom. For a preset, replaces its URL (for example Ollama on another host)."
+            }
+          },
+          "required": [
+            "preset"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "The provider that reads the transcript for spoken cues. Absent or null means rules only, and nothing leaves the machine."
+    },
+    "transcription": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "none"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false,
+          "description": "Recordings are not transcribed."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "local"
+            },
+            "model": {
+              "type": "string",
+              "enum": [
+                "english-fast",
+                "multilingual"
+              ]
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false,
+          "description": "On this machine. `english-fast` (the default) or `multilingual`."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "openai",
+                "groq"
+              ]
+            },
+            "apiKey": {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "\\S"
+            },
+            "model": {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "\\S",
+              "description": "Defaults per service."
+            }
+          },
+          "required": [
+            "kind",
+            "apiKey"
+          ],
+          "additionalProperties": false,
+          "description": "OpenAI or Groq with your key, at their usual endpoint."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "openai-compatible"
+            },
+            "baseUrl": {
+              "type": "string",
+              "pattern": "^\\s*[Hh][Tt][Tt][Pp][Ss]?:",
+              "description": "The endpoint's base URL."
+            },
+            "apiKey": {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "\\S"
+            },
+            "model": {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "\\S"
+            }
+          },
+          "required": [
+            "kind",
+            "baseUrl",
+            "model"
+          ],
+          "additionalProperties": false,
+          "description": "Any other OpenAI-compatible transcription endpoint."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "deepgram",
+                "assemblyai",
+                "elevenlabs",
+                "gemini"
+              ]
+            },
+            "apiKey": {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "\\S"
+            },
+            "model": {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "\\S",
+              "description": "Defaults per service."
+            }
+          },
+          "required": [
+            "kind",
+            "apiKey"
+          ],
+          "additionalProperties": false,
+          "description": "A hosted service that needs only your key."
+        }
+      ],
+      "description": "How recordings are transcribed. Defaults to the local \"English, fast\" model."
+    }
+  }
+}
