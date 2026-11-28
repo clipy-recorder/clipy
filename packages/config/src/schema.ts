@@ -73,6 +73,9 @@ export interface StoredConfig {
 const HTTP_URL_MESSAGE = "must be an http:// or https:// URL";
 
 export function isHttpUrl(value: string): boolean {
+  if (!/^https?:\/\//i.test(value.trim())) {
+    return false;
+  }
   try {
     const url = new URL(value);
     return url.protocol === "http:" || url.protocol === "https:";
