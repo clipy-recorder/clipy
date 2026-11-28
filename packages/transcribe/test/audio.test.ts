@@ -3,7 +3,7 @@ import { readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
-import { detectSilences, extractAudio, readWavInfo, readWavSlice } from "../src/audio.js";
+import { detectSilences, extractAudio, probeMedia, readWavInfo, readWavSlice } from "../src/audio.js";
 import { transcribe } from "../src/index.js";
 import { tempDir } from "./helpers.js";
 
@@ -11,6 +11,7 @@ const dir = tempDir();
 const video = join(dir, "clip.mp4");
 const gappy = join(dir, "gappy.m4a");
 const silentVideo = join(dir, "silent.mp4");
+const misleadingTitleVideo = join(dir, "misleading-title.mkv");
 
 function ff(args: string[]) {
   execFileSync("ffmpeg", ["-hide_banner", "-loglevel", "error", "-y", ...args]);
@@ -28,6 +29,20 @@ beforeAll(() => {
     "-c:a", "aac", gappy,
   ]);
   ff(["-f", "lavfi", "-i", "color=c=red:s=64x64:d=1", "-c:v", "libx264", "-pix_fmt", "yuv420p", silentVideo]);
+  // A title with a fake Duration marker must not override the real header duration.
+  ff([
+    "-f", "lavfi", "-i", "color=c=blue:s=64x64:r=10:d=1",
+    "-c:v", "mpeg4", "-metadata", "title=Demo - Duration: 00:42:00.00",
+    misleadingTitleVideo,
+  ]);
+});
+
+describe("probeMedia", () => {
+  it("reads the container duration instead of a Duration timestamp embedded in metadata", async () => {
+    const result = await probeMedia(misleadingTitleVideo);
+    expect(result.hasAudio).toBe(false);
+    expect(result.durationSec).toBeCloseTo(1, 1);
+  });
 });
 
 describe("extractAudio", () => {
@@ -77,6 +92,11 @@ describe("detectSilences", () => {
 });
 
 describe("transcribe with transcription off", () => {
+  it("uses the real duration even when the media title contains a fake duration", async () => {
+    const result = await transcribe(misleadingTitleVideo, { kind: "none" });
+    expect(result.gaps).toEqual([{ startMs: 0, endMs: 1000, reason: "transcription off" }]);
+  });
+
   it("returns no segments and one gap over the file, and cleans up its temp folder", async () => {
     const prevTmp = process.env.TMPDIR;
     const scratch = tempDir();
