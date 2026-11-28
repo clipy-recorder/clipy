@@ -88,6 +88,41 @@ Clipy uses, so both pick moments the same way. Propose changes to it in a
 pull request as usual; a maintainer applies the change at its source so the
 next sync keeps it.
 
+## Troubleshooting setup
+
+**`corepack enable` fails with `EPERM: operation not permitted` (Windows).**
+Node.js is installed under `C:\Program Files`, and Corepack cannot write there
+without administrator rights. Either run the terminal as Administrator, or skip
+Corepack and install pnpm yourself with the version from `packageManager` in
+`package.json`:
+
+```bash
+npm install -g pnpm@10.18.0
+```
+
+**`pnpm` is not recognized.**
+Close and reopen the terminal after installing it. If it is still missing,
+check that the npm global folder is on your `PATH` (`npm config get prefix`).
+
+**PowerShell says running scripts is disabled** (`pnpm.ps1 cannot be loaded`).
+PowerShell blocks `.ps1` files by default. Either allow them for your user:
+
+```powershell
+Set-ExecutionPolicy -Scope CurrentUser -ExecutionPolicy RemoteSigned
+```
+
+or run `pnpm.cmd` instead of `pnpm`, or use Command Prompt.
+
+**Corepack asks to download pnpm the first time.**
+Answer `y`. It downloads the exact version the repository pins.
+
+**Install or tests fail on an older Node.js.**
+Check `node --version`. The packages need Node.js 20.19 or newer.
+
+**Only changing plugins?**
+`node scripts/plugin-pins.test.mjs` (the same as `pnpm test:plugins`) needs
+nothing but Node.js, so you can run it before pnpm is working.
+
 ## Desktop app
 
 You need Rust 1.88 or newer, Node.js 20.19 or newer and pnpm. On macOS, Xcode or
