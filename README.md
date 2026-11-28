@@ -20,6 +20,10 @@
 	<a href="CONTRIBUTING.md">Contribute</a>
 	 |
 	<a href="https://clipy.online">Website</a>
+	 |
+	<a href="https://apps.apple.com/in/app/clipy-ai-screen-recorder/id6836756677">iPhone & iPad</a>
+	 |
+	<a href="https://play.google.com/store/apps/details?id=online.clipy.android">Android</a>
 </p>
 
 <p align="center">
@@ -171,13 +175,12 @@ agent the [agent-readable version](https://clipy.online/video/f8lshuommnk5.arec)
 
 | App | Get it |
 | --- | --- |
-| Desktop app for macOS and Windows | [clipy.online/download](https://clipy.online/download), or build it from this repository (below) |
+| Desktop app for macOS and Windows | [Download Clipy](https://clipy.online/download), or build it from this repository |
 | Chrome extension | [Chrome Web Store](https://chromewebstore.google.com/detail/clipy-screen-recorder-for/kpoeghpnpjdaglohmnemgkljahinendl) |
-| iPhone, iPad and Android | [clipy.online/download](https://clipy.online/download) |
+| iPhone and iPad | [Download on the App Store](https://apps.apple.com/in/app/clipy-ai-screen-recorder/id6836756677) |
+| Android | [Get it on Google Play](https://play.google.com/store/apps/details?id=online.clipy.android) |
 | Command line (macOS, Windows, Linux) | `npm i -g @clipy/cli` |
-| In the browser, nothing to install | [clipy.online](https://clipy.online) |
-
-The full product docs live at [clipy.online/docs](https://clipy.online/docs).
+| Web app | [Use Clipy in your browser](https://clipy.online) |
 
 ## Record with the Clipy app
 
