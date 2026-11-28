@@ -191,20 +191,22 @@ impl TalkTracker {
     }
 
     pub(crate) fn update(&mut self, keys: TalkKeys, now_ms: u64) -> Option<TalkAction> {
-        if self.active.is_some() && keys.escape {
-            self.active = None;
+        if keys.escape {
             self.last_tap_up = None;
-            if self.down_since.is_some() {
-                self.swallow = true;
+            if self.active.take().is_some() {
+                if keys.trigger || self.down_since.is_some() {
+                    self.down_since.get_or_insert(now_ms);
+                    self.swallow = true;
+                }
+                return Some(TalkAction::Cancel);
             }
-            return Some(TalkAction::Cancel);
         }
 
         match (keys.trigger, self.down_since) {
             // Pressed.
             (true, None) => {
                 self.down_since = Some(now_ms);
-                self.chorded = keys.other_key;
+                self.chorded = keys.other_key || keys.escape;
                 if self.active == Some(TalkMode::HandsFree) {
                     self.active = None;
                     self.swallow = true;
@@ -223,7 +225,7 @@ impl TalkTracker {
             }
             // Held.
             (true, Some(since)) => {
-                if keys.other_key {
+                if keys.other_key || keys.escape {
                     self.chorded = true;
                 }
                 if self.active.is_none()
@@ -923,6 +925,72 @@ mod tests {
         };
         assert_eq!(tracker.update(esc, 1_000), Some(TalkAction::Cancel));
         assert_eq!(tracker.update(keys(false), 1_100), None);
+        assert_eq!(tracker.active(), None);
+    }
+
+    #[test]
+    fn escape_while_idle_blocks_hold_and_clears_double_tap() {
+        let mut tracker = TalkTracker::default();
+        let trigger_with_esc = TalkKeys {
+            trigger: true,
+            other_key: false,
+            escape: true,
+        };
+        assert_eq!(tracker.update(trigger_with_esc, 0), None);
+        assert_eq!(tracker.update(keys(true), HOLD_START_MS + 50), None);
+        assert_eq!(tracker.active(), None);
+        assert_eq!(tracker.update(keys(false), HOLD_START_MS + 100), None);
+
+        // Quick trigger+Esc tap must not arm a double-tap either.
+        assert_eq!(tracker.update(trigger_with_esc, 1_000), None);
+        assert_eq!(tracker.update(keys(false), 1_050), None);
+        assert_eq!(tracker.update(keys(true), 1_200), None);
+        assert_eq!(tracker.active(), None);
+    }
+
+    #[test]
+    fn escape_between_taps_clears_pending_double_tap() {
+        let mut tracker = TalkTracker::default();
+        assert_eq!(tracker.update(keys(true), 0), None);
+        assert_eq!(tracker.update(keys(false), 100), None);
+        assert_eq!(
+            tracker.update(
+                TalkKeys {
+                    trigger: false,
+                    other_key: false,
+                    escape: true,
+                },
+                150
+            ),
+            None
+        );
+        assert_eq!(tracker.update(keys(true), 250), None);
+        assert_eq!(tracker.active(), None);
+    }
+
+    #[test]
+    fn trigger_and_escape_same_poll_cancels_hands_free_without_restarting() {
+        let mut tracker = TalkTracker::default();
+        assert_eq!(tracker.update(keys(true), 0), None);
+        assert_eq!(tracker.update(keys(false), 100), None);
+        assert_eq!(
+            tracker.update(keys(true), 200),
+            Some(TalkAction::Start(TalkMode::HandsFree))
+        );
+        assert_eq!(tracker.update(keys(false), 250), None);
+
+        // Esc and trigger land on the same poll; Esc lifts while trigger is still held.
+        let both = TalkKeys {
+            trigger: true,
+            other_key: false,
+            escape: true,
+        };
+        assert_eq!(tracker.update(both, 1_000), Some(TalkAction::Cancel));
+        assert_eq!(tracker.update(keys(true), 1_000 + HOLD_START_MS + 50), None);
+        assert_eq!(tracker.active(), None);
+        assert_eq!(tracker.update(keys(false), 1_400), None);
+        // Clean next tap does not read as a double-tap.
+        assert_eq!(tracker.update(keys(true), 1_500), None);
         assert_eq!(tracker.active(), None);
     }
 
