@@ -22,9 +22,14 @@ env:
 
 jobs:
   packages:
-    name: Packages (Linux)
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    name: Packages (${{ matrix.os }}, Node ${{ matrix.node }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15, windows-latest]
+        node: ["20.19", "24"]
     steps:
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
         with:
@@ -34,17 +39,27 @@ jobs:
 
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         with:
-          node-version: 24
+          node-version: ${{ matrix.node }}
           cache: pnpm
           cache-dependency-path: pnpm-lock.yaml
 
       # With ffmpeg (x11grab, libx264), Xvfb and XTest present the capture
-      # tests also record a real virtual display.
+      # tests also record a real virtual display. Linux only: elsewhere those
+      # tests are skipped and the rest of the suite still runs.
       - name: Install ffmpeg and a virtual display
+        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends ffmpeg xvfb xauth libxtst6
 
+      - name: Install ffmpeg (macOS)
+        if: runner.os == 'macOS'
+        run: brew install ffmpeg
+
+      - name: Install ffmpeg (Windows)
+        if: runner.os == 'Windows'
+        run: choco install ffmpeg -y --no-progress
+        
       - run: pnpm install --frozen-lockfile
       - run: pnpm run typecheck
       - run: pnpm test

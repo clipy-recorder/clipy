@@ -9,7 +9,10 @@ import { join } from "node:path";
  */
 const dir = mkdtempSync(join(tmpdir(), "clipy-capture-test-"));
 function stub(name: string): string {
-  const path = join(dir, name);
+  // Forward slashes, even on Windows: findExecutable() takes a name as a path
+  // only if it contains "/" (or "\" when the platform is win32), and these
+  // tests pass a faked "linux" or "darwin" platform.
+  const path = join(dir, name).replace(/\\/g, "/");
   writeFileSync(path, "#!/bin/sh\nexit 0\n");
   chmodSync(path, 0o755);
   return path;
