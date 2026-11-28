@@ -308,3 +308,28 @@ describe("a malformed file", () => {
     expect(readFileSync(file, "utf8")).toBe("{ broken");
   });
 });
+
+
+describe("HTTP URL validation", () => {
+  it.each(["https:example.com", "http:/example.com"])(
+    "rejects malformed URL %s",
+    (baseUrl) => {
+      writeConfig({
+        model: { preset: "custom", model: "m", baseUrl },
+      });
+      expect(errorOf(() => loadConfig(env)).message).toMatch(
+        /must be an http:\/\/ or https:\/\/ URL/,
+      );
+    },
+  );
+
+  it.each(["http://localhost:8080", "https://example.com"])(
+    "accepts valid URL %s",
+    (baseUrl) => {
+      writeConfig({
+        model: { preset: "custom", model: "m", baseUrl },
+      });
+      expect(loadConfig(env).model?.baseUrl).toBe(baseUrl);
+    },
+  );
+});
