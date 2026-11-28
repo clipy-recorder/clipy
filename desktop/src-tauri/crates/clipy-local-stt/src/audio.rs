@@ -4,6 +4,7 @@
 //! The caller decodes the recording itself (the desktop app with its own
 //! FFmpeg); [`read_wav`] is for tests and callers that already hold a PCM WAV.
 
+use std::ops::Range;
 use std::path::Path;
 
 use crate::chunking::SilenceSpan;
@@ -130,14 +131,31 @@ pub fn wav_from_pcm(samples: &[f32], sample_rate: u32) -> Vec<u8> {
 
 /// Samples of [start_sec, start_sec + dur_sec), clamped to the buffer.
 pub(crate) fn slice_secs(pcm: &[f32], start_sec: f64, dur_sec: f64) -> &[f32] {
-    let rate = SAMPLE_RATE as f64;
-    let a = ((start_sec * rate).round().max(0.0) as usize).min(pcm.len());
-    let b = (((start_sec + dur_sec) * rate).round().max(0.0) as usize).min(pcm.len());
-    &pcm[a..b.max(a)]
+    &pcm[sample_range(pcm.len(), start_sec, dur_sec)]
+}
+
+pub(crate) fn sample_range(len: usize, start_sec: f64, dur_sec: f64) -> Range<usize> {
+    let start = sample_index(len, start_sec);
+    start..sample_index(len, start_sec + dur_sec).max(start)
+}
+
+pub(crate) fn sample_index(len: usize, sec: f64) -> usize {
+    ((sec * SAMPLE_RATE as f64).round().max(0.0) as usize).min(len)
+}
+
+pub(crate) fn sample_ms(samples: usize) -> u64 {
+    let rate = u128::from(SAMPLE_RATE);
+    // Widen before multiplying. At 16 kHz the result fits in u64 even
+    // for a 64-bit sample index at usize::MAX.
+    ((samples as u128 * 1000 + rate / 2) / rate) as u64
+}
+
+pub(crate) fn sample_seconds(samples: usize) -> f64 {
+    samples as f64 / SAMPLE_RATE as f64
 }
 
 pub(crate) fn duration_sec(pcm: &[f32]) -> f64 {
-    pcm.len() as f64 / SAMPLE_RATE as f64
+    sample_seconds(pcm.len())
 }
 
 /// Default silence threshold and minimum length, the same as the TS package
@@ -189,6 +207,31 @@ mod tests {
         (0..n)
             .map(|i| amp * ((i as f32) * 0.05).sin().signum())
             .collect()
+    }
+
+    #[test]
+    fn exact_sample_milliseconds_round_up_at_ties() {
+        for (index, expected) in [
+            (0, 0),
+            (1, 0),
+            (16, 1),
+            (8007, 500),
+            (8008, 501),
+            (8009, 501),
+        ] {
+            assert_eq!(sample_ms(index), expected);
+        }
+        let large = usize::MAX;
+        assert_eq!(sample_ms(large), (large / 16 + 1) as u64);
+        assert!((large - 32..large).all(|index| sample_ms(index) <= sample_ms(index + 1)));
+    }
+
+    #[test]
+    fn nearby_cuts_can_share_a_clamped_sample_index() {
+        assert_eq!(sample_index(2, sample_seconds(1) * 0.4), 0);
+        assert_eq!(sample_index(2, sample_seconds(1) * 0.49), 0);
+        assert_eq!(sample_index(2, sample_seconds(1) * 0.5), 1);
+        assert_eq!(sample_index(2, sample_seconds(3)), 2);
     }
 
     #[test]

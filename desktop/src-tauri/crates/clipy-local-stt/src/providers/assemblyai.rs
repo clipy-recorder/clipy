@@ -6,7 +6,7 @@ use serde::Deserialize;
 
 use super::http::{client, request_json, sleep, upload_body};
 use super::{engine_name, AudioInput};
-use crate::chunking::{group_words_into_segments, to_timeline, RelativeSegment, TimedWord};
+use crate::chunking::{RelativeSegment, TimedWord};
 use crate::error::{ProviderError, Result};
 use crate::util::{join_url, urlencode};
 use crate::Transcript;
@@ -114,17 +114,14 @@ pub(crate) fn transcribe(
             .map_err(|_| shape_error())?;
     }
 
-    let segments: Vec<RelativeSegment> = match job.utterances {
-        Some(u) if !u.is_empty() => u
-            .into_iter()
-            .map(|u| RelativeSegment {
-                start: u.start / 1000.0,
-                end: u.end / 1000.0,
-                text: u.text,
-            })
-            .collect(),
+    let segments = match job.utterances {
+        Some(u) if !u.is_empty() => input.segments(u.into_iter().map(|u| RelativeSegment {
+            start: u.start / 1000.0,
+            end: u.end / 1000.0,
+            text: u.text,
+        })),
         _ => {
-            let words: Vec<TimedWord> = job
+            let words = job
                 .words
                 .unwrap_or_default()
                 .into_iter()
@@ -132,13 +129,12 @@ pub(crate) fn transcribe(
                     start: w.start / 1000.0,
                     end: w.end / 1000.0,
                     text: w.text,
-                })
-                .collect();
-            group_words_into_segments(&words, " ")
+                });
+            input.words(words)
         }
     };
     Ok(Transcript {
-        segments: to_timeline(segments),
+        segments,
         engine: engine_name(PROVIDER, model),
         language: job.language_code,
         gaps: Vec::new(),

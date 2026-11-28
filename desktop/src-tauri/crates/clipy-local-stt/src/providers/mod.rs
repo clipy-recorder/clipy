@@ -4,12 +4,12 @@
 use std::cell::OnceCell;
 
 use crate::audio::{
-    detect_silences, duration_sec, slice_secs, wav_from_pcm, SAMPLE_RATE, SILENCE_MIN_SEC,
+    detect_silences, duration_sec, sample_index, wav_from_pcm, SAMPLE_RATE, SILENCE_MIN_SEC,
     SILENCE_NOISE_DB,
 };
 use crate::chunking::{
-    merge_pieces, plan_chunks, speech_sec_in, trim_to_speech, ChunkPlanOptions, PieceResult,
-    RelativeSegment, SilenceSpan,
+    hosted_words, plan_chunks, speech_sec_in, trim_to_speech, ChunkPlanOptions, HostedTimeline,
+    RelativeSegment, SilenceSpan, TimedWord,
 };
 use crate::error::Result;
 use crate::local::transcribe_local;
@@ -205,6 +205,16 @@ impl<'a> AudioInput<'a> {
     pub fn wav(&self) -> Vec<u8> {
         wav_from_pcm(self.pcm, SAMPLE_RATE)
     }
+
+    fn segments(&self, segments: impl IntoIterator<Item = RelativeSegment>) -> Vec<Segment> {
+        let mut timeline = HostedTimeline::default();
+        timeline.add_piece(0..self.pcm.len(), None, segments);
+        timeline.finish()
+    }
+
+    fn words(&self, words: impl IntoIterator<Item = TimedWord>) -> Vec<Segment> {
+        hosted_words(self.pcm.len(), words)
+    }
 }
 
 pub(crate) struct PieceOutput {
@@ -239,10 +249,23 @@ pub(crate) fn run_in_pieces(
         min_sec: 15f64.min(target_sec / 2.0),
     };
     let plan = plan_chunks(silences, total, &opts);
-    let mut pieces = Vec::new();
+    let mut timeline = HostedTimeline::default();
     let mut language = None;
+    let mut start = 0;
     for p in &plan {
         input.cancel.check()?;
+        // Hosted uploads have no overlap. Quantize each canonical core cut
+        // once, then carry it into the next piece even if this piece is skipped.
+        let end = if p.keep_end_sec.is_finite() {
+            sample_index(input.pcm.len(), p.keep_end_sec).max(start)
+        } else {
+            input.pcm.len()
+        };
+        let samples = start..end;
+        start = end;
+        if samples.is_empty() {
+            continue;
+        }
         if plan.len() > 1
             && speech_sec_in(
                 silences,
@@ -252,20 +275,16 @@ pub(crate) fn run_in_pieces(
         {
             continue;
         }
-        let wav = wav_from_pcm(
-            slice_secs(input.pcm, p.extract_start_sec, p.extract_dur_sec),
-            SAMPLE_RATE,
-        );
-        let out = run(wav, p.extract_dur_sec)?;
+        let pcm = &input.pcm[samples.clone()];
+        let out = run(wav_from_pcm(pcm, SAMPLE_RATE), duration_sec(pcm))?;
         if language.is_none() {
             language = out.language;
         }
-        pieces.push(PieceResult {
-            plan: *p,
-            segments: out.segments,
-        });
+
+        // Validation against this upload is sufficient for ownership.
+        timeline.add_piece(samples, None, out.segments);
     }
-    Ok((merge_pieces(&pieces), language))
+    Ok((timeline.finish(), language))
 }
 
 /// A provider that only returned plain text: one segment over the speech in the piece.

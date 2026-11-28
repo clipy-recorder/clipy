@@ -4,7 +4,7 @@ use serde::Deserialize;
 
 use super::http::{client, request_json, upload_body};
 use super::{engine_name, AudioInput};
-use crate::chunking::{group_words_into_segments, to_timeline, RelativeSegment, TimedWord};
+use crate::chunking::{RelativeSegment, TimedWord};
 use crate::error::{ProviderError, Result};
 use crate::util::join_url;
 use crate::Transcript;
@@ -78,17 +78,14 @@ pub(crate) fn transcribe(
         .map_err(|_| ProviderError::new(PROVIDER, Some(200), Some("unexpected answer shape")))?;
     let channel = parsed.results.channels.and_then(|c| c.into_iter().next());
     let language = channel.as_ref().and_then(|c| c.detected_language.clone());
-    let segments: Vec<RelativeSegment> = match parsed.results.utterances {
-        Some(u) if !u.is_empty() => u
-            .into_iter()
-            .map(|u| RelativeSegment {
-                start: u.start,
-                end: u.end,
-                text: u.transcript,
-            })
-            .collect(),
+    let segments = match parsed.results.utterances {
+        Some(u) if !u.is_empty() => input.segments(u.into_iter().map(|u| RelativeSegment {
+            start: u.start,
+            end: u.end,
+            text: u.transcript,
+        })),
         _ => {
-            let words: Vec<TimedWord> = channel
+            let words = channel
                 .and_then(|c| c.alternatives)
                 .and_then(|a| a.into_iter().next())
                 .and_then(|a| a.words)
@@ -98,13 +95,12 @@ pub(crate) fn transcribe(
                     start: w.start,
                     end: w.end,
                     text: w.punctuated_word.unwrap_or(w.word),
-                })
-                .collect();
-            group_words_into_segments(&words, " ")
+                });
+            input.words(words)
         }
     };
     Ok(Transcript {
-        segments: to_timeline(segments),
+        segments,
         engine: engine_name(PROVIDER, Some(model)),
         language,
         gaps: Vec::new(),

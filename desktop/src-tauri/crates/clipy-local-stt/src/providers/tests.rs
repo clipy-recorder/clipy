@@ -234,7 +234,7 @@ fn deepgram_posts_wav_and_reads_utterances_or_words() {
                 200,
                 json!({ "results": { "channels": [{ "alternatives": [{ "words": [
                     { "start": 0.0, "end": 0.4, "word": "hello", "punctuated_word": "Hello" },
-                    { "start": 2.0, "end": 2.4, "word": "again" }
+                    { "start": 1.9, "end": 2.0, "word": "again" }
                 ]}]}]}}),
             )
         }
@@ -510,4 +510,446 @@ fn cancel_while_waiting_for_a_slow_provider_returns_at_once() {
     .unwrap_err();
     assert!(matches!(e, SttError::Cancelled));
     assert!(started.elapsed() < Duration::from_millis(1500));
+}
+
+fn segment(start_ms: u64, end_ms: u64, text: &str) -> Segment {
+    Segment {
+        start_ms,
+        end_ms,
+        text: text.into(),
+    }
+}
+
+fn one_second_openai(segments: serde_json::Value) -> Vec<Segment> {
+    let server = TestServer::start(move |_| {
+        Reply::json(200, json!({"segments": segments, "text": "fallback"}))
+    });
+    let config = ProviderConfig::OpenAiCompatible {
+        base_url: server.base(),
+        api_key: String::new(),
+        model: "mock".into(),
+    };
+    transcribe_with_provider(&audio(1.0, &[]), &config, &CancelToken::new())
+        .unwrap()
+        .segments
+}
+
+#[test]
+fn hosted_timestamps_reject_outside_and_reversed_intervals() {
+    assert_eq!(
+        one_second_openai(json!([
+            {"start":3.0,"end":4.0,"text":"late"},
+            {"start":-0.8,"end":-0.2,"text":"early"},
+            {"start":0.7,"end":0.6,"text":"reversed"},
+            {"start":1.0,"end":1.1,"text":"touches end"},
+            {"start":-0.3,"end":0.0,"text":"touches start"},
+            {"start":1.0,"end":1.0,"text":"point at end"},
+            {"start":1e300,"end":1e301,"text":"huge"},
+            {"start":0.2,"end":0.3,"text":" "}
+        ])),
+        vec![]
+    );
+}
+
+#[test]
+fn hosted_timestamps_intersect_partial_intervals_and_keep_points() {
+    assert_eq!(
+        one_second_openai(json!([
+            {"start":-0.8,"end":0.3,"text":"lead"},
+            {"start":0.4,"end":1.2,"text":"tail"},
+            {"start":0.35,"end":0.35,"text":"point"}
+        ])),
+        vec![
+            segment(0, 300, "lead"),
+            segment(350, 350, "point"),
+            segment(400, 1000, "tail")
+        ]
+    );
+    assert_eq!(
+        one_second_openai(json!([{"start":0.0,"end":1.0,"text":"exact"}])),
+        vec![segment(0, 1000, "exact")]
+    );
+}
+
+#[test]
+fn hosted_timestamps_keep_intact_speech_ahead_of_conflicting_repairs() {
+    assert_eq!(
+        one_second_openai(json!([
+            {"start":0.1,"end":1.2,"text":"bad tail"},
+            {"start":0.8,"end":0.9,"text":"valid"},
+            {"start":0.85,"end":0.95,"text":"valid overlap"}
+        ])),
+        vec![
+            segment(800, 900, "valid"),
+            segment(900, 950, "valid overlap")
+        ]
+    );
+}
+
+#[test]
+fn hosted_timestamps_cannot_escape_their_upload() {
+    let calls = AtomicUsize::new(0);
+    let server = TestServer::start(move |_| {
+        let (start, end, text) = match calls.fetch_add(1, Ordering::SeqCst) {
+            0 => (0.5, 13.0, "bleed"),
+            1 => (-0.8, 0.3, "lead"),
+            _ => (0.5, 1.5, "valid"),
+        };
+        Reply::json(
+            200,
+            json!({"segments":[{"start":start,"end":end,"text":text}]}),
+        )
+    });
+    let pcm = audio(25.0, &[(9.0, 10.5), (19.0, 20.5)]);
+    let cancel = CancelToken::new();
+    let input = AudioInput::new(&pcm, &cancel);
+    let t = openai::transcribe(&input, &server.base(), "", "mock", Some(44 + 32_000 * 12)).unwrap();
+    let sizes: Vec<_> = server
+        .requests()
+        .iter()
+        .map(|r| {
+            let start = r
+                .body
+                .windows(4)
+                .position(|bytes| bytes == b"RIFF")
+                .unwrap();
+            u32::from_le_bytes(r.body[start + 40..start + 44].try_into().unwrap()) / 2
+        })
+        .collect();
+    assert_eq!(sizes, [156_000, 160_000, 84_000]);
+    assert_eq!(
+        t.segments,
+        vec![
+            segment(500, 9750, "bleed"),
+            segment(9750, 10050, "lead"),
+            segment(20250, 21250, "valid"),
+        ]
+    );
+}
+
+#[test]
+fn hosted_timestamps_use_actual_sample_offsets_and_durations() {
+    let pcm = audio(2.8, &[]);
+    let cancel = CancelToken::new();
+    let input = AudioInput::new(&pcm, &cancel);
+    let mut uploads = Vec::new();
+    let (segments, _) = run_in_pieces(&input, 1.00003, 1.3, |wav, duration| {
+        let samples = crate::read_wav_bytes(&wav).unwrap().samples.len();
+        uploads.push((samples, duration));
+        Ok(PieceOutput {
+            segments: vec![RelativeSegment {
+                start: 0.00048,
+                end: 0.00048,
+                text: "point".into(),
+            }],
+            language: None,
+        })
+    })
+    .unwrap();
+    assert_eq!(
+        (uploads, segments),
+        (
+            vec![(16_000, 1.0), (16_001, 1.0000625), (12_800 - 1, 0.7999375)],
+            vec![
+                segment(0, 0, "point"),
+                segment(1000, 1000, "point"),
+                segment(2001, 2001, "point")
+            ]
+        )
+    );
+}
+
+#[test]
+fn hosted_timestamps_reject_non_finite_values_before_conversion() {
+    let cancel = CancelToken::new();
+    let input = AudioInput::new(&[0.0; 16], &cancel);
+    let (segments, _) = run_in_pieces(&input, 1.0, 1.0, |_, _| {
+        let mut segments = vec![RelativeSegment {
+            start: 0.0001,
+            end: 0.0003,
+            text: "short".into(),
+        }];
+        for value in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            segments.push(RelativeSegment {
+                start: value,
+                end: 0.0008,
+                text: "bad start".into(),
+            });
+            segments.push(RelativeSegment {
+                start: 0.0001,
+                end: value,
+                text: "bad end".into(),
+            });
+        }
+        Ok(PieceOutput {
+            segments,
+            language: None,
+        })
+    })
+    .unwrap();
+    assert_eq!(segments, vec![segment(0, 0, "short")]);
+}
+
+#[test]
+fn hosted_timestamps_bound_whole_file_utterances() {
+    let server = TestServer::start(|_| {
+        Reply::json(
+            200,
+            json!({"results":{"utterances":[
+                {"start":3.0,"end":4.0,"transcript":"outside"},
+                {"start":0.4,"end":1.2,"transcript":"tail"}
+            ]}}),
+        )
+    });
+    let config = ProviderConfig::Deepgram {
+        api_key: KEY.into(),
+        model: None,
+        base_url: Some(server.base()),
+    };
+    let cancel = CancelToken::new();
+    assert_eq!(
+        transcribe_with_provider(&audio(1.0, &[]), &config, &cancel)
+            .unwrap()
+            .segments,
+        vec![segment(400, 1000, "tail")]
+    );
+    assert!(transcribe_with_provider(&[], &config, &cancel)
+        .unwrap()
+        .segments
+        .is_empty());
+}
+
+#[test]
+fn hosted_timestamps_filter_words_before_grouping() {
+    let server = TestServer::start(|_| {
+        Reply::json(
+            200,
+            json!({"results":{"channels":[{"alternatives":[{"words":[
+                {"start":0.4,"end":0.5,"word":"real"},
+                {"start":0.7,"end":0.6,"word":"reversed"},
+                {"start":1.02,"end":1.15,"word":"outside"},
+                {"start":-0.25,"end":0.2,"word":"lead"}
+            ]}]}]}}),
+        )
+    });
+    let config = ProviderConfig::Deepgram {
+        api_key: KEY.into(),
+        model: None,
+        base_url: Some(server.base()),
+    };
+    let t = transcribe_with_provider(&audio(1.0, &[]), &config, &CancelToken::new()).unwrap();
+    assert_eq!(
+        t.segments,
+        vec![segment(0, 200, "lead"), segment(400, 500, "real")]
+    );
+}
+
+#[test]
+fn hosted_precision_exact_sample_tie_rounds_up() {
+    let server = TestServer::start(|_| Reply::json(200, json!({"text":"tie"})));
+    let pcm = vec![0.4; 8008];
+    let config = ProviderConfig::OpenAiCompatible {
+        base_url: server.base(),
+        api_key: String::new(),
+        model: "mock".into(),
+    };
+    let t = transcribe_with_provider(&pcm, &config, &CancelToken::new()).unwrap();
+    assert_eq!(t.segments, vec![segment(0, 501, "tie")]);
+}
+
+#[test]
+fn hosted_precision_adjacent_wavs_share_one_rounded_seam() {
+    // Distinct neighboring samples remain distinguishable even inside silence.
+    let pcm: Vec<_> = (0..80_000)
+        .map(|i| {
+            let marker = (i % 503) as f32 / 32767.0;
+            if (7823..14515).contains(&i) || (52498..59017).contains(&i) {
+                marker - 0.008
+            } else {
+                0.4 + marker
+            }
+        })
+        .collect();
+    let expected_wav = wav_from_pcm(&pcm, SAMPLE_RATE);
+    let cancel = CancelToken::new();
+    let input = AudioInput::new(&pcm, &cancel);
+    let mut lengths = Vec::new();
+    let mut uploaded_pcm = Vec::new();
+    let _ = run_in_pieces(&input, 1.0, 4.0, |wav, duration| {
+        let samples = crate::read_wav_bytes(&wav).unwrap().samples.len();
+        assert_eq!(duration, samples as f64 / SAMPLE_RATE as f64);
+        lengths.push(samples);
+        uploaded_pcm.extend_from_slice(&wav[44..]);
+        Ok(PieceOutput {
+            segments: vec![],
+            language: None,
+        })
+    })
+    .unwrap();
+    assert_eq!(lengths, [11_169, 44_589, 24_242]);
+    assert!(
+        uploaded_pcm == expected_wav[44..],
+        "uploaded PCM differs from source order"
+    );
+}
+
+#[test]
+fn hosted_precision_interior_point_and_span_at_seam_remain_owned() {
+    let pcm = audio(3.0, &[]);
+    let cancel = CancelToken::new();
+    let input = AudioInput::new(&pcm, &cancel);
+    let just_before_end = f64::from_bits(1.0f64.to_bits() - 1);
+    let mut piece = 0;
+    let (segments, _) = run_in_pieces(&input, 1.0, 1.0, |_, _| {
+        let segments = match piece {
+            0 => vec![RelativeSegment {
+                start: just_before_end,
+                end: 1.0,
+                text: "span".into(),
+            }],
+            1 => vec![RelativeSegment {
+                start: just_before_end,
+                end: just_before_end,
+                text: "point".into(),
+            }],
+            _ => vec![],
+        };
+        piece += 1;
+        Ok(PieceOutput {
+            segments,
+            language: None,
+        })
+    })
+    .unwrap();
+    assert_eq!(piece, 3);
+    assert_eq!(
+        segments,
+        vec![segment(1000, 1000, "span"), segment(2000, 2000, "point")]
+    );
+}
+
+#[test]
+fn hosted_precision_nonzero_sample_bounds_share_the_ms_clock() {
+    let pcm = vec![0.4; 24_009];
+    let cancel = CancelToken::new();
+    let input = AudioInput::new(&pcm, &cancel);
+    let cut = 8008.0 / f64::from(SAMPLE_RATE);
+    let mut counts = Vec::new();
+    let (segments, _) = run_in_pieces(&input, cut, 1.0, |wav, duration| {
+        counts.push(crate::read_wav_bytes(&wav).unwrap().samples.len());
+        Ok(PieceOutput {
+            segments: whole_piece_segment("piece", duration),
+            language: None,
+        })
+    })
+    .unwrap();
+    assert_eq!(counts, [8008, 8008, 7993]);
+    assert_eq!(
+        segments,
+        vec![
+            segment(0, 501, "piece"),
+            segment(501, 1001, "piece"),
+            segment(1001, 1501, "piece")
+        ]
+    );
+}
+
+#[test]
+fn hosted_precision_skipped_pieces_keep_later_upload_offsets() {
+    let mut pcm = audio(4.0, &[(1.0, 3.0)]);
+    pcm.push(0.4); // The final one-sample piece is below the speech threshold.
+    let cancel = CancelToken::new();
+    let input = AudioInput::new(&pcm, &cancel);
+    let mut counts = Vec::new();
+    let (segments, _) = run_in_pieces(&input, 1.0, 1.0, |wav, duration| {
+        counts.push(crate::read_wav_bytes(&wav).unwrap().samples.len());
+        Ok(PieceOutput {
+            segments: whole_piece_segment("voiced", duration),
+            language: None,
+        })
+    })
+    .unwrap();
+    assert_eq!(counts, [16_000, 16_000]);
+    assert_eq!(
+        segments,
+        vec![segment(0, 1000, "voiced"), segment(3000, 4000, "voiced")]
+    );
+}
+
+#[test]
+fn hosted_sample_alignment_endpoint_is_independent_of_upload_length() {
+    let server = TestServer::start(|_| {
+        Reply::json(
+            200,
+            json!({"segments":[{"start":0.0,"end":0.5005,"text":"tie"}]}),
+        )
+    });
+    let config = ProviderConfig::OpenAiCompatible {
+        base_url: server.base(),
+        api_key: String::new(),
+        model: "mock".into(),
+    };
+    let actual = [8008, 16_000].map(|count| {
+        transcribe_with_provider(&vec![0.4; count], &config, &CancelToken::new())
+            .unwrap()
+            .segments
+    });
+    assert_eq!(
+        actual,
+        [vec![segment(0, 501, "tie")], vec![segment(0, 501, "tie")]]
+    );
+}
+
+#[test]
+fn hosted_sample_alignment_orders_adjacent_provider_times() {
+    // The second upload begins at 8000 samples. Relative sample 8 is absolute sample 8008.
+    let pcm = vec![0.4; 16_000];
+    let cancel = CancelToken::new();
+    let input = AudioInput::new(&pcm, &cancel);
+    let tie = 8.0 / f64::from(SAMPLE_RATE);
+    let mut piece = 0;
+    let (segments, _) = run_in_pieces(&input, 0.5, 0.5, |_, _| {
+        piece += 1;
+        let segments = if piece == 2 {
+            [
+                (f64::from_bits(tie.to_bits() - 1), "below"),
+                (tie, "tie"),
+                (f64::from_bits(tie.to_bits() + 1), "above"),
+                (0.1234, "ordinary"),
+            ]
+            .map(|(time, text)| RelativeSegment {
+                start: time,
+                end: time,
+                text: text.into(),
+            })
+            .to_vec()
+        } else {
+            Vec::new()
+        };
+        Ok(PieceOutput {
+            segments,
+            language: None,
+        })
+    })
+    .unwrap();
+    assert_eq!(
+        segments,
+        [
+            segment(500, 500, "below"),
+            segment(501, 501, "tie"),
+            segment(501, 501, "above"),
+            segment(623, 623, "ordinary"),
+        ]
+    );
+}
+
+#[test]
+fn hosted_sample_alignment_uses_the_same_clock_for_repair_conflicts() {
+    assert_eq!(
+        one_second_openai(json!([
+            {"start":-0.1,"end":0.5005,"text":"repair"},
+            {"start":0.5,"end":0.5,"text":"intact"}
+        ])),
+        [segment(500, 500, "intact")]
+    );
 }

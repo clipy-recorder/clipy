@@ -5,7 +5,7 @@ use serde::Deserialize;
 
 use super::http::{client, file_part, request_json};
 use super::{engine_name, AudioInput};
-use crate::chunking::{group_words_into_segments, to_timeline, TimedWord};
+use crate::chunking::TimedWord;
 use crate::error::{ProviderError, Result};
 use crate::util::join_url;
 use crate::Transcript;
@@ -56,7 +56,7 @@ pub(crate) fn transcribe(
     let parsed: Answer = serde_json::from_value(request_json(PROVIDER, req, input.cancel)?)
         .map_err(|_| ProviderError::new(PROVIDER, Some(200), Some("unexpected answer shape")))?;
     // Words come with "spacing" entries between them; keep only words, times in seconds.
-    let words: Vec<TimedWord> = parsed
+    let words = parsed
         .words
         .unwrap_or_default()
         .into_iter()
@@ -67,10 +67,9 @@ pub(crate) fn transcribe(
                 end: w.end?,
                 text: w.text,
             })
-        })
-        .collect();
+        });
     Ok(Transcript {
-        segments: to_timeline(group_words_into_segments(&words, " ")),
+        segments: input.words(words),
         engine: engine_name(PROVIDER, Some(model)),
         language: parsed.language_code,
         gaps: Vec::new(),

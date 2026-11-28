@@ -1,12 +1,15 @@
 //! Pure planning and merging for chunked transcription: where to cut a long
 //! recording (inside silences, so no word is split) and how to put the
-//! pieces' segments back on one timeline. A line-for-line port of
-//! `packages/transcribe/src/chunking.ts`; keep the two in step.
+//! pieces' segments back on one timeline. The planner follows
+//! `packages/transcribe/src/chunking.ts`.
 //!
 //! The planner always returns pieces that fit the engine's hard limit,
 //! cutting mid-audio when a stretch has no silence at all: the local edition
 //! has no fallback model without a length limit.
 
+use std::ops::Range;
+
+use crate::audio::{sample_index, sample_ms, sample_seconds};
 use crate::Segment;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -214,6 +217,189 @@ pub fn merge_pieces(pieces: &[PieceResult]) -> Vec<Segment> {
 
 fn to_ms(sec: f64) -> u64 {
     (sec * 1000.0).round().max(0.0) as u64
+}
+
+/// Intersect a provider interval with the uploaded audio. A genuine point is
+/// allowed inside the half-open sample window, but a span must intersect it.
+fn hosted_interval(start: f64, end: f64, duration: f64) -> Option<(f64, f64)> {
+    if !start.is_finite() || !end.is_finite() || end < start || duration == 0.0 || start >= duration
+    {
+        return None;
+    }
+    let clipped = (start.max(0.0), end.min(duration));
+    (clipped.0 < clipped.1 || (start == end && start >= 0.0)).then_some(clipped)
+}
+
+struct HostedSegment {
+    start_sec: f64,
+    end_sec: f64,
+    segment: Segment,
+    upload_end_ms: u64,
+    repaired: bool,
+}
+
+impl HostedSegment {
+    fn after(mut self, previous_end_ms: u64) -> Option<Segment> {
+        self.segment.start_ms = self.segment.start_ms.max(previous_end_ms);
+        self.segment.end_ms = self.segment.end_ms.max(self.segment.start_ms);
+        (self.segment.end_ms <= self.upload_end_ms).then_some(self.segment)
+    }
+}
+
+/// A hosted-only timeline. The public merger also serves local recognition,
+/// which synthesizes token tails and intentionally uses different bounds.
+#[derive(Default)]
+pub(crate) struct HostedTimeline {
+    segments: Vec<HostedSegment>,
+}
+
+impl HostedTimeline {
+    pub(crate) fn add_piece(
+        &mut self,
+        samples: Range<usize>,
+        keep: Option<Range<f64>>,
+        segments: impl IntoIterator<Item = RelativeSegment>,
+    ) {
+        let offset = sample_seconds(samples.start);
+        let duration = sample_seconds(samples.len());
+        let upload_end = sample_seconds(samples.end);
+        let upload_start_ms = sample_ms(samples.start);
+        let upload_end_ms = sample_ms(samples.end);
+        let absolute = |relative: f64| {
+            if relative == duration {
+                upload_end
+            } else {
+                (offset + relative).min(upload_end)
+            }
+        };
+
+        let quantize = |relative: f64, absolute| {
+            let index = sample_index(samples.len(), relative);
+            let aligned = sample_seconds(index);
+            // The index is clamped to the upload length, so this sum stays in range.
+            let aligned_ms = sample_ms(samples.start + index);
+            if relative == aligned {
+                return aligned_ms;
+            }
+            let ms = to_ms(absolute).clamp(upload_start_ms, upload_end_ms);
+            // Offset addition can erase which side of a sample tie a time was on.
+            if relative < aligned {
+                ms.min(aligned_ms)
+            } else {
+                ms.max(aligned_ms)
+            }
+        };
+
+        for s in segments {
+            let text = s.text.trim();
+            let Some((start, end)) = hosted_interval(s.start, s.end, duration) else {
+                continue;
+            };
+            // Overlapping uploads still use half-open midpoint ownership.
+            if text.is_empty()
+                || keep
+                    .as_ref()
+                    .is_some_and(|core| !core.contains(&absolute(start + (end - start) / 2.0)))
+            {
+                continue;
+            }
+            let repaired = start != s.start || end != s.end;
+            let start_sec = absolute(start);
+            let end_sec = absolute(end);
+            self.segments.push(HostedSegment {
+                start_sec,
+                end_sec,
+                segment: Segment {
+                    start_ms: quantize(start, start_sec),
+                    end_ms: quantize(end, end_sec),
+                    text: if text.len() == s.text.len() {
+                        s.text
+                    } else {
+                        text.to_owned()
+                    },
+                },
+                upload_end_ms,
+                repaired,
+            });
+        }
+    }
+
+    pub(crate) fn finish(mut self) -> Vec<Segment> {
+        self.segments.sort_by(|a, b| {
+            a.start_sec
+                .total_cmp(&b.start_sec)
+                .then(a.end_sec.total_cmp(&b.end_sec))
+        });
+
+        let mut intact: Vec<Segment> = Vec::new();
+        let mut repaired = Vec::new();
+        for candidate in self.segments {
+            if candidate.repaired {
+                repaired.push(candidate);
+            } else if let Some(segment) = candidate.after(intact.last().map_or(0, |s| s.end_ms)) {
+                intact.push(segment);
+            }
+        }
+        if repaired.is_empty() {
+            return intact;
+        }
+
+        // Resolve intact overlaps first. A clipped interval may fill a gap,
+        // but it must not move any intact segment or cover an interior point.
+        let mut output: Vec<Segment> = Vec::with_capacity(intact.len() + repaired.len());
+        let mut intact = intact.into_iter().peekable();
+        for candidate in repaired {
+            let start = candidate.segment.start_ms;
+            let end = candidate.segment.end_ms;
+            while let Some(segment) = intact.next_if(|s| s.end_ms <= start) {
+                output.push(segment);
+            }
+            if intact.peek().is_some_and(|s| s.start_ms < end) {
+                continue;
+            }
+            let previous_end = output.last().map_or(0, |s| s.end_ms);
+            if let Some(segment) = candidate.after(previous_end) {
+                output.push(segment);
+            }
+        }
+        output.extend(intact);
+        output
+    }
+}
+
+/// Filter words before they can affect line breaks or the times of intact
+/// speech. Clipped words enter as separate candidates with repaired priority.
+pub(crate) fn hosted_words(
+    samples: usize,
+    words: impl IntoIterator<Item = TimedWord>,
+) -> Vec<Segment> {
+    let duration = sample_seconds(samples);
+    let mut intact = Vec::new();
+    let mut clipped = Vec::new();
+    for word in words {
+        if word.text.trim().is_empty() {
+            continue;
+        }
+        match hosted_interval(word.start, word.end, duration) {
+            Some((start, end)) if (start, end) == (word.start, word.end) => intact.push(word),
+            Some(_) => clipped.push(RelativeSegment {
+                start: word.start,
+                end: word.end,
+                text: word.text,
+            }),
+            None => {}
+        }
+    }
+
+    let mut timeline = HostedTimeline::default();
+    timeline.add_piece(
+        0..samples,
+        None,
+        group_words_into_segments(&intact, " ")
+            .into_iter()
+            .chain(clipped),
+    );
+    timeline.finish()
 }
 
 /// Split into a new segment after a pause this long, or once a segment runs this long.
@@ -628,4 +814,85 @@ mod tests {
         let texts: Vec<_> = g.iter().map(|s| s.text.as_str()).collect();
         assert_eq!(texts, vec!["This is fine.", "Then,", "later"]);
     }
+}
+
+#[cfg(test)]
+#[test]
+fn local_token_tail_can_extend_past_the_audio_end() {
+    let segments = to_timeline(group_tokens_into_segments(&[" word".into()], &[0.9]));
+    assert_eq!(
+        segments,
+        vec![Segment {
+            start_ms: 900,
+            end_ms: 1300,
+            text: "word".into()
+        }]
+    );
+}
+
+#[cfg(test)]
+#[test]
+fn hosted_overlap_centres_are_owned_once_after_intersection() {
+    let mut timeline = HostedTimeline::default();
+    let rate = crate::SAMPLE_RATE as usize;
+    let candidate = |start, end, text: &str| RelativeSegment {
+        start,
+        end,
+        text: text.into(),
+    };
+    timeline.add_piece(
+        0..6 * rate,
+        Some(f64::NEG_INFINITY..5.0),
+        [
+            candidate(4.5, 5.5, "left duplicate"),
+            candidate(4.0, 12.0, "wrong owner"),
+        ],
+    );
+    timeline.add_piece(
+        4 * rate..10 * rate,
+        Some(5.0..f64::INFINITY),
+        [candidate(0.5, 1.5, "right owner")],
+    );
+    assert_eq!(
+        timeline.finish(),
+        vec![Segment {
+            start_ms: 4500,
+            end_ms: 5500,
+            text: "right owner".into()
+        }]
+    );
+}
+
+#[cfg(test)]
+#[test]
+fn hosted_repairs_can_touch_but_cannot_cover_intact_points() {
+    let mut timeline = HostedTimeline::default();
+    let rate = crate::SAMPLE_RATE as usize;
+    let candidate = |start, end, text: &str| RelativeSegment {
+        start,
+        end,
+        text: text.into(),
+    };
+    timeline.add_piece(
+        0..rate,
+        None,
+        [
+            candidate(-1.0, 0.2, "touches"),
+            candidate(-1.0, 0.3, "covers"),
+            candidate(0.2, 0.2, "point"),
+            candidate(0.6, 1e300, "tail"),
+        ],
+    );
+    let segments = timeline.finish();
+    assert_eq!(
+        segments
+            .iter()
+            .map(|s| (s.start_ms, s.end_ms, s.text.as_str()))
+            .collect::<Vec<_>>(),
+        vec![
+            (0, 200, "touches"),
+            (200, 200, "point"),
+            (600, 1000, "tail")
+        ]
+    );
 }

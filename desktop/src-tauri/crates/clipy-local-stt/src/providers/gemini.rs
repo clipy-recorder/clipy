@@ -114,7 +114,7 @@ pub(crate) fn transcribe(
     // Inline requests are capped at 20 MB; 5 minutes of WAV is about 13 MB once base64 encoded.
     let (max_sec, target_sec) = limits.unwrap_or((300.0, 240.0));
     let http = client()?;
-    let (segments, language) = run_in_pieces(input, target_sec, max_sec, |wav, dur_sec| {
+    let (segments, language) = run_in_pieces(input, target_sec, max_sec, |wav, _| {
         let body = json!({
             "contents": [{
                 "role": "user",
@@ -159,19 +159,10 @@ pub(crate) fn transcribe(
                 Some("the answer did not match the transcript format"),
             )
         })?;
-        let segments = segs
-            .into_iter()
-            .filter(|s| !s.text.trim().is_empty() && s.start <= dur_sec + 1.0)
-            .map(|s| {
-                let start = s.start.min(dur_sec);
-                RelativeSegment {
-                    start,
-                    end: s.end.max(start).min(dur_sec),
-                    text: s.text,
-                }
-            })
-            .collect();
-        Ok(PieceOutput { segments, language })
+        Ok(PieceOutput {
+            segments: segs,
+            language,
+        })
     })?;
     Ok(Transcript {
         segments,
