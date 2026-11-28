@@ -105,6 +105,118 @@ pnpm tauri:dev                    # run the desktop app
 
 The crates in `desktop/src-tauri/crates/` have their own `cargo test`.
 
+## Troubleshooting
+
+### Node.js and pnpm
+
+- **Wrong Node.js or pnpm version:** Both the root packages and `desktop/` require **Node.js 20.19 or newer**. Enable Corepack so `pnpm` automatically uses the version pinned in each `packageManager` field (`pnpm@10.18.0` at the root, `pnpm@10.34.5` in `desktop/`):
+
+  ```bash
+  corepack enable
+  ```
+
+- **Separate pnpm workspaces:** The repository root (`pnpm-workspace.yaml`) and `desktop/` (`desktop/pnpm-workspace.yaml`) are separate `pnpm` projects with separate lockfiles. Running `pnpm install --frozen-lockfile` at the root does not install `desktop/` dependencies—run it inside `desktop/` as well before building or testing the desktop app:
+
+  ```bash
+  cd desktop
+  pnpm install --frozen-lockfile
+  ```
+
+### Root packages and Linux capture tests
+
+- **Normal monorepo sync message:** Running scripts in `packages/moments` or `packages/config` runs `scripts/sync-from-monorepo.mjs` and prints:
+
+  ```text
+  [sync] monorepo lib/ not found, keeping existing generated files
+  ```
+
+  This is expected in the open-source repository. If it fails saying `typescript is not installed`, install dependencies at the repository root first:
+
+  ```bash
+  pnpm install --frozen-lockfile
+  ```
+
+- **Linux capture tests skipped or failing:** The real-recording tests in `packages/capture` only run on Linux when `Xvfb` and `ffmpeg` (with `x11grab` and `libx264`) are installed; otherwise they are skipped. Install the CI dependencies on Debian/Ubuntu with:
+
+  ```bash
+  sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg xvfb xauth libxtst6
+  ```
+
+  - Without `xauth` (installable with `sudo apt install xauth`), virtual display access-control tests are skipped and `Xvfb` starts without access control.
+  - Without `libxtst6` or `python3`, simulated clicks and pointer position recording do not run.
+  - On **Wayland** with `DISPLAY` unset, `x11grab` cannot capture the screen; use an X11 session, XWayland, or `Xvfb` (under XWayland, native Wayland windows record as black).
+
+### Desktop app (`desktop/`)
+
+- **Missing icons or wrong Cargo features:** Inside `desktop/`, generate the icons once from `src-tauri/app-icon.svg` before building or running Rust checks so `src-tauri/icons/` exists:
+
+  ```bash
+  pnpm tauri:icon
+  ```
+
+  Use `pnpm tauri:dev` and `pnpm tauri:build` rather than running `tauri` or `cargo` with custom flags:
+
+  ```bash
+  pnpm tauri:dev
+  pnpm tauri:build
+  ```
+
+  The default `local` feature is required, and building with `--features cloud` or `--no-default-features` fails by design (the official app sources are not in this repository).
+
+- **FFmpeg version mismatch (FFmpeg 8 fails):** `desktop/` targets the **FFmpeg 7 ABI**. FFmpeg 8 removed `libavcodec/avfft.h`, which breaks `ffmpeg-sys-next` bindgen compilation.
+
+#### macOS
+
+- **Missing toolchain:** Install Xcode or the Xcode Command Line Tools (`build.rs` uses `xcrun` and `swiftc`). Running the app requires macOS 12.3 or newer.
+- **Missing FFmpeg framework or `dyld` errors in tests:** Run `setup:native-deps` inside `desktop/` before your first `pnpm tauri:dev` (or install Homebrew `ffmpeg@7`):
+
+  ```bash
+  pnpm setup:native-deps
+  ```
+
+  Run Rust tests via `test-rust.sh` instead of bare `cargo test` so `DYLD_FALLBACK_LIBRARY_PATH` points to `src-tauri/target/native-deps/Spacedrive.framework/Libraries`:
+
+  ```bash
+  bash scripts/test-rust.sh --locked --lib
+  ```
+
+  If encoder tests need `ffprobe`, install `ffmpeg`:
+
+  ```bash
+  brew install ffmpeg
+  ```
+
+- **Testing `clipy-local-stt` offline or on macOS:** Run the crate tests inside `desktop/src-tauri/crates/clipy-local-stt` with `--no-default-features` so Cargo does not try to download the `sherpa-onnx` archive:
+
+  ```bash
+  cargo test --locked --no-default-features
+  ```
+
+- **Permissions stop working after a rebuild:** Self-built apps are signed ad hoc, so macOS resets Screen Recording and Accessibility grants on rebuild. Toggle **Clipy Local** off and back on in **System Settings > Privacy & Security**.
+
+#### Windows
+
+- **Missing C++ build tools:** Install Visual Studio Build Tools with the **Desktop development with C++** workload.
+- **FFmpeg errors (`FFMPEG_DIR`, `no DLLs`, or `avutil-59.dll was not found`):** Download a **shared** FFmpeg 7 build with `libx264` (not a static build, which has no `.dll` files), set `FFMPEG_DIR` to the extracted folder containing `bin`, `include`, and `lib`, and add its `bin` folder to `PATH`.
+- **Running `cargo check` directly without `pnpm tauri:dev` or `pnpm tauri:build`:** `tauri-build` checks bundled resources in `build.rs`, so prepare the frontend and stage native resources inside `desktop/` first:
+
+  ```bash
+  pnpm install --frozen-lockfile
+  pnpm tauri:icon
+  pnpm run build
+  node scripts/stage-ffmpeg-dlls.mjs
+  node scripts/stage-segmentation-assets.mjs
+  node scripts/stage-sherpa-onnx.mjs
+  ```
+
+  Then run Cargo in `desktop/src-tauri`:
+
+  ```bash
+  cargo check --locked
+  ```
+
+- **`sherpa-onnx-sys` TLS proxy failure (`invalid peer certificate: UnknownIssuer`):** Download `sherpa-onnx-v2.0.2-win-x64-shared-MT-Release-lib.tar.bz2`, verify its SHA-256 (`14db8ff397f56e4b102e958a2f29c3a13a2eb40643a3a4d0373b65b2b82c4bb3`), and set `SHERPA_ONNX_ARCHIVE_DIR` to the folder containing it.
+
 ## Pull requests
 
 - Keep each pull request to one change. Say what it does and how you tested
