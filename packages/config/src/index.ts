@@ -223,6 +223,12 @@ function resolveModel(stored: StoredModel | null | undefined, env: NodeJS.Proces
   }
 }
 
+const OPENAI_COMPATIBLE_TRANSCRIPTION: ReadonlySet<StoredTranscriptionKind> = new Set([
+  "openai",
+  "groq",
+  "openai-compatible",
+]);
+
 /** Where an OpenAI-compatible transcription draft would send audio, if anywhere. */
 function transcriptionBase(draft: { kind?: StoredTranscriptionKind; baseUrl?: string }): string | undefined {
   if (draft.kind === "openai" || draft.kind === "groq") return TRANSCRIPTION_PRESETS[draft.kind].baseUrl;
@@ -252,20 +258,25 @@ function mergeTranscription(stored: StoredTranscription | undefined, env: NodeJS
     kindSource = "env:CLIPY_TRANSCRIBE";
   }
   if (envBase) {
-    if (envKind && !["openai", "groq", "openai-compatible"].includes(envKind)) {
+    if (envKind && !OPENAI_COMPATIBLE_TRANSCRIPTION.has(envKind as StoredTranscriptionKind)) {
       throw new ConfigError(`CLIPY_TRANSCRIBE_BASE_URL only applies to OpenAI-compatible transcription, not ${envKind}.`);
     }
-    // A different endpoint never inherits the saved key. The model name is kept.
+    const compatible = OPENAI_COMPATIBLE_TRANSCRIPTION.has(draft.kind);
+    if (!compatible && modelSource === "file") {
+      notes.push("saved transcription model not used: CLIPY_TRANSCRIBE_BASE_URL switched provider");
+      modelSource = "default";
+    }
+    // A different endpoint never inherits the saved key. An OpenAI-compatible model name is kept.
     const sameEndpoint = sameUrl(envBase, transcriptionBase(draft));
     if (!sameEndpoint) {
       if (draft.apiKey) notes.push("saved transcription key not used: CLIPY_TRANSCRIBE_BASE_URL changed the endpoint");
       // A new endpoint replaces a preset selection. An already custom kind stays custom.
       if (draft.kind !== "openai-compatible") kindSource = "env:CLIPY_TRANSCRIBE_BASE_URL";
     }
-    const model = draft.model ?? defaultTranscriptionModel(draft.kind);
+    const model = sameEndpoint ? (draft.model ?? defaultTranscriptionModel(draft.kind)) : compatible ? draft.model : undefined;
     draft = sameEndpoint
       ? { kind: "openai-compatible", baseUrl: envBase, apiKey: draft.apiKey, model }
-      : { kind: "openai-compatible", baseUrl: envBase, model: draft.model };
+      : { kind: "openai-compatible", baseUrl: envBase, model };
   }
   if (envKey) draft.apiKey = envKey;
   if (envModel) {

@@ -232,6 +232,30 @@ describe("transcription presets", () => {
     });
   });
 
+  it("drops a saved model from an incompatible provider when CLIPY_TRANSCRIBE_BASE_URL switches kind", () => {
+    saveConfig({ transcription: { kind: "local", model: "multilingual" } }, env);
+    expect(errorOf(() => loadConfig({ ...env, CLIPY_TRANSCRIBE_BASE_URL: "http://127.0.0.1:8000/v1" })).message).toMatch(
+      /CLIPY_TRANSCRIBE_MODEL/,
+    );
+    expect(explainConfig({ ...env, CLIPY_TRANSCRIBE_BASE_URL: "http://127.0.0.1:8000/v1" })).toMatchObject({
+      transcription: { kind: "env:CLIPY_TRANSCRIBE_BASE_URL", baseUrl: "env:CLIPY_TRANSCRIBE_BASE_URL", model: null, apiKey: null },
+      notes: ["saved transcription model not used: CLIPY_TRANSCRIBE_BASE_URL switched provider"],
+    });
+
+    saveConfig({ transcription: { kind: "deepgram", apiKey: "dg-secret", model: "nova-3" } }, env);
+    expect(errorOf(() => loadConfig({ ...env, CLIPY_TRANSCRIBE_BASE_URL: "http://127.0.0.1:8000/v1" })).message).toMatch(
+      /CLIPY_TRANSCRIBE_MODEL/,
+    );
+    expect(
+      loadConfig({ ...env, CLIPY_TRANSCRIBE_BASE_URL: "http://127.0.0.1:8000/v1", CLIPY_TRANSCRIBE_MODEL: "whisper-1" }).transcription,
+    ).toEqual({
+      kind: "openai-compatible",
+      baseUrl: "http://127.0.0.1:8000/v1",
+      apiKey: "",
+      model: "whisper-1",
+    });
+  });
+
   it("refuses CLIPY_TRANSCRIBE_BASE_URL with a keyed provider, without showing the key", () => {
     for (const kind of ["deepgram", "assemblyai", "elevenlabs", "gemini"]) {
       const error = errorOf(() =>
