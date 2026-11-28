@@ -12,7 +12,7 @@ const Word = z.object({ start: z.number(), end: z.number(), word: z.string(), pu
 const Answer = z.object({
   results: z
     .object({
-      utterances: z.array(z.object({ start: z.number(), end: z.number(), transcript: z.string() }).passthrough()).nullish(),
+      utterances: z.array(z.object({ start: z.number(), end: z.number(), transcript: z.string(), words: z.array(Word).nullish() }).passthrough()).nullish(),
       channels: z
         .array(
           z
@@ -54,7 +54,7 @@ export async function transcribeDeepgram(
   let segments: RelativeSegment[];
   const utterances = parsed.data.results.utterances;
   if (utterances && utterances.length > 0) {
-    segments = utterances.map((u) => ({ start: u.start, end: u.end, text: u.transcript }));
+    segments = utterances.map((u) => ({ start: u.start, end: u.end, text: u.transcript, words: u.words?.map((w) => ({ start: w.start, end: w.end, text: w.punctuated_word ?? w.word })) }));
   } else {
     const words = channel?.alternatives?.[0]?.words ?? [];
     segments = groupWordsIntoSegments(words.map((w) => ({ start: w.start, end: w.end, text: w.punctuated_word ?? w.word })));

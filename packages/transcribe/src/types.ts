@@ -1,8 +1,17 @@
+/** A provider-reported word on the recording timeline, in milliseconds. */
+export interface TranscriptWord {
+  startMs: number;
+  endMs: number;
+  text: string;
+}
+
 /** One spoken stretch, in milliseconds from the start of the recording. */
 export interface TranscriptSegment {
   startMs: number;
   endMs: number;
   text: string;
+  /** Present only when the engine supplies word timings. */
+  words?: TranscriptWord[];
 }
 
 export type LocalModelId = "english-fast" | "multilingual";

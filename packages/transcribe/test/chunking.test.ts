@@ -131,6 +131,13 @@ describe("speechSecIn and trimToSpeech", () => {
 });
 
 describe("mergePieces", () => {
+  it("offsets provider word timings to the recording timeline", () => {
+    const plan = { index: 1, extractStartSec: 10, extractDurSec: 5, keepStartSec: 10, keepEndSec: 15, hardCut: false };
+    expect(mergePieces([{ plan, segments: [{ start: 1, end: 2, text: "Hi", words: [{ start: 1.1, end: 1.8, text: "Hi" }] }] }])).toEqual([
+      { startMs: 11000, endMs: 12000, text: "Hi", words: [{ startMs: 11100, endMs: 11800, text: "Hi" }] },
+    ]);
+  });
+
   it("offsets each piece, keeps each overlapped segment once, and never overlaps", () => {
     const plan = planChunks([{ startSec: 129, endSec: 131 }], 250, LOCAL_CHUNKING["english-fast"]);
     expect(plan).toHaveLength(2);
@@ -216,9 +223,9 @@ describe("grouping", () => {
       { start: 6.5, end: 7, text: "pause" },
     ];
     expect(groupWordsIntoSegments(words)).toEqual([
-      { start: 0, end: 3.2, text: "This is first." },
-      { start: 3.3, end: 4, text: "Then more" },
-      { start: 6, end: 7, text: "after pause" },
+      { start: 0, end: 3.2, text: "This is first.", words: words.slice(0, 3) },
+      { start: 3.3, end: 4, text: "Then more", words: words.slice(3, 5) },
+      { start: 6, end: 7, text: "after pause", words: words.slice(5) },
     ]);
   });
 });

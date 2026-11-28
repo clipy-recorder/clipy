@@ -158,6 +158,7 @@ export interface RelativeSegment {
   start: number;
   end: number;
   text: string;
+  words?: TimedWord[];
 }
 
 export interface PieceResult {
@@ -171,7 +172,7 @@ export interface PieceResult {
  * transcribed twice), then sort and nudge so segments never overlap.
  */
 export function mergePieces(pieces: PieceResult[]): TranscriptSegment[] {
-  const kept: Array<{ start: number; end: number; text: string }> = [];
+  const kept: RelativeSegment[] = [];
   for (const { plan, segments } of pieces) {
     for (const s of segments) {
       const start = s.start + plan.extractStartSec;
@@ -179,7 +180,9 @@ export function mergePieces(pieces: PieceResult[]): TranscriptSegment[] {
       const centre = (start + end) / 2;
       if (centre < plan.keepStartSec || centre >= plan.keepEndSec) continue;
       const text = s.text.trim();
-      if (text) kept.push({ start, end, text });
+      if (text) kept.push({ start, end, text, words: s.words?.map((w) => ({
+        ...w, start: w.start + plan.extractStartSec, end: w.end + plan.extractStartSec,
+      })) });
     }
   }
   kept.sort((a, b) => a.start - b.start || a.end - b.end);
@@ -189,7 +192,9 @@ export function mergePieces(pieces: PieceResult[]): TranscriptSegment[] {
     let startMs = Math.round(s.start * 1000);
     if (prev && startMs < prev.endMs) startMs = prev.endMs;
     const endMs = Math.max(Math.round(s.end * 1000), startMs);
-    out.push({ startMs, endMs, text: s.text });
+    const words = s.words?.filter((w) => w.text.trim() && Number.isFinite(w.start) && Number.isFinite(w.end) && w.end >= w.start)
+      .map((w) => ({ startMs: Math.round(w.start * 1000), endMs: Math.round(w.end * 1000), text: w.text }));
+    out.push({ startMs, endMs, text: s.text, ...(words?.length ? { words } : {}) });
   }
   return out;
 }
@@ -288,7 +293,7 @@ export function groupWordsIntoSegments(words: TimedWord[], joiner = " "): Relati
       .join(joiner)
       .replace(/\s+([,.!?;:])/g, "$1")
       .trim();
-    if (text) segs.push({ start: cur[0].start, end: Math.max(cur[cur.length - 1].end, cur[0].start), text });
+    if (text) segs.push({ start: cur[0].start, end: Math.max(cur[cur.length - 1].end, cur[0].start), text, words: cur });
     cur = [];
   };
   for (const w of words) {
