@@ -124,4 +124,42 @@ mod tests {
         );
         assert_eq!(segment_values(vec![(5, 9, "x".into())], 0).len(), 1);
     }
+    #[test]
+    fn gap_line_handles_crlf_and_trailing_dots() {
+    assert_eq!(
+        gap_line(100, 200, "Failed\r\nagain..."),
+        "100 ms: Failed  again (until 200 ms)."
+    );
+    }
+
+    #[test]
+    fn missing_key_gap_handles_existing_retry_hint() {
+    let expected = "0 ms: Add a key in Settings. \
+        No transcript was made; the recorded audio is unchanged. \
+        Fix it in Settings, then Retry.";
+
+    for message in [
+        "Add a key in Settings, then Retry.",
+        "Add a key in Settings,",
+    ] {
+        assert_eq!(missing_key_gap(message), expected);
+    }
+    }
+
+    #[test]
+    fn segment_end_cannot_precede_start() {
+    let values = segment_values(
+        vec![(500, 200, "hello".into())],
+        1000,
+    );
+
+    assert_eq!(
+        values,
+        vec![json!({
+            "startMs": 500,
+            "endMs": 500,
+            "text": "hello"
+        })]
+    );
+    }
 }
