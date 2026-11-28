@@ -14,6 +14,9 @@ import { fileURLToPath } from "node:url";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const pluginsDir = join(root, "plugins");
+const recordButtonPath = join(pluginsDir, "clipy-record", "hooks", "register.tsx");
+const recordSkillPath = join(pluginsDir, "record", "skills", "record", "SKILL.md");
+const recordReadmePath = join(pluginsDir, "clipy-record", "README.md");
 
 function walk(dir) {
   return readdirSync(dir).flatMap((name) => {
@@ -48,4 +51,59 @@ const cli = [...(versions.get("@clipy/cli") ?? [])];
 const distinct = new Set(cli.map((v) => v.split(" ")[0]));
 assert.ok(cli.length > 0, "expected the plugins to run @clipy/cli through npx");
 assert.equal(distinct.size, 1, `plugins pin different @clipy/cli versions:\n${cli.join("\n")}`);
+
+const minVersionMatch = readFileSync(recordButtonPath, "utf8").match(
+  /const MIN_VERSION = '(\d+\.\d+\.\d+)'/,
+);
+assert.ok(minVersionMatch, "expected register.tsx to define MIN_VERSION");
+const minVersion = minVersionMatch[1];
+for (const [file, wording] of [
+  [recordSkillPath, /when the version is (\d+\.\d+\.\d+) or later/],
+  [recordReadmePath, /It needs version (\d+\.\d+\.\d+) or later/],
+]) {
+  const text = readFileSync(file, "utf8");
+  const match = text.match(wording);
+  assert.ok(match, `${relative(root, file)}: expected CLI minimum-version wording`);
+  assert.equal(
+    match[1],
+    minVersion,
+    `${relative(root, file)}: CLI minimum must match register.tsx MIN_VERSION (${minVersion})`,
+  );
+}
+
+function compareVersions(left, right) {
+  const a = left.split(".").map(Number);
+  const b = right.split(".").map(Number);
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) return a[i] - b[i];
+  }
+  return 0;
+}
+
+for (const file of files.filter((f) => /[\\/]skills[\\/].*SKILL\.md$/.test(f))) {
+  const text = readFileSync(file, "utf8");
+  const fallbackVersions = [...text.matchAll(/npx -y @clipy\/cli@(\d+\.\d+\.\d+)/g)].map(
+    (match) => match[1],
+  );
+  const features = [...text.matchAll(/CLI (\d+\.\d+\.\d+) or later/g)];
+  if (features.length === 0) continue;
+  assert.ok(
+    fallbackVersions.length > 0,
+    `${relative(root, file)}: expected a pinned @clipy/cli npx fallback for versioned features`,
+  );
+  const paragraphs = text.split(/\n\s*\n/);
+  for (const match of features) {
+    const featureVersion = match[1];
+    for (const fallbackVersion of fallbackVersions) {
+      if (compareVersions(featureVersion, fallbackVersion) <= 0) continue;
+      const paragraph = paragraphs.find((part) => part.includes(match[0]));
+      assert.match(
+        paragraph ?? "",
+        /pinned.*fallback.*(?:does not|doesn't) support (?:this )?(?:feature|option)/i,
+        `${relative(root, file)}: CLI ${featureVersion} feature exceeds the pinned npx fallback ${fallbackVersion}; explain that the fallback does not support it`,
+      );
+    }
+  }
+}
+
 console.log(`plugin pins: ok (@clipy/cli@${[...distinct][0]} in ${cli.length} places)`);
