@@ -531,3 +531,201 @@ pub(crate) fn fuse(input: &FuseInput) -> Vec<FusedMoment> {
     moments.sort_by(|a, b| cmp(a.t_ms, b.t_ms));
     moments
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cue(t_ms: f64, caption: &str) -> Cue {
+        Cue {
+            t_ms,
+            caption: caption.to_string(),
+        }
+    }
+
+    fn click(t_ms: f64, label: Option<&str>) -> ClickCluster {
+        ClickCluster {
+            t_ms,
+            x: 100.0,
+            y: 200.0,
+            count: 1,
+            label: label.map(str::to_string),
+        }
+    }
+
+    #[test]
+    fn assign_clicks_closer_cue_wins() {
+        let cues = [cue(1_000.0, "earlier"), cue(2_500.0, "closer")];
+        let clicks = [click(3_000.0, Some("Save"))];
+        let assigned = assign_clicks(&cues, &clicks);
+        assert!(assigned[0].is_none());
+        assert_eq!(assigned[1].unwrap().t_ms, 3_000.0);
+    }
+
+    #[test]
+    fn assign_clicks_prefers_post_cue_over_closer_pre_cue() {
+        // Click at 5000 ms is 4000 ms after cue 0 (score 4000),
+        // and 500 ms before cue 1 (score 5000 + 500 = 5500).
+        let cues = [cue(1_000.0, "before click"), cue(5_500.0, "after click")];
+        let clicks = [click(5_000.0, None)];
+        let assigned = assign_clicks(&cues, &clicks);
+        assert_eq!(assigned[0].unwrap().t_ms, 5_000.0);
+        assert!(assigned[1].is_none());
+    }
+
+    #[test]
+    fn assign_clicks_outside_window_unmatched() {
+        let cues = [cue(10_000.0, "mid")];
+        let clicks = [click(6_999.0, None), click(15_001.0, None)];
+        let assigned = assign_clicks(&cues, &clicks);
+        assert_eq!(assigned, vec![None]);
+    }
+
+    #[test]
+    fn assign_clicks_exact_window_boundaries() {
+        let cues = [cue(10_000.0, "mid")];
+        assert_eq!(
+            assign_clicks(&cues, &[click(7_000.0, None)])[0]
+                .unwrap()
+                .t_ms,
+            7_000.0
+        );
+        assert_eq!(
+            assign_clicks(&cues, &[click(15_000.0, None)])[0]
+                .unwrap()
+                .t_ms,
+            15_000.0
+        );
+        assert_eq!(
+            assign_clicks(&cues, &[click(10_000.0, None)])[0]
+                .unwrap()
+                .t_ms,
+            10_000.0
+        );
+    }
+
+    #[test]
+    fn assign_clicks_tie_breaks_by_cue_index_and_matches_one_to_one() {
+        let equal_cues = [cue(1_000.0, "first"), cue(1_000.0, "second")];
+        let equal_clicks = [click(2_000.0, None)];
+        let assigned = assign_clicks(&equal_cues, &equal_clicks);
+        assert_eq!(assigned[0].unwrap().t_ms, 2_000.0);
+        assert!(assigned[1].is_none());
+
+        let cues = [cue(1_000.0, "a"), cue(2_000.0, "b")];
+        let clicks = [click(2_200.0, None), click(2_800.0, None)];
+        let assigned = assign_clicks(&cues, &clicks);
+        assert_eq!(assigned[0].unwrap().t_ms, 2_800.0);
+        assert_eq!(assigned[1].unwrap().t_ms, 2_200.0);
+    }
+
+    #[test]
+    fn narration_around_empty_when_no_segment_overlaps() {
+        let segments = vec![
+            (0.0, 1.999, "too early".to_string()),
+            (18.001, 20.0, "too late".to_string()),
+        ];
+        assert_eq!(narration_around(&segments, 10_000.0), "");
+    }
+
+    #[test]
+    fn narration_around_joins_trims_and_respects_boundaries_and_js_whitespace() {
+        let segments = vec![
+            (1.0, 2.0, "  first ".to_string()),
+            (10.0, 12.0, "\u{FEFF}second\u{2028}".to_string()),
+            (18.0, 19.0, "\u{0085}third\u{3000}".to_string()),
+        ];
+        assert_eq!(
+            narration_around(&segments, 10_000.0),
+            "first second \u{0085}third"
+        );
+    }
+
+    #[test]
+    fn group_drawings_keeps_distant_strokes_separate() {
+        let strokes = vec![
+            PenStroke {
+                start_ms: 1_000.0,
+                end_ms: 1_500.0,
+                points: vec![(0.1, 0.2)],
+            },
+            PenStroke {
+                start_ms: 4_001.0,
+                end_ms: 4_500.0,
+                points: vec![(0.8, 0.9)],
+            },
+        ];
+        let drawings = group_drawings(&strokes);
+        assert_eq!(drawings.len(), 2);
+        assert_eq!(drawings[0].start_ms, 1_000.0);
+        assert_eq!(drawings[0].end_ms, 1_500.0);
+        assert_eq!(drawings[0].x, 0.1);
+        assert_eq!(drawings[0].y, 0.2);
+        assert_eq!(drawings[1].start_ms, 4_001.0);
+        assert_eq!(drawings[1].end_ms, 4_500.0);
+        assert_eq!(drawings[1].x, 0.8);
+        assert_eq!(drawings[1].y, 0.9);
+    }
+
+    #[test]
+    fn group_drawings_merges_unsorted_within_threshold_and_rounds_center() {
+        let strokes = vec![
+            PenStroke {
+                start_ms: 4_000.0,
+                end_ms: 4_500.0,
+                points: vec![(0.0, 0.2)],
+            },
+            PenStroke {
+                start_ms: 1_000.0,
+                end_ms: 1_500.0,
+                points: vec![(0.0, 0.0), (0.0625, 0.1)],
+            },
+        ];
+        let drawings = group_drawings(&strokes);
+        assert_eq!(drawings.len(), 1);
+        assert_eq!(drawings[0].start_ms, 1_000.0);
+        assert_eq!(drawings[0].end_ms, 4_500.0);
+        // (0.0 + 0.0625) / 2 = 0.03125 -> JS toFixed(4) rounds tie away from zero to 0.0313
+        assert_eq!(drawings[0].x, 0.0313);
+        assert_eq!(drawings[0].y, 0.1);
+    }
+
+    #[test]
+    fn group_drawings_filters_out_empty_point_groups() {
+        let strokes = vec![PenStroke {
+            start_ms: 1_000.0,
+            end_ms: 1_500.0,
+            points: Vec::new(),
+        }];
+        assert!(group_drawings(&strokes).is_empty());
+    }
+
+    #[test]
+    fn with_clicked_label_formats_and_bounds_utf16() {
+        assert_eq!(with_clicked_label("Click here", None), "Click here");
+        let long_caption = "x".repeat(250);
+        assert_eq!(with_clicked_label(&long_caption, None), long_caption);
+        assert_eq!(
+            with_clicked_label("Click here", Some("Save")),
+            "Click here, clicked 'Save'"
+        );
+        // Rust treats Some("") as a label (unlike TS clickTargetPhrase, which treats "" as falsy).
+        assert_eq!(
+            with_clicked_label("Click here", Some("")),
+            "Click here, clicked ''"
+        );
+
+        let prefix = "x".repeat(210);
+        let truncated = with_clicked_label(&prefix, Some("Save"));
+        assert_eq!(js::utf16_len(&truncated), 220);
+        assert_eq!(truncated, format!("{prefix}, clicked "));
+
+        // Cutting through a 2-unit UTF-16 surrogate pair at index 220 produces U+FFFD.
+        let emoji_prefix = "a".repeat(208);
+        let emoji_truncated = with_clicked_label(&emoji_prefix, Some("\u{1F600}"));
+        assert_eq!(
+            emoji_truncated,
+            format!("{emoji_prefix}, clicked '\u{FFFD}")
+        );
+    }
+}
