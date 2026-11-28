@@ -743,6 +743,13 @@
     "cancel": "रद्द करें"
   },
   "viewer": {
+    "keyboardShortcuts": "कीबोर्ड शॉर्टकट",
+    "shortcutPlayPause": "चलाएं / रोकें",
+    "shortcutRewind": "5 सेकंड पीछे जाएं",
+    "shortcutForward": "5 सेकंड आगे जाएं",
+    "shortcutPreviousMoment": "पिछला मुख्य क्षण",
+    "shortcutNextMoment": "अगला मुख्य क्षण",
+    "shortcutSeekFocused": "फोकस किए गए आइटम पर जाएं",
     "notOnMac": "यह रिकॉर्डिंग इस Mac पर नहीं है।",
     "recordedFrom": "{date} की रिकॉर्डिंग",
     "clicks": "{count, plural, one {# क्लिक} other {# क्लिक}}",

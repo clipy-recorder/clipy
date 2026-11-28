@@ -775,6 +775,13 @@
     "cancel": "Cancel"
   },
   "viewer": {
+    "keyboardShortcuts": "Keyboard shortcuts",
+    "shortcutPlayPause": "Play / pause",
+    "shortcutRewind": "Rewind 5 seconds",
+    "shortcutForward": "Forward 5 seconds",
+    "shortcutPreviousMoment": "Previous moment",
+    "shortcutNextMoment": "Next moment",
+    "shortcutSeekFocused": "Seek to focused item",
     "notOnMac": "This recording is not on this Mac.",
     "recordedFrom": "Recording from {date}",
     "clicks": "{count, plural, one {# click} other {# clicks}}",

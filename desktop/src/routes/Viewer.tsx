@@ -1,6 +1,6 @@
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useLocale, useTranslations } from "use-intl";
 import { ClipyWordmark } from "../components/ClipyWordmark";
 import { groupTranscriptLines } from "../lib/transcriptLines";
@@ -68,12 +68,121 @@ export default function Viewer() {
     };
   }, [id]);
 
-  const seek = (ms: number) => {
+
+  const seek = useCallback((ms: number) => {
     const video = videoRef.current;
     if (!video) return;
     video.currentTime = ms / 1000;
     void video.play().catch(() => {});
-  };
+  }, []);
+
+  useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (
+        event.defaultPrevented ||
+        event.ctrlKey ||
+        event.metaKey ||
+        event.altKey ||
+        event.isComposing
+      ) {
+        return;
+      }
+
+      // Do not interfere with typing or native input controls.
+      const target = event.target;
+
+      if (target instanceof Element) {
+        if (
+          target.closest(
+            "input, textarea, select, [role='textbox'], [role='combobox'], [role='slider']"
+          ) ||
+          (target instanceof HTMLElement && target.isContentEditable)
+        ) {
+          return;
+        }
+      }
+
+      const video = videoRef.current;
+      if (!video) return;
+
+      switch (event.key) {
+        case " ": {
+          // Preserve normal keyboard activation of buttons.
+          if (
+            target instanceof Element &&
+            target.closest("button, summary, [role='button']")
+          ) {
+            return;
+          }
+
+          event.preventDefault();
+
+          if (event.repeat) return;
+
+          if (video.paused) {
+            void video.play().catch(() => {});
+          } else {
+            video.pause();
+          }
+          break;
+        }
+
+        case "ArrowLeft": {
+          event.preventDefault();
+          video.currentTime = Math.max(0, video.currentTime - 5);
+          break;
+        }
+
+        case "ArrowRight": {
+          event.preventDefault();
+          const nextTime = video.currentTime + 5;
+
+          video.currentTime = Number.isFinite(video.duration)
+            ? Math.min(video.duration, nextTime)
+            : nextTime;
+
+          break;
+        }
+
+        case "[": {
+          event.preventDefault();
+
+          const previous = (recording?.frames ?? [])
+            .filter(
+              (frame) => frame.timestampMs < video.currentTime * 1000 - 250
+            )
+            .sort((a, b) => b.timestampMs - a.timestampMs)[0];
+
+          if (previous) {
+            seek(previous.timestampMs);
+          }
+          break;
+        }
+
+        case "]": {
+          event.preventDefault();
+
+          const next = (recording?.frames ?? [])
+            .filter(
+              (frame) => frame.timestampMs > video.currentTime * 1000 + 250
+            )
+            .sort((a, b) => a.timestampMs - b.timestampMs)[0];
+
+          if (next) {
+            seek(next.timestampMs);
+          }
+          break;
+        }
+      }
+    };
+
+    window.addEventListener("keydown", handleKeyDown);
+
+    return () => {
+      window.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [recording?.frames, seek]);
+
 
   const copyPath = async () => {
     if (!recording) return;
@@ -121,6 +230,47 @@ export default function Viewer() {
             {` · ${t("onThisMac")}`}
           </p>
         </div>
+
+        <details className="relative">
+          <summary
+            aria-label={t("keyboardShortcuts")}
+            className="flex h-8 w-8 cursor-pointer list-none items-center justify-center rounded-full bg-row text-[14px] font-semibold hover:bg-row-hover [&::-webkit-details-marker]:hidden"
+          >
+            ?
+          </summary>
+
+          <div className="absolute right-0 top-full z-20 mt-2 w-64 rounded-xl border border-subtle bg-surface p-4 shadow-lg">
+            <h2 className="mb-3 text-[14px] font-semibold">
+              {t("keyboardShortcuts")}
+            </h2>
+
+            <dl className="space-y-3 text-[12px]">
+              {[
+                ["Space", t("shortcutPlayPause")],
+                ["←", t("shortcutRewind")],
+                ["→", t("shortcutForward")],
+                ["[", t("shortcutPreviousMoment")],
+                ["]", t("shortcutNextMoment")],
+                ["Enter", t("shortcutSeekFocused")],
+              ].map(([key, description]) => (
+                <div
+                  key={key}
+                  className="flex items-center justify-between gap-3"
+                >
+                  <dt>
+                    <kbd className="rounded border border-subtle bg-row px-2 py-1 font-semibold">
+                      {key}
+                    </kbd>
+                  </dt>
+                  <dd className="text-right text-ink-secondary">
+                    {description}
+                  </dd>
+                </div>
+              ))}
+            </dl>
+          </div>
+        </details>
+
         {recording.stage !== "ready" && (
           <span className="rounded-full bg-note px-3 py-1 text-[12px] font-medium text-[#6a5300]">
             {recording.stage === "failed" ? t("processingFailed") : t("preparing")}

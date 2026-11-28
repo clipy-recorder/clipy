@@ -743,6 +743,13 @@
     "cancel": "Cancelar"
   },
   "viewer": {
+    "keyboardShortcuts": "Atalhos de teclado",
+    "shortcutPlayPause": "Reproduzir / pausar",
+    "shortcutRewind": "Voltar 5 segundos",
+    "shortcutForward": "Avançar 5 segundos",
+    "shortcutPreviousMoment": "Momento anterior",
+    "shortcutNextMoment": "Próximo momento",
+    "shortcutSeekFocused": "Ir para o item em foco",
     "notOnMac": "Esta gravação não está neste Mac.",
     "recordedFrom": "Gravação de {date}",
     "clicks": "{count, plural, one {# clique} other {# cliques}}",

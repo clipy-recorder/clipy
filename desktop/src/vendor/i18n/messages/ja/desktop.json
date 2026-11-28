@@ -743,6 +743,13 @@
     "cancel": "キャンセル"
   },
   "viewer": {
+    "keyboardShortcuts": "キーボードショートカット",
+    "shortcutPlayPause": "再生 / 一時停止",
+    "shortcutRewind": "5秒戻る",
+    "shortcutForward": "5秒進む",
+    "shortcutPreviousMoment": "前の重要な場面",
+    "shortcutNextMoment": "次の重要な場面",
+    "shortcutSeekFocused": "フォーカス中の項目に移動",
     "notOnMac": "この録画はこの Mac にありません。",
     "recordedFrom": "{date} の録画",
     "clicks": "{count, plural, other {# 回のクリック}}",

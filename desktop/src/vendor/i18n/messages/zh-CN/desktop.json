@@ -743,6 +743,13 @@
     "cancel": "取消"
   },
   "viewer": {
+    "keyboardShortcuts": "键盘快捷键",
+    "shortcutPlayPause": "播放 / 暂停",
+    "shortcutRewind": "后退5秒",
+    "shortcutForward": "前进5秒",
+    "shortcutPreviousMoment": "上一个关键时刻",
+    "shortcutNextMoment": "下一个关键时刻",
+    "shortcutSeekFocused": "跳转到当前焦点项目",
     "notOnMac": "这段录制不在这台 Mac 上。",
     "recordedFrom": "录制于 {date}",
     "clicks": "{count, plural, other {# 次点击}}",
