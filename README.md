@@ -317,6 +317,25 @@ the clicks. The script builds the planner input the same way
 `packages/moments/test/planMoments.test.ts` does, so it is the shortest way to
 see how `planMoments` is called.
 
+## Transcribe a file on this machine
+
+`examples/transcribe-file.mjs` transcribes a video or audio file using the
+downloadable `english-fast` model (Parakeet TDT-CTC 110M, 104 MB). The model
+is downloaded on first use with `downloadModel` if `modelStatus` says it is
+missing (free, one time, nothing leaves your machine).
+
+```bash
+pnpm install
+pnpm build
+node examples/transcribe-file.mjs path/to/recording.mp4
+```
+
+To measure duration and print the gap without transcribing, pass `--none`:
+
+```bash
+node examples/transcribe-file.mjs path/to/recording.mp4 --none
+```
+
 ## What is in this repository
 
 | Path | What it does |
