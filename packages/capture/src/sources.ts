@@ -286,9 +286,12 @@ export type ParsedSource = { kind: "display"; index: number } | { kind: "window"
 export function parseSourceId(id: string | undefined): ParsedSource {
   if (id === undefined || id === "" || id === "main") return { kind: "display", index: 0 };
   const display = /^(?:display:)?(\d+)$/i.exec(id);
-  if (display) return { kind: "display", index: Number(display[1]) };
+  if (display && Number.isSafeInteger(Number(display[1]))) return { kind: "display", index: Number(display[1]) };
   const window = /^window:(0x[0-9a-f]+|\d+)$/i.exec(id);
-  if (window) return { kind: "window", id: window[1].startsWith("0x") || window[1].startsWith("0X") ? parseInt(window[1], 16) : Number(window[1]) };
+  if (window) {
+    const value = Number(window[1]);
+    if (Number.isSafeInteger(value)) return { kind: "window", id: value };
+  }
   throw new Error(`unknown capture source "${id}" (expected display:N or window:0x...)`);
 }
 
