@@ -85,6 +85,63 @@ Clipy uses, so both pick moments the same way. Propose changes to it in a
 pull request as usual; a maintainer applies the change at its source so the
 next sync keeps it.
 
+
+## Troubleshooting
+
+### pnpm version mismatch
+
+This repository uses pnpm 10.18.0, as specified in `package.json`.
+
+If a different pnpm version is used, enable Corepack and use the pinned version:
+
+```bash
+corepack enable
+corepack pnpm install --frozen-lockfile
+```
+
+If `corepack enable` fails due to permissions, use `corepack pnpm` directly.
+
+### Node.js version too old
+
+Use Node.js 20.19 or newer. Check your installed version with:
+
+```bash
+node --version
+```
+
+Upgrade Node.js if your version is older than 20.19.
+
+### FFmpeg not found
+
+If FFmpeg is missing, transcription may report:
+
+```text
+ffmpeg was not found. Install ffmpeg (https://ffmpeg.org/download.html) and make sure it is on your PATH, or set CLIPY_FFMPEG to its full path.
+```
+
+Install FFmpeg and make sure it is available on your PATH. Alternatively, set `CLIPY_FFMPEG` to the full path of the FFmpeg executable.
+
+For Windows, FFmpeg 6 or newer is recommended for screen capture. See the platform-specific installation instructions above.
+
+### Linux capture tests and Xvfb
+
+The real-recording capture tests require Linux, Xvfb, and FFmpeg with `x11grab` and `libx264`.
+
+If no X display is available, the diagnostic reports:
+
+```text
+no X display: DISPLAY is unset
+```
+
+Install Xvfb on Debian or Ubuntu:
+
+```bash
+sudo apt install xvfb
+```
+
+Also ensure FFmpeg includes the `x11grab` device and `libx264` encoder. Capture tests requiring a real display are skipped on other platforms.
+
+
 ## Desktop app
 
 You need Rust 1.88 or newer, Node.js 20.19 or newer and pnpm. On macOS, Xcode or
