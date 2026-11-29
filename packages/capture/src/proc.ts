@@ -41,12 +41,15 @@ export function findExecutable(name: string, platform: Platform = currentPlatfor
   const sep = platform === "win32" ? ";" : delimiter;
   const exts = platform === "win32" ? (env.PATHEXT ?? ".EXE;.CMD;.BAT;.COM").split(";").filter(Boolean) : [""];
   for (const dir of path.split(sep)) {
-    if (!dir) continue;
-    for (const ext of exts) {
-      const candidate = join(dir, name + (platform === "win32" && !name.toLowerCase().endsWith(ext.toLowerCase()) ? ext : ""));
-      if (isExecutable(candidate, platform)) return candidate;
-    }
+  if (!dir) continue;
+
+  const normalizedDir = dir.replace(/^"(.*)"$/, "$1");
+
+  for (const ext of exts) {
+    const candidate = join(normalizedDir, name + (platform === "win32" && !name.toLowerCase().endsWith(ext.toLowerCase()) ? ext : ""));
+    if (isExecutable(candidate, platform)) return candidate;
   }
+}
   return null;
 }
 

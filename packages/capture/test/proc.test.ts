@@ -117,6 +117,20 @@ describe("ffmpegPath", () => {
     expect(ffmpegPath("linux", { PATH: dir })).toBe(ffmpeg);
     expect(ffmpegPath("linux", { PATH: tempDir() })).toBeNull();
   });
+    it("finds ffmpeg in a quoted Windows PATH entry containing spaces", () => {
+    const root = tempDir();
+    const dir = join(root, "ffmpeg tools");
+    mkdirSync(dir);
+
+    const ffmpeg = stub(dir, "ffmpeg.exe");
+
+    expect(
+      ffmpegPath("win32", {
+        PATH: `"${dir}"`,
+        PATHEXT: ".exe",
+      }),
+    ).toBe(ffmpeg);
+  });
 });
 
 describe("ffprobePath", () => {
