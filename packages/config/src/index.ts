@@ -252,8 +252,8 @@ function mergeTranscription(stored: StoredTranscription | undefined, env: NodeJS
     kindSource = "env:CLIPY_TRANSCRIBE";
   }
   if (envBase) {
-    if (envKind && !["openai", "groq", "openai-compatible"].includes(envKind)) {
-      throw new ConfigError(`CLIPY_TRANSCRIBE_BASE_URL only applies to OpenAI-compatible transcription, not ${envKind}.`);
+    if (!["openai", "groq", "openai-compatible"].includes(draft.kind)) {
+      throw new ConfigError(`CLIPY_TRANSCRIBE_BASE_URL only applies to OpenAI-compatible transcription, not ${draft.kind}.`);
     }
     // A different endpoint never inherits the saved key. The model name is kept.
     const sameEndpoint = sameUrl(envBase, transcriptionBase(draft));
