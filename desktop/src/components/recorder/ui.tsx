@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { useTranslations } from "use-intl";
 
 export type IconName =
@@ -332,18 +332,39 @@ export function Tabs<T extends string>({
   onChange: (v: T) => void;
 }) {
   const index = Math.max(0, tabs.findIndex((t) => t.value === value));
+  // Up to three tabs share the width equally. Four (Settings) are too wide
+  // for equal shares at 340px, so each takes its label's width plus a gap,
+  // and the indicator is placed under the measured tab.
+  const compact = tabs.length > 3;
+  const buttons = useRef<Array<HTMLButtonElement | null>>([]);
+  const [bar, setBar] = useState<{ left: number; width: number } | null>(null);
+  useLayoutEffect(() => {
+    if (!compact) return;
+    const measure = () => {
+      const el = buttons.current[index];
+      if (el) setBar({ left: el.offsetLeft, width: el.offsetWidth });
+    };
+    measure();
+    // Fonts load after the first paint and change the label widths.
+    void document.fonts?.ready.then(measure);
+    window.addEventListener("resize", measure);
+    return () => window.removeEventListener("resize", measure);
+  }, [compact, index, tabs]);
   const width = 100 / tabs.length;
   return (
     <div className="relative mx-5 shrink-0 border-b border-subtle">
-      <div className="flex" role="tablist">
-        {tabs.map((tab) => (
+      <div className={`flex ${compact ? "justify-between gap-2" : ""}`} role="tablist">
+        {tabs.map((tab, i) => (
           <button
             key={tab.value}
+            ref={(el) => {
+              buttons.current[i] = el;
+            }}
             type="button"
             role="tab"
             aria-selected={tab.value === value}
             onClick={() => onChange(tab.value)}
-            className={`flex-1 whitespace-nowrap pb-3 pt-2 text-[15px] font-semibold transition-colors ${
+            className={`${compact ? "flex-none text-[13px]" : "flex-1 text-[15px]"} whitespace-nowrap pb-3 pt-2 font-semibold transition-colors ${
               tab.value === value ? "text-ink-text" : "text-ink-secondary hover:text-ink-text"
             }`}
           >
@@ -353,8 +374,12 @@ export function Tabs<T extends string>({
       </div>
       <span
         aria-hidden="true"
-        className="absolute bottom-[-1px] h-[3px] rounded-full bg-flash-500 transition-transform duration-200 ease-out"
-        style={{ width: `${width}%`, transform: `translateX(${index * 100}%)` }}
+        className="absolute bottom-[-1px] left-0 h-[3px] rounded-full bg-flash-500 transition-transform duration-200 ease-out"
+        style={
+          compact
+            ? { width: bar?.width ?? 0, transform: `translateX(${bar?.left ?? 0}px)` }
+            : { width: `${width}%`, transform: `translateX(${index * 100}%)` }
+        }
       />
     </div>
   );

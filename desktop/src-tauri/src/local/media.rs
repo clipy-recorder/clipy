@@ -341,9 +341,9 @@ pub fn extract_audio(video: &Path, output: &Path, cancel: &Path) -> Result<Optio
 }
 
 /// The recording's audio as 16 kHz mono f32 samples in -1..1, what the local
-/// edition's transcription engines take. `Ok(None)` means the recording has
-/// no audio track. An hour is about 230 MB of samples, held in memory for the
-/// engine; nothing is written to disk.
+/// edition's transcription engines and the Mac's downloaded models take.
+/// `Ok(None)` means the recording has no audio track. An hour is about 230 MB
+/// of samples, held in memory for the engine; nothing is written to disk.
 pub fn extract_pcm(video: &Path, cancel: &Path) -> Result<Option<Vec<f32>>> {
     let mut input = format::input(video).with_context(|| format!("open {}", video.display()))?;
     let Some(stream) = input.streams().best(media::Type::Audio) else {

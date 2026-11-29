@@ -1426,6 +1426,125 @@ export function setRecorderShortcut(action: RecorderShortcutAction, hotkey: stri
   return invoke<void>("set_recorder_shortcut", { action, hotkey });
 }
 
+// ─── Talk to your agent ─────────────────────────────────────────────────────
+
+/** `off`, a modifier, or a function key `f1`..`f20`. Set from Settings → Shortcuts. */
+export type TalkKey =
+  | "off"
+  | "option"
+  | "right_option"
+  | "control"
+  | "fn"
+  | "right_shift"
+  | `f${number}`;
+/** Show pastes words and the recording; dictate pastes words only. */
+export type TalkKind = "show" | "dictate";
+/** What macOS does on a Fn press; anything but "nothing" opens over a Fn take. */
+export type FnUsage = "nothing" | "input_source" | "emoji" | "dictation";
+
+export interface TalkSettingsDto {
+  /** False where talk is not built yet (everything but macOS). */
+  supported: boolean;
+  /** The show key: words and recording. */
+  key: TalkKey;
+  /** The dictate key: words only. */
+  dictateKey: TalkKey;
+  fnUsage: FnUsage | null;
+}
+
+export function getTalkSettings(): Promise<TalkSettingsDto> {
+  return invoke<TalkSettingsDto>("get_talk_settings");
+}
+
+export function setTalkSettings(change: { key?: TalkKey; dictateKey?: TalkKey }): Promise<void> {
+  return invoke<void>("set_talk_settings", { key: change.key ?? null, dictateKey: change.dictateKey ?? null });
+}
+
+/** Waits for one key pressed on its own and saves it for that kind of take. `null`: cancelled. */
+export function captureTalkKey(kind: TalkKind): Promise<TalkKey | null> {
+  return invoke<TalkKey | null>("capture_talk_key", { kind });
+}
+
+export function cancelTalkKeyCapture(): Promise<void> {
+  return invoke<void>("cancel_talk_key_capture");
+}
+
+
+// ─── Transcription engine (Mac) ─────────────────────────────────────────────
+
+/** `apple` (built in) or the id of a downloaded model. */
+export type TranscriptionEngine = string;
+
+export interface TranscriptionModelDto {
+  id: string;
+  label: string;
+  sizeBytes: number;
+  installed: boolean;
+  downloading: boolean;
+}
+
+export interface TranscriptionSettingsDto {
+  /** False where only the built-in engine exists (everything but macOS). */
+  supported: boolean;
+  engine: TranscriptionEngine;
+  models: TranscriptionModelDto[];
+}
+
+export interface TranscriptionModelProgressDto {
+  model: string;
+  state: "downloading" | "installed" | "failed";
+  fraction: number;
+  error?: string;
+}
+
+export function getTranscriptionSettings(): Promise<TranscriptionSettingsDto> {
+  return invoke<TranscriptionSettingsDto>("get_transcription_settings");
+}
+
+export function setTranscriptionEngine(engine: TranscriptionEngine): Promise<TranscriptionSettingsDto> {
+  return invoke<TranscriptionSettingsDto>("set_transcription_engine", { engine });
+}
+
+/** One dictionary word and the spellings that should become it. */
+export interface DictionaryEntryDto {
+  word: string;
+  soundsLike: string[];
+}
+
+export interface TranscriptionDictionaryDto {
+  /** False where no local engine reads it (everything but macOS). */
+  supported: boolean;
+  entries: DictionaryEntryDto[];
+  maxEntries: number;
+  /** How many words Apple Speech is given; the rest still get the spelling fix. */
+  appleLimit: number;
+}
+
+export function getTranscriptionDictionary(): Promise<TranscriptionDictionaryDto> {
+  return invoke<TranscriptionDictionaryDto>("get_transcription_dictionary");
+}
+
+/** Saves the whole list; rejects with a readable message when it is not valid. */
+export function setTranscriptionDictionary(entries: DictionaryEntryDto[]): Promise<TranscriptionDictionaryDto> {
+  return invoke<TranscriptionDictionaryDto>("set_transcription_dictionary", { entries });
+}
+
+export function downloadTranscriptionModel(model: string): Promise<void> {
+  return invoke<void>("download_transcription_model", { model });
+}
+
+export function cancelTranscriptionModelDownload(model: string): Promise<void> {
+  return invoke<void>("cancel_transcription_model_download", { model });
+}
+
+export function onTranscriptionModelProgress(
+  handler: (progress: TranscriptionModelProgressDto) => void,
+): Promise<UnlistenFn> {
+  return listenIfAvailable<TranscriptionModelProgressDto>("transcription-model-progress", (event) =>
+    handler(event.payload),
+  );
+}
+
 // ─── Clipboard history ───────────────────────────────────────────────────────
 
 export interface ClipImageDto {

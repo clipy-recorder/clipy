@@ -31,6 +31,9 @@ use crate::types::{
 };
 
 static CURSOR_TRAIL_ENABLED: AtomicBool = AtomicBool::new(false);
+/// Set for the length of a dictation take (`talk.rs`): it is started by
+/// holding Control, so Flare must not paint while Control is down.
+pub(crate) static FLARE_SUPPRESSED: AtomicBool = AtomicBool::new(false);
 
 pub(crate) fn run_on_main_thread_result<R: Runtime, T: Send + 'static>(
     app: &AppHandle<R>,
@@ -2508,7 +2511,8 @@ pub(crate) fn show_cursor_trail_overlay<R: tauri::Runtime + 'static>(
                     }
                     let _ = setup_app.emit("annotation-mode", false);
                 }
-                let control_held = crate::cursor_track::current_control_key_active();
+                let control_held = crate::cursor_track::current_control_key_active()
+                    && !FLARE_SUPPRESSED.load(Ordering::SeqCst);
                 // Re-raised as each flare starts and every quarter second
                 // while it runs, so a window raised mid-flare cannot hide it.
                 #[cfg(target_os = "windows")]
