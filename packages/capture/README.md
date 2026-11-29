@@ -241,7 +241,10 @@ The result contains:
 - `durationMs`: Recording duration in milliseconds.
 - `interactions`: Pointer and interaction events.
 - `geometry`: Captured screen geometry, or `null`.
+- `captureTimeline`: Optional X11 window origin changes. Each `{time_ms, x, y, width, height}` applies from that millisecond on the interaction clock. Positions are root-screen pixels. The viewport keeps its original dimensions when the window grows. Display captures and stationary windows normally omit this field.
 - `warnings`: Recording warnings.
+
+Pass `capture: result.geometry ?? undefined` and `captureTimeline: result.captureTimeline` to `planMoments`. The initial geometry applies until the first observed change. Timeline timestamps must increase and lie within the recording. The sampler stores changes only, with room for every 50 ms poll in the planner's maximum 12-hour input. If a longer session exceeds that capacity, capture returns the starting rectangle and a warning.
 
 ### 4. startVirtualDisplay()
 

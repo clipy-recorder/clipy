@@ -4,6 +4,9 @@
  */
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { createInterface } from "node:readline";
+import { setTimeout as delay } from "node:timers/promises";
+import { planMoments } from "../../moments/src/index.js";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -140,6 +143,50 @@ describe.skipIf(!enabled)("Linux capture on a virtual display", () => {
       expect(up).toMatchObject({ button: 1 });
       expect(up!.time_ms - down!.time_ms).toBeGreaterThanOrEqual(200);
       expect(result.interactions.at(-1)).toMatchObject({ kind: "move", x: 900, y: 500 });
+    }
+  });
+
+  it.skipIf(!hasXtst() || !findExecutable("xwininfo", "linux"))("keeps click markers on the recorded control as its window moves", async () => {
+    const driver = spawn("python3", [fileURLToPath(new URL("./fixtures/moving-window.py", import.meta.url))], {
+      env: display.env(), stdio: ["pipe", "pipe", "inherit"],
+    });
+    const lines = createInterface({ input: driver.stdout })[Symbol.asyncIterator]();
+    const path = join(dir, "window.mp4");
+    let session: Awaited<ReturnType<typeof startCapture>> | undefined;
+    try {
+      const id = (await lines.next()).value;
+      expect(id).toMatch(/^0x[0-9a-f]+$/);
+      session = await startCapture({ source: `window:${id}`, xDisplay: display.display, outPath: path, cursor: false });
+      for (const [x, size] of [[0, 200], [20, 200], [400, 240]]) {
+        driver.stdin.write(`${x} ${size}\n`);
+        expect((await lines.next()).value).toBe("released");
+        await delay(1650); // keep clicks on the same control in separate clusters
+      }
+      // Closing the window ends x11grab and the pointer sampler.
+      driver.stdin.end();
+      await session.ended;
+      const result = await session.stop();
+      const downs = result.interactions.filter(e => e.kind === "down");
+      expect(downs.map(e => [e.x, e.y])).toEqual([[40, 40], [60, 40], [440, 40]]);
+      expect(result.geometry).toMatchObject({ width: 200, height: 200, output_width: 200, output_height: 200 });
+      for (const { time_ms } of downs) {
+        const frame = execFileSync("ffmpeg", ["-v", "error", "-ss", String(time_ms / 1000), "-i", path,
+          "-frames:v", "1", "-pix_fmt", "gray", "-f", "rawvideo", "pipe:1"]);
+        expect(frame.length).toBe(200 * 200);
+        expect(frame[40 * 200 + 40]).toBeGreaterThan(240);
+        expect(frame[10 * 200 + 10]).toBeLessThan(15);
+      }
+      const { plan } = await planMoments({
+        schemaVersion: 2, durationMs: result.durationMs, transcript: [], clickElements: [],
+        interactions: result.interactions, capture: result.geometry!, captureTimeline: result.captureTimeline,
+        interactionSelection: "bounded sample; full stream retained locally",
+      });
+      expect(plan.moments.filter(m => "source" in m && m.source === "click")).toEqual(
+        downs.map(e => expect.objectContaining({ frame_at_ms: e.time_ms, x: 0.2, y: 0.2 })),
+      );
+    } finally {
+      driver.kill();
+      await session?.abort();
     }
   });
 

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseSampleLine, samplesToEvents, type PointerSample } from "../src/sidecar.js";
+import { parseSampleLine, samplesToEvents, windowGeometryTimeline, type PointerSample } from "../src/sidecar.js";
 import { encodePowerShell, LINUX_POINTER_SCRIPT, MAC_POINTER_SCRIPT, windowsPointerScript } from "../src/scripts.js";
 
 const T0 = 1_700_000_000_000;
@@ -17,6 +17,15 @@ describe("parseSampleLine", () => {
   it("keeps only the three tracked buttons", () => {
     expect(parseSampleLine(`P ${T0} 1 1 15`)?.buttons).toBe(7);
   });
+});
+
+it("uses the latest pre-start origin at zero and retains each in-recording change", () => {
+  const rect = { x: 0, y: 0, width: 200, height: 200 };
+  const origins = [[-100, 40], [-25, -20], [80, 40], [80, 60], [200, 0], [201, 15]]
+    .map(([dt, x]) => ({ t: T0 + dt, x, y: 0 }));
+  expect(windowGeometryTimeline(origins, rect, T0, T0 + 200)).toEqual([
+    { ...rect, time_ms: 0, x: -20 }, { ...rect, time_ms: 80, x: 60 }, { ...rect, time_ms: 200 },
+  ]);
 });
 
 describe("samplesToEvents", () => {

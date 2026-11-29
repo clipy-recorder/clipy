@@ -6,6 +6,7 @@
  * pointer every ~50 ms and prints one line per sample:
  *
  *   P <epoch ms> <x> <y> <buttons>     buttons: 1 left, 2 right, 4 middle
+ *   G <epoch ms> <x> <y>             an observed change of X11 window origin
  *   S <json>                           the screens, once, at start
  *   E <message>                        the helper cannot work here
  *
@@ -26,7 +27,7 @@ import { createInterface } from "node:readline";
 import { findExecutable } from "./proc.js";
 import { encodePowerShell, LINUX_POINTER_SCRIPT, MAC_POINTER_SCRIPT, windowsPointerScript } from "./scripts.js";
 import { parseScreensLine, type ScreenInfo } from "./sources.js";
-import type { InteractionEvent, Platform } from "./types.js";
+import type { CaptureGeometry, InteractionEvent, Platform } from "./types.js";
 
 export const SAMPLE_INTERVAL_MS = 50;
 
@@ -122,26 +123,49 @@ export function samplesToEvents(samples: readonly PointerSample[], startedAt: nu
 // Running a helper
 // ---------------------------------------------------------------------------
 
+interface WindowOrigin {
+  t: number;
+  x: number;
+  y: number;
+}
+
+// Enough for an origin change on every 50 ms poll throughout a 12-hour planner input.
+const MAX_WINDOW_ORIGINS = 12 * 60 * 60 * 1000 / SAMPLE_INTERVAL_MS + 1;
+
+export function windowGeometryTimeline(origins: readonly WindowOrigin[], initial: CaptureGeometry, start: number, end: number) {
+  const timeline: (CaptureGeometry & { time_ms: number })[] = [];
+  for (const origin of origins) {
+    if (origin.t > end) break;
+    const time_ms = Math.max(0, origin.t - start);
+    const sample = { time_ms, x: origin.x, y: origin.y, width: initial.width, height: initial.height };
+    if (timeline.at(-1)?.time_ms === time_ms) timeline.pop();
+    const previous = timeline.at(-1) ?? initial;
+    if (sample.x !== previous.x || sample.y !== previous.y) timeline.push(sample);
+  }
+  return timeline;
+}
+
 export interface PointerSampler {
   /** Screens the helper reported (empty until it prints them). */
   screens(): ScreenInfo[];
   /** Resolves once the helper printed its first line, or failed, or 3 s passed. */
   ready: Promise<void>;
-  stop(): Promise<{ samples: PointerSample[]; warnings: string[] }>;
+  stop(): Promise<{ samples: PointerSample[]; origins: WindowOrigin[]; warnings: string[] }>;
 }
 
 export interface SamplerOptions {
   xDisplay?: string;
+  windowId?: number;
   intervalMs?: number;
   env?: NodeJS.ProcessEnv;
 }
 
-function helperCommand(platform: Platform, intervalMs: number, env: NodeJS.ProcessEnv): { cmd: string; args: string[] } | { missing: string } {
+function helperCommand(platform: Platform, intervalMs: number, env: NodeJS.ProcessEnv, windowId?: number): { cmd: string; args: string[] } | { missing: string } {
   const seconds = (intervalMs / 1000).toFixed(3);
   if (platform === "linux") {
     const python = findExecutable("python3", platform, env);
     if (!python) return { missing: "pointer positions need python3 on Linux; recording without them" };
-    return { cmd: python, args: ["-c", LINUX_POINTER_SCRIPT, seconds] };
+    return { cmd: python, args: ["-c", LINUX_POINTER_SCRIPT, seconds, ...(windowId === undefined ? [] : [String(windowId)])] };
   }
   if (platform === "darwin") {
     const osascript = findExecutable("osascript", platform, env) ?? "/usr/bin/osascript";
@@ -162,10 +186,12 @@ export function startPointerSampler(platform: Platform, opts: SamplerOptions = {
   const samples: PointerSample[] = [];
   const warnings: string[] = [];
   let screens: ScreenInfo[] = [];
-  const command = helperCommand(platform, intervalMs, env);
+  const origins: WindowOrigin[] = [];
+  let originsOverflowed = false;
+  const command = helperCommand(platform, intervalMs, env, opts.windowId);
   if ("missing" in command) {
     warnings.push(command.missing);
-    return { screens: () => screens, ready: Promise.resolve(), stop: async () => ({ samples, warnings }) };
+    return { screens: () => screens, ready: Promise.resolve(), stop: async () => ({ samples, origins, warnings }) };
   }
 
   let child: ChildProcess | null = null;
@@ -197,13 +223,24 @@ export function startPointerSampler(platform: Platform, opts: SamplerOptions = {
       markReady();
       const sample = parseSampleLine(line);
       if (sample) samples.push(sample);
-      else if (line.startsWith("S ")) screens = parseScreensLine(line);
+      else if (line.startsWith("G ") && !originsOverflowed) {
+        const match = /^G (\d+) (-?\d+) (-?\d+)$/.exec(line);
+        if (match) {
+          if (origins.length === MAX_WINDOW_ORIGINS) {
+            originsOverflowed = true;
+            origins.length = 0;
+            warnings.push("window geometry history exceeded the sampling limit; only the initial rectangle is available");
+          } else {
+            origins.push({ t: Number(match[1]), x: Number(match[2]), y: Number(match[3]) });
+          }
+        }
+      } else if (line.startsWith("S ")) screens = parseScreensLine(line);
       else if (line.startsWith("E ")) errorLine ??= line.slice(2).trim();
     });
   });
   void exited.then(() => markReady());
 
-  let stopped: Promise<{ samples: PointerSample[]; warnings: string[] }> | null = null;
+  let stopped: ReturnType<PointerSampler["stop"]> | null = null;
   const stop = async () => {
     clearTimeout(readyTimer);
     const c = child as ChildProcess | null;
@@ -219,7 +256,7 @@ export function startPointerSampler(platform: Platform, opts: SamplerOptions = {
       const why = errorLine ?? stderr.trim().split("\n").pop() ?? "the helper printed nothing";
       warnings.push(`no pointer positions were recorded (${why || "the helper printed nothing"})`);
     }
-    return { samples, warnings };
+    return { samples, origins: origins.sort((a, b) => a.t - b.t), warnings };
   };
 
   return {

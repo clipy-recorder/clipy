@@ -15,7 +15,7 @@ import { trackChild } from "./children.js";
 import { xEnv } from "./xauth.js";
 import { buildFfmpegArgs, pickH264Encoder, type AudioInput, type CapturePlan, type H264Encoder, type Rect, type VideoInput } from "./ffmpegArgs.js";
 import { currentPlatform, ffmpegPath, ffprobePath, realRunner, sleep, type Runner } from "./proc.js";
-import { samplesToEvents, startPointerSampler, type PointerSampler } from "./sidecar.js";
+import { samplesToEvents, startPointerSampler, windowGeometryTimeline, type PointerSampler } from "./sidecar.js";
 import {
   avfoundationScreens,
   linuxScreens,
@@ -341,7 +341,8 @@ export async function startCapture(options: CaptureOptions, internal: StartOptio
   const base = { fps, encoder: features.encoder, maxSeconds: options.maxSeconds, cursor: options.cursor, output: outPath };
 
   const xDisplay = options.xDisplay ?? env.DISPLAY;
-  const sampler = startPointerSampler(platform, { xDisplay, env });
+  const source = platform === "linux" ? parseSourceId(options.source) : null;
+  const sampler = startPointerSampler(platform, { xDisplay, env, windowId: source?.kind === "window" ? source.id : undefined });
   let resolved: Resolved;
   try {
     resolved =
@@ -388,7 +389,7 @@ export async function startCapture(options: CaptureOptions, internal: StartOptio
     if (stopRequestedAt === null) stopRequestedAt = Date.now();
     await stopFfmpeg(l);
     const exit = await l.exited;
-    const { samples, warnings: sidecarWarnings } = await sampler.stop();
+    const { samples, origins, warnings: sidecarWarnings } = await sampler.stop();
     warnings.push(...sidecarWarnings);
     let size = 0;
     try {
@@ -426,7 +427,10 @@ export async function startCapture(options: CaptureOptions, internal: StartOptio
       geometry.output_width = info.width;
       geometry.output_height = info.height;
     }
-    return { path: outPath, durationMs, interactions, geometry, warnings };
+    const captureTimeline = geometry && resolved.windowCapture
+      ? windowGeometryTimeline(origins, geometry, l.startedAt, l.startedAt + durationMs)
+      : [];
+    return { path: outPath, durationMs, interactions, geometry, ...(captureTimeline.length ? { captureTimeline } : {}), warnings };
   };
 
   return {

@@ -34,7 +34,11 @@ export const localMomentInput = z.object({
     }).strict()).max(2000),
     interactionSelection: z.literal('bounded sample; full stream retained locally'),
     capture: capture.optional(),
-}).strict().refine(input => input.transcript.every(s => s.startMs <= s.endMs && s.endMs <= input.durationMs), 'Transcript timestamps must be within the recording');
+    captureTimeline: z.array(capture.extend({ time_ms: time.int() })).max(864001).optional(),
+}).strict().refine(input => !input.captureTimeline?.length || (input.capture !== undefined &&
+    input.captureTimeline.every((sample, i, timeline) => sample.time_ms <= input.durationMs &&
+        (i === 0 || sample.time_ms > timeline[i - 1].time_ms))), 'Capture changes need an initial rectangle and increasing timestamps within the recording')
+    .refine(input => input.transcript.every(s => s.startMs <= s.endMs && s.endMs <= input.durationMs), 'Transcript timestamps must be within the recording');
 export type LocalMomentInput = z.infer<typeof localMomentInput>;
 export type LocalMomentSource = 'spoken' | 'fused' | 'flare' | 'draw' | 'click' | 'hover';
 export interface LocalMoment {
@@ -184,7 +188,7 @@ export interface LocalMomentPlanOptions {
 export async function planLocalMoments(input: LocalMomentInput, signal: AbortSignal, options: LocalMomentPlanOptions = {}): Promise<LocalMomentPlan> {
     const frameWidth = input.capture?.output_width ?? null;
     const frameHeight = input.capture?.output_height ?? null;
-    const evidence = buildCursorEvidenceFromTrack({ events: input.interactions, click_elements: input.clickElements, capture: input.capture ?? null }, { durationMs: input.durationMs, frameWidth, frameHeight, sourcePlatform: options.sourcePlatform ?? 'mac' });
+    const evidence = buildCursorEvidenceFromTrack({ events: input.interactions, click_elements: input.clickElements, capture: input.capture ?? null, capture_timeline: input.captureTimeline }, { durationMs: input.durationMs, frameWidth, frameHeight, sourcePlatform: options.sourcePlatform ?? 'mac' });
     const deixis = await planSpokenCues(input, evidence.promptContext, signal);
     const coordsTrusted = evidence.captureRect !== null;
     const fused = fuseMoments({
@@ -199,7 +203,7 @@ export async function planLocalMoments(input: LocalMomentInput, signal: AbortSig
         maxMoments: LOCAL_SPOKEN_MOMENTS_MAX,
         maxAnnotationMoments: LOCAL_GESTURE_MOMENTS_MAX,
         normalizeAt: coordsTrusted
-            ? (x, y, tMs) => normalizeClick(x, y, frameWidth, frameHeight, captureRectAt(evidence.captureRect, evidence.captureTimeline, tMs))
+            ? (x, y, tMs) => normalizeClick(x, y, frameWidth, frameHeight, captureRectAt(evidence.captureRect, evidence.captureTimeline, Math.min(Math.round(tMs), input.durationMs - 1)))
             : (x, y) => ({ x, y }),
     });
     const moments = fused
