@@ -197,7 +197,7 @@ async function resolveLinux(options: CaptureOptions, base: Omit<CapturePlan, "vi
     const info = await realRunner("xwininfo", ["-id", `0x${source.id.toString(16)}`], xEnv(env, xDisplay));
     const g = info.status === 0 ? parseWindowGeometry(info.stdout) : null;
     if (g) geometry = { x: g.x, y: g.y, width: g.width, height: g.height };
-    else warnings.push("window geometry is unknown (install x11-utils for xwininfo), so pointer positions cannot be placed on the video");
+    else warnings.push("could not read the initial window rectangle with xwininfo; using available pointer observations and video dimensions");
   } else {
     const screens = await linuxScreens(xDisplay, realRunner, env);
     if (source.index >= Math.max(1, screens.length)) {
@@ -389,7 +389,7 @@ export async function startCapture(options: CaptureOptions, internal: StartOptio
     if (stopRequestedAt === null) stopRequestedAt = Date.now();
     await stopFfmpeg(l);
     const exit = await l.exited;
-    const { samples, origins, warnings: sidecarWarnings } = await sampler.stop();
+    const { samples, origins, firstOmittedOrigin, warnings: sidecarWarnings } = await sampler.stop();
     warnings.push(...sidecarWarnings);
     let size = 0;
     try {
@@ -426,6 +426,9 @@ export async function startCapture(options: CaptureOptions, internal: StartOptio
     if (geometry && info?.width && info.height) {
       geometry.output_width = info.width;
       geometry.output_height = info.height;
+    }
+    if (firstOmittedOrigin !== undefined && firstOmittedOrigin <= l.startedAt + durationMs) {
+      warnings.push(`window origin history is incomplete from ${Math.max(0, firstOmittedOrigin - l.startedAt)} ms; later positions may be inaccurate`);
     }
     const captureTimeline = geometry && resolved.windowCapture
       ? windowGeometryTimeline(origins, geometry, l.startedAt, l.startedAt + durationMs)

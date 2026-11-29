@@ -164,7 +164,11 @@ describe.skipIf(!enabled)("Linux capture on a virtual display", () => {
       }
       // Closing the window ends x11grab and the pointer sampler.
       driver.stdin.end();
-      await session.ended;
+      const timeout = AbortSignal.timeout(10_000);
+      await Promise.race([
+        session.ended,
+        new Promise<never>((_, reject) => timeout.addEventListener("abort", () => reject(new Error("window capture did not end")))),
+      ]);
       const result = await session.stop();
       const downs = result.interactions.filter(e => e.kind === "down");
       expect(downs.map(e => [e.x, e.y])).toEqual([[40, 40], [60, 40], [440, 40]]);

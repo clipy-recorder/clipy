@@ -313,6 +313,25 @@ const cases = [];
   });
 }
 
+// Fractional event times and the recording end can land on a different
+// viewport from the integer millisecond actually selected for a screenshot.
+{
+  const capture = { x: 0, y: 0, width: 200, height: 200 };
+  cases.push({
+    name: "moving-frame-boundaries",
+    description: "Both clicks use the origin at their rounded or clamped screenshot time.",
+    input: input({
+      durationMs: 5000,
+      interactions: [1999.6, 5000].map(time_ms => ({ kind: "down", button: 1, time_ms, x: 60, y: 40 })),
+      capture,
+      captureTimeline: [
+        { ...capture, time_ms: 2000, x: 20 },
+        { ...capture, time_ms: 5000, x: 400 },
+      ],
+    }),
+  });
+}
+
 // 8. Empty interactions, transcript only.
 {
   const transcript = [

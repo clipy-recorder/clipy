@@ -150,7 +150,7 @@ export interface PointerSampler {
   screens(): ScreenInfo[];
   /** Resolves once the helper printed its first line, or failed, or 3 s passed. */
   ready: Promise<void>;
-  stop(): Promise<{ samples: PointerSample[]; origins: WindowOrigin[]; warnings: string[] }>;
+  stop(): Promise<{ samples: PointerSample[]; origins: WindowOrigin[]; firstOmittedOrigin?: number; warnings: string[] }>;
 }
 
 export interface SamplerOptions {
@@ -187,7 +187,7 @@ export function startPointerSampler(platform: Platform, opts: SamplerOptions = {
   const warnings: string[] = [];
   let screens: ScreenInfo[] = [];
   const origins: WindowOrigin[] = [];
-  let originsOverflowed = false;
+  let firstOmittedOrigin: number | undefined;
   const command = helperCommand(platform, intervalMs, env, opts.windowId);
   if ("missing" in command) {
     warnings.push(command.missing);
@@ -223,13 +223,11 @@ export function startPointerSampler(platform: Platform, opts: SamplerOptions = {
       markReady();
       const sample = parseSampleLine(line);
       if (sample) samples.push(sample);
-      else if (line.startsWith("G ") && !originsOverflowed) {
+      else if (line.startsWith("G ") && firstOmittedOrigin === undefined) {
         const match = /^G (\d+) (-?\d+) (-?\d+)$/.exec(line);
         if (match) {
           if (origins.length === MAX_WINDOW_ORIGINS) {
-            originsOverflowed = true;
-            origins.length = 0;
-            warnings.push("window geometry history exceeded the sampling limit; only the initial rectangle is available");
+            firstOmittedOrigin = Number(match[1]);
           } else {
             origins.push({ t: Number(match[1]), x: Number(match[2]), y: Number(match[3]) });
           }
@@ -256,7 +254,7 @@ export function startPointerSampler(platform: Platform, opts: SamplerOptions = {
       const why = errorLine ?? stderr.trim().split("\n").pop() ?? "the helper printed nothing";
       warnings.push(`no pointer positions were recorded (${why || "the helper printed nothing"})`);
     }
-    return { samples, origins: origins.sort((a, b) => a.t - b.t), warnings };
+    return { samples, origins: origins.sort((a, b) => a.t - b.t), firstOmittedOrigin, warnings };
   };
 
   return {
