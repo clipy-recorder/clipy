@@ -8,8 +8,10 @@ mod common;
 use std::fs;
 use std::path::PathBuf;
 
-use clipy_local_moments::{plan_rules, plan_with_provider, Input, Planner, ProviderConfig};
-use serde_json::Value;
+use clipy_local_moments::{
+    plan_rules, plan_with_provider, Input, MomentSource, Planner, ProviderConfig, TranscriptSegment,
+};
+use serde_json::{json, Value};
 
 fn golden_files() -> Vec<(String, Value)> {
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -165,4 +167,53 @@ fn moving_capture_timeline_changes_coordinates() {
     input.capture_timeline.clear();
     let without = plan_rules(&input);
     assert_ne!(with_timeline.moments, without.moments);
+}
+
+#[tokio::test]
+async fn flare_uses_the_pointer_position_at_the_screenshot() {
+    let server = common::serve(|_| {
+        common::Reply::completion(
+            r#"{"moments":[{"timestamp_ms":1900,"reason":"Highlights the item."}]}"#,
+        )
+    })
+    .await;
+    let config = ProviderConfig::new(server.base_url.clone(), "test/model");
+    for later_x in [180, 240] {
+        let mut input: Input = serde_json::from_value(json!({
+            "durationMs": 4000,
+            "capture": { "x": 0, "y": 0, "width": 200, "height": 200 },
+            "interactions": [
+                { "kind": "move", "time_ms": 0, "x": 40, "y": 40 },
+                { "kind": "key_down", "time_ms": 500, "key_code": 59 },
+                { "kind": "move", "time_ms": 2990, "x": later_x, "y": 40 },
+                { "kind": "key_up", "time_ms": 3000, "key_code": 59 },
+            ],
+        }))
+        .unwrap();
+        let rules = plan_rules(&input);
+        input.transcript.push(TranscriptSegment {
+            start_ms: 1500.0,
+            end_ms: 2300.0,
+            text: "Look here.".into(),
+        });
+        let spoken = plan_with_provider(&input, &config).await.unwrap();
+        assert_eq!(spoken.planner, Planner::RulesAndModel);
+
+        for (plan, timestamp_ms) in [(rules, 620), (spoken, 1900)] {
+            let flare = plan
+                .moments
+                .iter()
+                .find(|moment| moment.source == MomentSource::Flare)
+                .expect("the pointer at the frame is inside the capture");
+            assert_eq!(flare.timestamp_ms, timestamp_ms);
+            assert_eq!(flare.frame_at_ms, 2880);
+            assert_eq!((flare.x, flare.y), (Some(0.2), Some(0.2)));
+        }
+
+        input.interactions.remove(0);
+        assert!(plan_rules(&input)
+            .moments
+            .iter()
+            .all(|moment| moment.source != MomentSource::Flare));
+    }
 }

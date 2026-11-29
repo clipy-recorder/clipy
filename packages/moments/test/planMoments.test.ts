@@ -42,6 +42,23 @@ function v2(plan: Awaited<ReturnType<typeof planMoments>>["plan"]) {
   return plan.moments;
 }
 
+function flareWithLateMove(laterX: number): LocalMomentInput {
+  return {
+    schemaVersion: 2,
+    durationMs: 4000,
+    transcript: [],
+    capture: { x: 0, y: 0, width: 200, height: 200 },
+    clickElements: [],
+    interactionSelection: "bounded sample; full stream retained locally",
+    interactions: [
+      { kind: "move", time_ms: 0, x: 40, y: 40 },
+      { kind: "key_down", time_ms: 500, key_code: 59 },
+      { kind: "move", time_ms: 2990, x: laterX, y: 40 },
+      { kind: "key_up", time_ms: 3000, key_code: 59 },
+    ],
+  };
+}
+
 const servers: Server[] = [];
 afterEach(() => {
   for (const s of servers.splice(0)) s.close();
@@ -89,9 +106,32 @@ describe("planMoments, rules only (no provider)", () => {
     // No model ran, so nothing is a spoken cue.
     expect(moments.some((m) => m.source === "spoken")).toBe(false);
   });
+
+  it.each([180, 240])("frames a parked Flare before a later move to x=%i", async (laterX) => {
+    const { plan } = await planMoments(flareWithLateMove(laterX));
+    expect(v2(plan).find((m) => m.source === "flare")).toMatchObject({ frame_at_ms: 2880, x: 0.2, y: 0.2 });
+  });
+
+  it("skips a Flare when only a later pointer sample is known", async () => {
+    const input = flareWithLateMove(180);
+    const { plan } = await planMoments({ ...input, interactions: input.interactions.slice(1) });
+    expect(v2(plan).some((m) => m.source === "flare")).toBe(false);
+  });
 });
 
 describe("planMoments with an OpenAI-compatible provider", () => {
+  it("anchors a spoken Flare using the pointer at the screenshot", async () => {
+    const { baseUrl } = await fakeProvider({ moments: [{ timestamp_ms: 1900, reason: "Highlights the item." }] });
+    const { plan, planner } = await planMoments(
+      { ...flareWithLateMove(180), transcript: [{ startMs: 1500, endMs: 2300, text: "Look here." }] },
+      { provider: { baseUrl, model: "test/model" } },
+    );
+    expect(planner).toBe("rules+model");
+    expect(v2(plan).find((m) => m.timestamp_ms === 1900)).toMatchObject({
+      source: "flare", frame_at_ms: 2880, x: 0.2, y: 0.2,
+    });
+  });
+
   it("adds the model's spoken cues on top of the rules", async () => {
     const { baseUrl, seen } = await fakeProvider({ moments: fixture.llmMoments });
     const { plan, planner } = await planMoments(payload(), {

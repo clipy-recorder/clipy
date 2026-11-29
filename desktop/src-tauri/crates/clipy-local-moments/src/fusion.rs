@@ -23,7 +23,6 @@ const STANDALONE_FLARE_MIN_MS: f64 = 400.0;
 /// Sanity bound on gesture moments (flares and drawings).
 const ANNOTATION_MOMENTS_CEILING: usize = 200;
 const MAX_STANDALONE_FLARES: usize = ANNOTATION_MOMENTS_CEILING;
-const FLARE_SAMPLE_MAX_GAP_MS: f64 = 1_000.0;
 /// A flare's frame is taken this long before the release, while it is still painted.
 const FLARE_TRAIL_LEAD_MS: f64 = 120.0;
 const STANDALONE_HOVER_MIN_MS: f64 = 2_000.0;
@@ -267,9 +266,10 @@ fn saying_suffix(narration: &str) -> String {
     )
 }
 
-fn flare_position(moves: &[Point], at_ms: f64) -> Option<(f64, f64)> {
-    cursor_position_at(moves, at_ms, FLARE_SAMPLE_MAX_GAP_MS)
-        .or_else(|| cursor_position_before(moves, at_ms))
+fn flare_frame_at(flare: &Span, duration_ms: f64) -> f64 {
+    js::round(flare.start_ms.max(flare.end_ms - FLARE_TRAIL_LEAD_MS))
+        .min(duration_ms - 1.0)
+        .max(0.0)
 }
 
 pub(crate) fn fuse(input: &FuseInput) -> Vec<FusedMoment> {
@@ -305,8 +305,8 @@ pub(crate) fn fuse(input: &FuseInput) -> Vec<FusedMoment> {
             }
         }
         let best = best?;
-        let at_ms = best.start_ms.max(best.end_ms - FLARE_TRAIL_LEAD_MS);
-        let (px, py) = flare_position(moves, at_ms)?;
+        let at_ms = flare_frame_at(best, duration_ms);
+        let (px, py) = cursor_position_before(moves, at_ms)?;
         let (x, y) = normalize_at(px, py, at_ms)?;
         Some((*best, at_ms, x, y))
     };
@@ -349,7 +349,7 @@ pub(crate) fn fuse(input: &FuseInput) -> Vec<FusedMoment> {
                 caption: cue.caption.clone(),
                 x: Some(x),
                 y: Some(y),
-                frame_at_ms: at_ms.min(duration_ms),
+                frame_at_ms: at_ms,
             });
             continue;
         }
@@ -410,11 +410,8 @@ pub(crate) fn fuse(input: &FuseInput) -> Vec<FusedMoment> {
     });
     standalone_flares.truncate(flare_budget);
     for flare in standalone_flares {
-        let at_ms = flare
-            .start_ms
-            .max(flare.end_ms - FLARE_TRAIL_LEAD_MS)
-            .min(duration_ms);
-        let Some((px, py)) = flare_position(moves, at_ms) else {
+        let at_ms = flare_frame_at(flare, duration_ms);
+        let Some((px, py)) = cursor_position_before(moves, at_ms) else {
             continue;
         };
         let Some((x, y)) = normalize_at(px, py, at_ms) else {
@@ -431,7 +428,7 @@ pub(crate) fn fuse(input: &FuseInput) -> Vec<FusedMoment> {
             ),
             x: Some(x),
             y: Some(y),
-            frame_at_ms: js::round(at_ms),
+            frame_at_ms: at_ms,
         });
     }
 

@@ -15,7 +15,6 @@ export const FALLBACK_MAX_SAMPLE_GAP_MS = 600;
 export const STANDALONE_FLARE_MIN_MS = envInt('KEY_MOMENTS_STANDALONE_FLARE_MIN_MS', 400);
 export const ANNOTATION_MOMENTS_CEILING = envInt('KEY_MOMENTS_ANNOTATION_CEILING', 200);
 export const MAX_STANDALONE_FLARES = ANNOTATION_MOMENTS_CEILING;
-export const FLARE_SAMPLE_MAX_GAP_MS = 1000;
 export const FLARE_TRAIL_LEAD_MS = 120;
 export const STANDALONE_HOVER_MIN_MS = envInt('KEY_MOMENTS_STANDALONE_HOVER_MIN_MS', 2000);
 export const MAX_STANDALONE_CLICKS = envInt('KEY_MOMENTS_MAX_STANDALONE_CLICKS', 8);
@@ -226,11 +225,9 @@ function sayingSuffix(narration: string): string {
         ? `, while saying: "${narration.slice(0, 110)}${narration.length > 110 ? '…' : ''}"`
         : ' (no narration at this moment)';
 }
-function flarePosition(moves: readonly CursorMove[], atMs: number): {
-    readonly x: number;
-    readonly y: number;
-} | null {
-    return cursorPositionAt(moves, atMs, FLARE_SAMPLE_MAX_GAP_MS) ?? cursorPositionBefore(moves, atMs);
+function flareFrameAt(flare: FlareSpan, durationMs: number): number {
+    const frameAtMs = Math.round(Math.max(flare.startMs, flare.endMs - FLARE_TRAIL_LEAD_MS));
+    return Math.max(0, Math.min(frameAtMs, durationMs - 1));
 }
 export function fuseMoments(input: FuseInput): FusedMoment[] {
     const { deixis, clicks, moves, hovers, segments, durationMs, normalizeAt } = input;
@@ -266,8 +263,8 @@ export function fuseMoments(input: FuseInput): FusedMoment[] {
         }
         if (!best)
             return null;
-        const atMs = Math.max(best.startMs, best.endMs - FLARE_TRAIL_LEAD_MS);
-        const position = flarePosition(moves, atMs);
+        const atMs = flareFrameAt(best, durationMs);
+        const position = cursorPositionBefore(moves, atMs);
         if (!position)
             return null;
         const norm = normalizeAt(position.x, position.y, atMs);
@@ -325,7 +322,7 @@ export function fuseMoments(input: FuseInput): FusedMoment[] {
                 x: flared.x,
                 y: flared.y,
                 confidence: 0.88,
-                frameAtMs: Math.min(flared.atMs, durationMs),
+                frameAtMs: flared.atMs,
                 motionTargetTMs: cue.motionTargetTMs,
                 motionRelation: cue.motionRelation,
             };
@@ -377,8 +374,8 @@ export function fuseMoments(input: FuseInput): FusedMoment[] {
         .sort((a, b) => b.endMs - b.startMs - (a.endMs - a.startMs) || a.startMs - b.startMs)
         .slice(0, flareBudget);
     for (const flare of standaloneFlares) {
-        const atMs = Math.min(Math.max(flare.startMs, flare.endMs - FLARE_TRAIL_LEAD_MS), durationMs);
-        const position = flarePosition(moves, atMs);
+        const atMs = flareFrameAt(flare, durationMs);
+        const position = cursorPositionBefore(moves, atMs);
         if (!position)
             continue;
         const norm = normalizeAt(position.x, position.y, atMs);
@@ -395,7 +392,7 @@ export function fuseMoments(input: FuseInput): FusedMoment[] {
             x: norm.x,
             y: norm.y,
             confidence: 0.75,
-            frameAtMs: Math.round(atMs),
+            frameAtMs: atMs,
             interaction: true,
         });
     }
