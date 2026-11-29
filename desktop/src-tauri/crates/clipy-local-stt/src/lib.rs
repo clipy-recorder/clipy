@@ -34,6 +34,7 @@ mod local;
 pub mod models;
 pub mod providers;
 mod util;
+mod vad;
 
 #[cfg(test)]
 mod test_server;
@@ -41,7 +42,10 @@ mod test_server;
 pub use audio::{read_wav, read_wav_bytes, wav_from_pcm, SAMPLE_RATE};
 pub use error::{Result, SttError};
 pub use local::{transcribe_local, LOCAL_ENGINE_AVAILABLE};
-pub use models::{default_model_dir, download_model, model_status, LocalModelId, ModelStatus};
+pub use models::{
+    default_model_dir, download_model, download_vad_model, fetch_vad_model_in_background,
+    model_status, vad_model_status, LocalModelId, ModelStatus,
+};
 pub use providers::{transcribe_with_provider, ProviderConfig};
 
 /// One spoken stretch, in milliseconds from the start of the recording.

@@ -115,6 +115,8 @@ mod imp {
     }
 
     pub(super) fn settings(app: &AppHandle) -> TranscriptionSettingsDto {
+        // Whisper's speech detector, for installs from before it existed.
+        stt::fetch_vad_model_in_background();
         let engine = stored_engine(app).map_or(APPLE, LocalModelId::as_str);
         TranscriptionSettingsDto {
             supported: true,
@@ -262,6 +264,8 @@ mod imp {
         );
         let outcome = match result {
             Ok(_) => {
+                // Whisper's speech detector (under 1 MB); optional, so not part of this result.
+                stt::fetch_vad_model_in_background();
                 let _ = app.emit(EVENT_PROGRESS, progress(model, "installed", 1.0, None));
                 Ok(())
             }

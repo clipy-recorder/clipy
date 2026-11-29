@@ -92,6 +92,7 @@ let transcript = match clipy_local_stt::transcribe_local(&pcm, model, Some(&mode
 |---|---|---|---|
 | `english-fast` | NVIDIA Parakeet TDT-CTC 110M, int8, English (CC-BY-4.0), from the sherpa-onnx `asr-models` release, `.tar.bz2` | 104 MB | at most 180 s, about 130 s, cut in silences, 2.5 s overlap, merged token by token |
 | `multilingual` | OpenAI Whisper base, int8, about 99 languages (MIT), pinned to Hugging Face commit `bb53ee2` | 161 MB | under 28 s, no overlap, silent pieces skipped |
+| `silero-vad` | Silero VAD, ONNX export from the sherpa-onnx `asr-models` release (MIT); optional, fetched by `fetch_vad_model_in_background` once `multilingual` is installed | 0.6 MB | not a transcriber: when installed, Whisper pieces the level thresholds would send are checked for speech, and only their speech is sent |
 
 Download: each file streams to a staging folder `.<id>.partial-<pid>-<hex>`
 while it is hashed, is cut off past its pinned size, and is checked against its

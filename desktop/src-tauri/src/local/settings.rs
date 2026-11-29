@@ -89,6 +89,9 @@ pub fn save_local_settings(
 
 #[tauri::command]
 pub fn local_model_status() -> Vec<LocalModelStatusDto> {
+    // Whisper's speech detector, for installs from before it existed.
+    #[cfg(target_os = "windows")]
+    clipy_local_stt::fetch_vad_model_in_background();
     LocalModelId::ALL
         .iter()
         .map(|&id| LocalModelStatusDto::new(id, downloads::installed(id), downloads::running(id)))
@@ -213,6 +216,8 @@ mod downloads {
         );
         let outcome = match result {
             Ok(_) => {
+                // Whisper's speech detector (under 1 MB); optional, so not part of this result.
+                clipy_local_stt::fetch_vad_model_in_background();
                 let _ = app.emit(
                     EVENT_LOCAL_MODEL_PROGRESS,
                     LocalModelProgressDto::installed(model),
