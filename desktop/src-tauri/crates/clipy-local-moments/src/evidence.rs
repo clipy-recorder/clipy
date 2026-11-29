@@ -183,13 +183,14 @@ pub(crate) fn build(input: &Input) -> Evidence {
                 }
             })
             .collect();
-    let mut move_events: Vec<&InteractionEvent> = events
+    let mut move_events: Vec<&InteractionEvent> = input
+        .interactions
         .iter()
-        .copied()
+        .filter(|e| e.time_ms.is_finite() && e.time_ms >= 0.0)
         .filter(|e| e.kind == "move" && e.x.is_some() && e.y.is_some())
         .collect();
     sort_by_time(&mut move_events);
-    let moves: Vec<Point> = move_events
+    let mut moves: Vec<Point> = move_events
         .iter()
         .map(|e| Point {
             t_ms: e.time_ms,
@@ -201,6 +202,7 @@ pub(crate) fn build(input: &Input) -> Evidence {
         .into_iter()
         .filter(|h| geometry.in_picture(Some(h.x), Some(h.y), h.frame_ms))
         .collect();
+    moves.truncate(moves.partition_point(|m| m.t_ms <= duration));
     let flares = detect_flare_spans(&events, input.keycode_dialect);
     let pen_strokes = detect_pen_strokes(
         &events,
@@ -573,7 +575,7 @@ fn distance(a: &Point, b: &Point) -> f64 {
 
 /// Segment the move track into genuine rests.
 fn detect_hover_dwells(moves: &[Point], duration_ms: f64) -> Vec<HoverDwell> {
-    if moves.len() < 2 {
+    if moves.len() < 2 || moves[0].t_ms > duration_ms {
         return Vec::new();
     }
     let mut dwells = Vec::new();
@@ -599,6 +601,13 @@ fn detect_hover_dwells(moves: &[Point], duration_ms: f64) -> Vec<HoverDwell> {
     let mut anchor = moves[0];
     let mut last = moves[0];
     for m in &moves[1..] {
+        if m.t_ms > duration_ms {
+            // Clip a confirmed stationary run when the tracker outlasts the video.
+            if m.x == last.x && m.y == last.y {
+                last.t_ms = duration_ms;
+            }
+            break;
+        }
         if distance(&anchor, m) <= HOVER_RADIUS_PX {
             last = *m;
             continue;

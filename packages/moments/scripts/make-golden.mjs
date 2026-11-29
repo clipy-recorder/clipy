@@ -166,11 +166,11 @@ const cases = [];
 // after the last available video frame, at the recording boundary.
 cases.push({
   name: "stationary-rest",
-  description: "A stationary run ending at the recording boundary of a moving capture.",
+  description: "A stationary run straddling the video end in a moving capture.",
   input: input({
     durationMs: 5000,
     capture: { x: 0, y: 0, width: 200, height: 200 },
-    interactions: [0, 5000].map(time_ms => ({ kind: "move", time_ms, x: 40, y: 40 })),
+    interactions: [0, 5050].map(time_ms => ({ kind: "move", time_ms, x: 40, y: 40 })),
   }),
   captureTimeline: [{ time_ms: 5000, x: 200, y: 0, width: 200, height: 200 }],
 });

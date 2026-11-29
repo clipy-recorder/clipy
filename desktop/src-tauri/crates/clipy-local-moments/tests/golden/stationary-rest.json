@@ -1,6 +1,6 @@
 {
   "name": "stationary-rest",
-  "description": "A stationary run ending at the recording boundary of a moving capture.",
+  "description": "A stationary run straddling the video end in a moving capture.",
   "input": {
     "schemaVersion": 2,
     "durationMs": 5000,
@@ -14,7 +14,7 @@
       },
       {
         "kind": "move",
-        "time_ms": 5000,
+        "time_ms": 5050,
         "x": 40,
         "y": 40
       }

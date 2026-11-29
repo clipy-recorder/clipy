@@ -1,12 +1,16 @@
 import { describe, expect, it } from "vitest";
 import { samplesToEvents, type PointerSample } from "../../capture/src/index.js";
-import { planMoments } from "../src/index.js";
+import { boundInteractions, planMoments } from "../src/index.js";
 
 const sample = (t: number, x = 40): PointerSample => ({ t, x, y: 40, buttons: 0 });
 const polls = (x: (i: number) => number) => Array.from({ length: 101 }, (_, i) => sample(i * 50, x(i)));
 
 async function rests(samples: PointerSample[], durationMs = 5000) {
   const interactions = samplesToEvents(samples, 0, durationMs);
+  return planRests(interactions, durationMs);
+}
+
+async function planRests(interactions: ReturnType<typeof samplesToEvents>, durationMs: number) {
   const { plan } = await planMoments({
     schemaVersion: 2, durationMs, transcript: [], interactions, clickElements: [],
     interactionSelection: "bounded sample; full stream retained locally",
@@ -33,6 +37,13 @@ describe("captured pointer rests", () => {
     for (const tail of [[], [sample(2250, 140)], [sample(5100, 140)]]) {
       expect((await rests([...parked, ...tail])).hovers).toMatchObject([{ frame_at_ms: 2200, x: 0.2 }]);
     }
+  });
+
+  it("clips a confirmed hold when the pointer tracker outlasts the video", async () => {
+    const track = (x: number) => samplesToEvents([sample(0), sample(5050, x)], 0);
+    expect((await planRests(track(40), 5000)).hovers).toMatchObject([{ frame_at_ms: 4999, x: 0.2 }]);
+    expect((await planRests(track(41), 5000)).hovers).toEqual([]);
+    expect((await planRests(boundInteractions(track(40), 1), 5000)).hovers).toEqual([]);
   });
 
   it("requires evidence of a sustained rest", async () => {
