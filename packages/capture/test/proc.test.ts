@@ -93,11 +93,18 @@ describe("findExecutable on Windows", () => {
 
 describe("ffmpegPath", () => {
   it("prefers CLIPY_FFMPEG over a copy on PATH", () => {
-    const onPath = tempDir();
-    stub(onPath, "ffmpeg");
-    const chosen = stub(tempDir(), "mine-ffmpeg");
-    expect(ffmpegPath("linux", { PATH: onPath, CLIPY_FFMPEG: chosen })).toBe(chosen);
-  });
+  const platform = process.platform === "win32" ? "win32" : "linux";
+  const ext = platform === "win32" ? ".EXE" : "";
+
+  const onPath = tempDir();
+  stub(onPath, `ffmpeg${ext}`);
+
+  const chosen = stub(tempDir(), `mine-ffmpeg${ext}`);
+
+  expect(
+    ffmpegPath(platform, { PATH: onPath, CLIPY_FFMPEG: chosen }),
+  ).toBe(chosen);
+});
 
   it("finds a bare CLIPY_FFMPEG on PATH", () => {
     const dir = tempDir();
@@ -121,13 +128,26 @@ describe("ffmpegPath", () => {
 
 describe("ffprobePath", () => {
   it("prefers CLIPY_FFPROBE over everything else", () => {
-    const onPath = tempDir();
-    stub(onPath, "ffmpeg");
-    stub(onPath, "ffprobe");
-    const chosen = stub(tempDir(), "mine-ffprobe");
-    expect(ffprobePath("linux", { PATH: onPath, CLIPY_FFPROBE: chosen })).toBe(chosen);
-    expect(ffprobePath("linux", { PATH: onPath, CLIPY_FFPROBE: "/nope/ffprobe" })).toBeNull();
-  });
+  const platform = process.platform === "win32" ? "win32" : "linux";
+  const ext = platform === "win32" ? ".EXE" : "";
+
+  const onPath = tempDir();
+  stub(onPath, `ffmpeg${ext}`);
+  stub(onPath, `ffprobe${ext}`);
+
+  const chosen = stub(tempDir(), `mine-ffprobe${ext}`);
+
+  expect(
+    ffprobePath(platform, { PATH: onPath, CLIPY_FFPROBE: chosen }),
+  ).toBe(chosen);
+
+  expect(
+    ffprobePath(platform, {
+      PATH: onPath,
+      CLIPY_FFPROBE: "/nope/ffprobe",
+    }),
+  ).toBeNull();
+});
 
   it("uses the ffprobe next to the ffmpeg it found, before the one on PATH", () => {
     const elsewhere = tempDir();
