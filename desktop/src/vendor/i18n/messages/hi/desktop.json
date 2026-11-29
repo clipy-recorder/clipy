@@ -144,7 +144,8 @@
     "tabs": {
       "enhance": "बेहतर बनाएं",
       "video": "वीडियो और ऑडियो",
-      "preferences": "पसंद"
+      "preferences": "पसंद",
+      "shortcuts": "शॉर्टकट"
     },
     "clipboardSubtitle": {
       "off": "पहले कॉपी की गई कोई भी चीज़ पेस्ट करें। यह इसी {device} पर रहती है।",
@@ -758,6 +759,7 @@
     "dontOpen": "अपने आप न खोलें",
     "keyMoments": "अहम पल",
     "transcript": "ट्रांसक्रिप्ट",
+    "copyTranscript": "ट्रांसक्रिप्ट कॉपी करें",
     "noSpeech": "कोई आवाज़ पहचानी नहीं गई।",
     "transcribing": "ट्रांसक्राइब हो रहा है…"
   },
