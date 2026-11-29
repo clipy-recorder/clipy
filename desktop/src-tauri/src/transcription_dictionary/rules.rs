@@ -172,24 +172,43 @@ fn split_token(segment: usize, raw: &str) -> Token {
     }
 }
 
+/// One word of a spelling to look for.
+struct PatternToken {
+    /// The word without any "'s", lowercased.
+    core: String,
+    /// The spelling itself ends in "'s" ("McDonald's"), so a transcript word
+    /// without one ("old mcdonald") is not a match.
+    possessive: bool,
+}
+
 /// One spelling to look for and the word it becomes.
 struct Pattern<'a> {
-    tokens: Vec<String>,
+    tokens: Vec<PatternToken>,
     replacement: &'a str,
+}
+
+/// Whether `value` ends in "'s" the way `split_token` would split it off.
+fn ends_with_possessive(value: &str) -> bool {
+    !split_token(0, value).possessive.is_empty()
 }
 
 /// Pattern words are compared with the transcript word's core. A pattern
 /// whose own words carry punctuation inside the letters ("node.js") still
 /// works, since the core keeps inner punctuation; one with punctuation at the
-/// edges ("C++") is skipped, because its core ("c") would match every "c".
-fn pattern_tokens(value: &str) -> Option<Vec<String>> {
+/// edges ("C++") is skipped, because its core ("c") would match every "c". A
+/// word ending in "'s" ("McDonald's", "Let's Encrypt") is kept, and only
+/// matches a transcript word that also ends in "'s".
+fn pattern_tokens(value: &str) -> Option<Vec<PatternToken>> {
     let mut tokens = Vec::new();
     for raw in value.split_whitespace() {
         let token = split_token(0, raw);
-        if !token.lead.is_empty() || !token.trail.is_empty() || !token.possessive.is_empty() {
+        if !token.lead.is_empty() || !token.trail.is_empty() {
             return None;
         }
-        tokens.push(token.core.to_lowercase());
+        tokens.push(PatternToken {
+            core: token.core.to_lowercase(),
+            possessive: !token.possessive.is_empty(),
+        });
     }
     (!tokens.is_empty()).then_some(tokens)
 }
@@ -205,7 +224,7 @@ pub fn correct(segments: &[&str], entries: &[Entry]) -> Option<Vec<Group>> {
         for spelling in std::iter::once(&entry.word).chain(entry.sounds_like.iter()) {
             if let Some(tokens) = pattern_tokens(spelling) {
                 by_first
-                    .entry(tokens[0].clone())
+                    .entry(tokens[0].core.clone())
                     .or_default()
                     .push(Pattern {
                         tokens,
@@ -239,13 +258,17 @@ pub fn correct(segments: &[&str], entries: &[Entry]) -> Option<Vec<Group>> {
             patterns.iter().find(|p| {
                 let n = p.tokens.len();
                 i + n <= tokens.len()
-                    && p.tokens.iter().zip(&lower[i..i + n]).all(|(a, b)| a == b)
-                    // Only the last word of a match may carry a possessive
-                    // or punctuation inside the run ("code, wright" is not
-                    // "code wright").
-                    && tokens[i..i + n - 1]
+                    && p.tokens.iter().zip(&lower[i..i + n]).all(|(a, b)| a.core == *b)
+                    // A word inside the run has an "'s" only where the
+                    // spelling has one ("let's encrypt"), and no punctuation
+                    // after it ("code, wright" is not "code wright").
+                    && p.tokens[..n - 1]
                         .iter()
-                        .all(|t| t.possessive.is_empty() && t.trail.is_empty())
+                        .zip(&tokens[i..i + n - 1])
+                        .all(|(a, t)| a.possessive == !t.possessive.is_empty() && t.trail.is_empty())
+                    // The last word may carry an "'s" the spelling lacks
+                    // ("clippy's"), but not lack one the spelling has.
+                    && (!p.tokens[n - 1].possessive || !tokens[i + n - 1].possessive.is_empty())
                     && tokens[i + 1..i + n].iter().all(|t| t.lead.is_empty())
             })
         });
@@ -261,9 +284,16 @@ pub fn correct(segments: &[&str], entries: &[Entry]) -> Option<Vec<Group>> {
         let n = pattern.tokens.len();
         let first = &tokens[i];
         let last = &tokens[i + n - 1];
+        // The transcript's own "'s" is carried over unless the word already
+        // ends in one ("McDonald's").
+        let possessive = if ends_with_possessive(pattern.replacement) {
+            ""
+        } else {
+            last.possessive.as_str()
+        };
         let replacement = format!(
             "{}{}{}{}",
-            first.lead, pattern.replacement, last.possessive, last.trail
+            first.lead, pattern.replacement, possessive, last.trail
         );
         let original: Vec<String> = tokens[i..i + n]
             .iter()
@@ -461,6 +491,65 @@ mod tests {
         let entries = [entry("Node.js", &[])];
         let groups = correct(&[seg("use node.js here")], &entries).unwrap();
         assert_eq!(texts(&groups), vec!["use Node.js here"]);
+    }
+
+    #[test]
+    fn word_ending_in_apostrophe_s_fixes_case() {
+        let entries = clean(vec![entry("Let's Encrypt", &[])]).unwrap();
+        let groups = correct(&[seg("renew the let's encrypt cert")], &entries).unwrap();
+        assert_eq!(texts(&groups), vec!["renew the Let's Encrypt cert"]);
+        let entries = clean(vec![entry("McDonald's", &[])]).unwrap();
+        let groups = correct(&[seg("lunch at mcdonald's.")], &entries).unwrap();
+        assert_eq!(texts(&groups), vec!["lunch at McDonald's."]);
+    }
+
+    #[test]
+    fn alias_ending_in_apostrophe_s_applies() {
+        let entries = clean(vec![entry("McDonald's", &["mick donald's"])]).unwrap();
+        let groups = correct(&[seg("lunch at mick donald's")], &entries).unwrap();
+        assert_eq!(texts(&groups), vec!["lunch at McDonald's"]);
+        // Across segments, and with a curly apostrophe from the transcript.
+        let groups = correct(&[seg("lunch at mick"), seg("donald’s now")], &entries).unwrap();
+        assert_eq!(texts(&groups), vec!["lunch at McDonald's now"]);
+    }
+
+    #[test]
+    fn word_without_the_apostrophe_s_does_not_match_one_with_it() {
+        let entries = clean(vec![entry("McDonald's", &["mick donald's"])]).unwrap();
+        assert_eq!(correct(&[seg("old mcdonald had a farm")], &entries), None);
+        assert_eq!(correct(&[seg("mick donald had a farm")], &entries), None);
+        let entries = clean(vec![entry("Let's Encrypt", &[])]).unwrap();
+        assert_eq!(
+            correct(&[seg("let encrypt"), seg("lets encrypt")], &entries),
+            None
+        );
+    }
+
+    #[test]
+    fn apostrophe_s_inside_a_run_must_match_the_spelling() {
+        let entries = clean(vec![entry("Let's Encrypt", &[])]).unwrap();
+        // "let encrypt's" has the 's on the wrong word.
+        assert_eq!(correct(&[seg("let encrypt's")], &entries), None);
+        // Punctuation inside the run still blocks a match.
+        assert_eq!(correct(&[seg("let's, encrypt")], &entries), None);
+    }
+
+    #[test]
+    fn apostrophe_s_is_not_doubled() {
+        // The word already ends in 's: the transcript's 's is part of the match.
+        let entries = clean(vec![entry("Macy's", &["macys"])]).unwrap();
+        let groups = correct(&[seg("macy's and macys.")], &entries).unwrap();
+        assert_eq!(texts(&groups), vec!["Macy's and Macy's."]);
+        // The alias has an 's the word does not: it is kept, as for any alias.
+        let entries = clean(vec![entry("McDonald", &["mick donald"])]).unwrap();
+        let groups = correct(&[seg("mick donald's")], &entries).unwrap();
+        assert_eq!(texts(&groups), vec!["McDonald's"]);
+    }
+
+    #[test]
+    fn already_right_apostrophe_s_is_untouched() {
+        let entries = clean(vec![entry("Let's Encrypt", &[])]).unwrap();
+        assert_eq!(correct(&[seg("renew Let's Encrypt.")], &entries), None);
     }
 
     #[test]
