@@ -7,10 +7,11 @@
   "scripts": {
     "sync": "node scripts/sync-from-monorepo.mjs",
     "build": "pnpm -r run build",
-    "test": "pnpm -r run test && node scripts/plugin-pins.test.mjs && node --test scripts/plugin-marketplace.test.mjs && node scripts/workflow-pins.test.mjs",
+    "test": "pnpm -r run test && node scripts/plugin-pins.test.mjs && node --test scripts/plugin-marketplace.test.mjs && node scripts/workflow-pins.test.mjs && node scripts/sync-gemini-watch.mjs --check",
     "typecheck": "pnpm -r run typecheck",
-    "test:plugins": "node scripts/plugin-pins.test.mjs && node --test scripts/plugin-marketplace.test.mjs",
-    "test:workflows": "node scripts/workflow-pins.test.mjs"
+    "test:plugins": "node scripts/plugin-pins.test.mjs && node --test scripts/plugin-marketplace.test.mjs && node scripts/sync-gemini-watch.mjs --check",
+    "test:workflows": "node scripts/workflow-pins.test.mjs",
+    "sync:gemini-watch": "node scripts/sync-gemini-watch.mjs"
   },
   "packageManager": "pnpm@10.18.0",
   "devDependencies": {

@@ -91,6 +91,17 @@ Details in [plugins/clipy-record](plugins/clipy-record/README.md) and
 
 <a href="https://clipy.online/video/jq4rktjwisp4"><img src=".github/assets/claude-setup-video.jpg" alt="Play the 90-second film: set up Clipy for Claude Code, then show Claude your screen with /record or the Record with Clipy button"></a>
 
+### Gemini CLI
+
+```bash
+git clone https://github.com/clipy-recorder/clipy.git
+gemini extensions install ./clipy/plugins/gemini-watch
+```
+
+Restart Gemini CLI, then use the same `/watch` command with any YouTube URL,
+Loom link or local video file. Details in
+[plugins/gemini-watch](plugins/gemini-watch/README.md).
+
 ### Codex, Cursor and any other agent
 
 ```bash
@@ -327,6 +338,7 @@ see how `planMoments` is called.
 | `packages/capture` | Records the screen with ffmpeg on macOS, Windows and Linux, with a pointer and click sidecar where the OS allows it. |
 | `packages/transcribe` | Turns speech into timestamped segments: downloadable on-device models, or your own key for OpenAI, Groq, Deepgram, AssemblyAI, ElevenLabs, Gemini or Rev.ai. |
 | `plugins/watch` | The Claude Code plugin that lets an agent watch any video. |
+| `plugins/gemini-watch` | The Gemini CLI extension that adds `/watch` to watch any video. |
 | `plugins/record` | The Claude Code plugin that records your Mac or Windows screen so you can show an agent what you mean. |
 | `plugins/clipy-record` | The Record with Clipy button above the prompt in Claude Code. |
 

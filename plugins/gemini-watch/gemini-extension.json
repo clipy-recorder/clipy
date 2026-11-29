@@ -1,0 +1,5 @@
+{
+  "name": "gemini-watch",
+  "version": "1.0.2",
+  "description": "Let Gemini CLI watch any video. /watch a YouTube URL, a Loom link or a video file on your machine, then ask about it with timestamps. Powered by Clipy."
+}

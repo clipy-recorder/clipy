@@ -23,7 +23,7 @@ function walk(dir) {
   });
 }
 
-const files = walk(pluginsDir).filter((f) => /\.(md|tsx?|json|mjs|js)$/.test(f));
+const files = walk(pluginsDir).filter((f) => /\.(md|tsx?|json|mjs|js|toml)$/.test(f));
 const versions = new Map();
 const problems = [];
 for (const file of files) {
@@ -79,7 +79,7 @@ assert.ok(compare(minVersion, pinned) <= 0, `the minimum @clipy/cli version ${mi
 // A skill may mention a "CLI X.Y.Z or later" feature that the pinned npx
 // fallback does not have, but it must say so on the same line.
 const featureProblems = [];
-for (const file of files.filter((f) => f.endsWith("SKILL.md"))) {
+for (const file of files.filter((f) => f.endsWith("SKILL.md") || f.endsWith(".toml"))) {
   const rel = relative(root, file);
   readFileSync(file, "utf8")
     .split("\n")
