@@ -90,8 +90,19 @@ clipy agents install codex        # or: cursor, claude
 clipy context import "https://www.youtube.com/watch?v=<id>"
 ```
 
-The last line writes a folder with `recording.arec`. Hand that file to any
-agent that reads files, or attach it in ChatGPT, Claude or Gemini.
+### Windows (PowerShell)
+
+
+The CLI commands below can also be run directly in Windows PowerShell:
+
+```powershell
+npm i -g @clipy/cli
+clipy agents install codex
+clipy context import "https://www.youtube.com/watch?v=VIDEO_ID"
+```
+
+Replace `VIDEO_ID` with the YouTube video's ID. The imported recording can then be shared with your AI agent.
+
 
 ## How it works
 
