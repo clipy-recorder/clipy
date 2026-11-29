@@ -307,6 +307,7 @@ pub fn run() {
             local::list_local_recordings,
             local::retry_local_recording,
             local::open_local_recording,
+            local::open_local_recordings_folder,
             local::viewer::read_local_recording,
             local::viewer::show_local_viewer,
             local::viewer::reveal_local_recording_file,

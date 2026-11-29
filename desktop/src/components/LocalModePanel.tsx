@@ -78,6 +78,13 @@ export default function LocalModePanel({ signedIn, listAll = false }: { signedIn
     try { await invoke(command, { id: row.id }); }
     catch (err) { setError(String(err)); }
   };
+  const openRecordingsFolder = useCallback(async () => {
+  try {
+    await invoke("open_local_recordings_folder");
+  } catch (err) {
+    setError(String(err));
+  }
+}, []);
   const copyPath = async (path: string) => {
     setError(null);
     try { await writeText(path); setCopiedPath(path); }
@@ -119,15 +126,35 @@ export default function LocalModePanel({ signedIn, listAll = false }: { signedIn
       </div>
     </div>
   );
-  if (signedIn && !error && recordings.length === 0) {
-    return listAll && loaded ? <p className="px-1 py-6 text-center text-[13px] text-ink-secondary">{t("empty")}</p> : null;
-  }
+ if (signedIn && !error && recordings.length === 0) {
+  return listAll && loaded ? (
+    <div className="flex flex-col items-center gap-3 px-1 py-6">
+      <p className="text-center text-[13px] text-ink-secondary">
+        {t("empty")}
+      </p>
+      <button
+        type="button"
+        onClick={openRecordingsFolder}
+        className="rounded-md border px-3 py-2 text-sm"
+      >
+        {t("openRecordingsFolder")}
+      </button>
+    </div>
+  ) : null;
+}
 
   return (
     <section aria-label={t("sectionLabel")} className="mx-3.5 mt-2 space-y-2 rounded-lg border border-subtle bg-row p-2.5 text-[11px] text-ink-secondary">
       {!LOCAL_EDITION && !signedIn && <button type="button" onClick={() => void signIn()} disabled={busy}
         className="text-flash-600 disabled:opacity-40">{busy ? t("openingSignIn") : t("signInToRecord")}</button>}
       {error && <p role="alert" className="text-flash-600">{error}</p>}
+      <button
+  type="button"
+  onClick={openRecordingsFolder}
+  className="rounded-md border px-3 py-2 text-sm"
+>
+  {t("openRecordingsFolder")}
+</button>
       {recordings.length > 0 && <p className="text-ink-secondary">{t("totalOnDevice", { size: formatBytes(total), device: deviceName, days: RETENTION_DAYS })}</p>}
       {/* Windows has no on-device speech engine: say where the audio goes. */}
       {!LOCAL_EDITION && isWindows && <p className="text-ink-secondary">{t("windowsAudio")}</p>}

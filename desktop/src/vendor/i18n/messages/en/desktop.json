@@ -2,6 +2,7 @@
   "native": {
     "tray": {
       "openClipy": "Open Clipy",
+      "openRecordingsFolder": "Open recordings folder",
       "quit": "Quit Clipy",
       "whatsNew": "What's New…",
       "showPointer": "Show Pointer ({shortcut})",
@@ -123,6 +124,7 @@
     "cancel": "Cancel",
     "delete": "Delete",
     "sectionLabel": "Local recordings",
+    "openRecordingsFolder": "Open recordings folder",
     "openingSignIn": "Opening sign-in…",
     "signInToRecord": "Sign in to record locally",
     "totalOnDevice": "{size} on this {device} · clears after {days} days unless kept",

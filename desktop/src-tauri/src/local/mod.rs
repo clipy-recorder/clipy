@@ -2205,6 +2205,36 @@ pub fn open_local_recording(app: AppHandle, id: String) -> Result<(), String> {
     }
 }
 
+#[tauri::command]
+pub fn open_local_recordings_folder(app: AppHandle) -> Result<(), String> {
+    let dir = root(&app).map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("/usr/bin/open")
+            .arg(&dir)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        std::process::Command::new("explorer.exe")
+            .arg(&dir)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        let _ = dir;
+        Err("Local mode is available on macOS and Windows only".into())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
