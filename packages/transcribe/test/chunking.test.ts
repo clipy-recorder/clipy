@@ -47,6 +47,19 @@ describe("parseSilencedetectOutput", () => {
     ]);
     expect(parseSilencedetectOutput(out)).toHaveLength(2);
   });
+  it("parses ffmpeg timestamps in scientific notation", () => {
+  const out = [
+    "silence_start: 6.25e-05",
+    "silence_end: 1.5 | silence_duration: 1.4999375",
+    "silence_start: -3.125E-05",
+    "silence_end: 1.5E+00 | silence_duration: 1.50003125",
+  ].join("\n");
+
+  expect(parseSilencedetectOutput(out)).toEqual([
+    { startSec: 0.0000625, endSec: 1.5 },
+    { startSec: 0, endSec: 1.5 },
+  ]);
+});
 });
 
 describe("planChunks", () => {
