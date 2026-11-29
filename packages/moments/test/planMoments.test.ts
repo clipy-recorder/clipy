@@ -916,3 +916,70 @@ describe("a provider that answers with a redirect", () => {
     expect(seen.requests).toBe(1);
   });
 });
+
+describe("click clustering with delayed or evolving element metadata (#450)", () => {
+  it("adopts a later click's label when the first click in the cluster had none", async () => {
+    const input: LocalMomentInput = {
+      schemaVersion: 2,
+      durationMs: 5000,
+      transcript: [],
+      interactions: [
+        { kind: "down", time_ms: 1000, x: 100, y: 100, button: 1 },
+        { kind: "down", time_ms: 1300, x: 102, y: 101, button: 1 },
+      ],
+      clickElements: [{ time_ms: 1300, role: "button", label: "Save" }],
+      interactionSelection: "bounded sample; full stream retained locally",
+      capture: { x: 0, y: 0, width: 1920, height: 1080, output_width: 1920, output_height: 1080 },
+    };
+    const { plan } = await planMoments(input);
+    const moments = v2(plan);
+    expect(moments).toHaveLength(1);
+    expect(moments[0].reason).toContain("Clicks 'Save' 2 times");
+  });
+
+  it("splits into distinct clusters when rapid clicks occur on different controls across an unlabeled click", async () => {
+    const input: LocalMomentInput = {
+      schemaVersion: 2,
+      durationMs: 5000,
+      transcript: [],
+      interactions: [
+        { kind: "down", time_ms: 1000, x: 100, y: 100, button: 1 },
+        { kind: "down", time_ms: 1200, x: 102, y: 101, button: 1 },
+        { kind: "down", time_ms: 1400, x: 101, y: 100, button: 1 },
+      ],
+      clickElements: [
+        { time_ms: 1200, role: "button", label: "Open" },
+        { time_ms: 1400, role: "button", label: "Cancel" },
+      ],
+      interactionSelection: "bounded sample; full stream retained locally",
+      capture: { x: 0, y: 0, width: 1920, height: 1080, output_width: 1920, output_height: 1080 },
+    };
+    const { plan } = await planMoments(input);
+    const moments = v2(plan);
+    expect(moments).toHaveLength(2);
+    expect(moments[0].reason).toContain("Clicks 'Open' 2 times");
+    expect(moments[1].reason).toContain("Clicks 'Cancel'");
+  });
+
+  it("adopts a later click's label when the first click explicitly carries a null label", async () => {
+    const input: LocalMomentInput = {
+      schemaVersion: 2,
+      durationMs: 5000,
+      transcript: [],
+      interactions: [
+        { kind: "down", time_ms: 1000, x: 100, y: 100, button: 1 },
+        { kind: "down", time_ms: 1300, x: 102, y: 101, button: 1 },
+      ],
+      clickElements: [
+        { time_ms: 1000, role: null, label: null },
+        { time_ms: 1300, role: "button", label: "Confirm" },
+      ],
+      interactionSelection: "bounded sample; full stream retained locally",
+      capture: { x: 0, y: 0, width: 1920, height: 1080, output_width: 1920, output_height: 1080 },
+    };
+    const { plan } = await planMoments(input);
+    const moments = v2(plan);
+    expect(moments).toHaveLength(1);
+    expect(moments[0].reason).toContain("Clicks 'Confirm' 2 times");
+  });
+});
