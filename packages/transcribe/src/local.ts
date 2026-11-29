@@ -128,6 +128,7 @@ function runChild(
   onAnswer: (index: number, answer: PieceAnswer | null) => void,
 ): Promise<{ remaining: ChunkPlan[] }> {
   return new Promise((resolve, reject) => {
+    throwIfAborted(signal);
     const { path, execArgv } = workerPath();
     const child: ChildProcess = fork(path, [], { execArgv, stdio: ["ignore", "ignore", "ignore", "ipc"], serialization: "advanced" });
     const answered = new Set<number>();
@@ -138,6 +139,9 @@ function runChild(
       if (settled) return;
       settled = true;
       signal?.removeEventListener("abort", onAbort);
+      child.off("message", onMessage);
+      child.off("error", onError);
+      child.off("exit", onExit);
       fn();
     };
     const onAbort = () => {
@@ -146,8 +150,7 @@ function runChild(
       err.name = "AbortError";
       finish(() => reject(err));
     };
-    signal?.addEventListener("abort", onAbort, { once: true });
-    child.on("message", (m: WorkerMessage) => {
+    const onMessage = (m: WorkerMessage) => {
       if (m.type === "started") current = m.index;
       else if (m.type === "result") {
         answered.add(m.index);
@@ -158,17 +161,31 @@ function runChild(
         current = null;
         onAnswer(m.index, null);
       } else if (m.type === "fatal") fatal = m.message;
-    });
-    child.on("error", (err) => finish(() => reject(new Error(`the local speech engine could not start: ${err.message}`))));
-    child.on("exit", () => {
+    };
+    const onError = (err: Error) => finish(() => reject(new Error(`the local speech engine could not start: ${err.message}`)));
+    const onExit = () => {
       if (fatal) return finish(() => reject(new Error(`Local transcription failed: ${fatal}`)));
       if (current !== null && !answered.has(current)) {
         answered.add(current);
         onAnswer(current, null);
       }
       finish(() => resolve({ remaining: pieces.filter((p) => !answered.has(p.index)) }));
+    };
+
+    child.on("message", onMessage);
+    child.on("error", onError);
+    child.on("exit", onExit);
+    signal?.addEventListener("abort", onAbort, { once: true });
+    child.send({
+      type: "run",
+      recognizerConfig: job.config,
+      engine: job.engine,
+      wav: job.wav,
+      pieces: pieces.map((p) => ({ index: p.index, startSec: p.extractStartSec, durSec: p.extractDurSec })),
+    }, (err) => {
+      // A pending send can fail after cancellation has removed the error listener.
+      if (err) onError(err);
     });
-    child.send({ type: "run", recognizerConfig: job.config, engine: job.engine, wav: job.wav, pieces: pieces.map((p) => ({ index: p.index, startSec: p.extractStartSec, durSec: p.extractDurSec })) });
   });
 }
 
