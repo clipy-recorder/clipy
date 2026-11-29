@@ -18,6 +18,8 @@ export type CloudWait = {
 
 export type RecordState = {
   phase: RecordPhase
+  /** The handoff that owns this idle band until another operation replaces it. */
+  submission?: number
   /** When the recording started, ms on the session clock. */
   startedAt: number | null
   /** Where the take's AREC will be, from session start, so a stop in the app still reaches Claude. */

@@ -201,9 +201,7 @@ function unwatch(): void {
 
 /** Hands the finished recording to Claude as the next prompt. */
 async function send($: $, arec: string, stoppedInApp: boolean): Promise<void> {
-  unwatch()
-  await update($, recording, () => IDLE)
-  submitOrSay(
+  return submitOrSay(
     $,
     `I just recorded my screen with Clipy to show you something${stoppedInApp ? ' (I stopped it in the Clipy app)' : ''}. ` +
       `Read the recording at ${arec} ` +
@@ -214,16 +212,35 @@ async function send($: $, arec: string, stoppedInApp: boolean): Promise<void> {
 }
 
 /** Hands an uploaded take to Claude as its share link. */
-async function sendLink($: $, id: string): Promise<void> {
-  unwatch()
-  await update($, recording, () => IDLE)
-  submitOrSay($, cloudPrompt(id), `https://clipy.online/video/${id}`)
+function sendLink($: $, id: string, waitToken?: number): Promise<void> {
+  return submitOrSay($, cloudPrompt(id), `https://clipy.online/video/${id}`, waitToken)
 }
 
-/** Sends the prompt; if Claude Code refuses it, the band says so and where the recording is. */
-export function submitOrSay($: $, text: string, where: string): void {
-  const notSent = (why: string) =>
-    fail($, `The recording is ready but could not be sent to Claude (${why}).`, `Paste this into the prompt: ${where}`)
+let nextSubmission = 0
+
+/** Release the band before queuing the prompt. Only this handoff can report a failure in its idle band. */
+export async function submitOrSay($: $, text: string, where: string, waitToken?: number): Promise<void> {
+  const submission = ++nextSubmission
+  let mine = false
+  await update($, recording, (st): RecordState => {
+    if (waitToken !== undefined && !sameWait(st, waitToken)) return st
+    mine = true
+    unwatch()
+    return { ...IDLE, submission }
+  })
+  if (!mine) return
+
+  const notSent = async (why: string) => {
+    const error = `The recording is ready but could not be sent to Claude (${why}).`
+    const hint = `Paste this into the prompt: ${where}`
+    let shown = false
+    await update($, recording, (st): RecordState => {
+      if (st.submission !== submission) return st
+      shown = true
+      return { ...IDLE, error, hint }
+    })
+    if (!shown) $.ui.log(`${error} ${hint}`)
+  }
   void $.prompt.submit({ text }).then(
     async result => {
       if (result.drop) await notSent(result.drop)
@@ -534,19 +551,6 @@ function endCheck(id: number): void {
   if (checking?.id === id) checking = null
 }
 
-async function sendCloud($: $, id: string, token: number): Promise<void> {
-  // Checked and cleared in one write, so a Cancel pressed while the library was read wins.
-  let mine = false
-  await update($, recording, (st): RecordState => {
-    if (!sameWait(st, token)) return st
-    mine = true
-    return IDLE
-  })
-  if (!mine) return
-  unwatch()
-  submitOrSay($, cloudPrompt(id), `https://clipy.online/video/${id}`)
-}
-
 type Check = 'sent' | 'none' | 'recording' | 'preparing' | 'error'
 
 /** Looks for the new recording and sends it once Claude can read it (or at once, with `now`). */
@@ -577,7 +581,7 @@ async function checkCloud($: $, now: boolean): Promise<Check> {
   const uploadedAt = r.stage === 'uploading' ? null : w.id === r.id && w.uploadedAt !== null ? w.uploadedAt : at
   const settled = uploadedAt !== null && at - uploadedAt >= CLOUD_PREPARE_MS
   if (uploadedAt !== null && (now || isReadable(r) || settled)) {
-    await sendCloud($, r.id, token)
+    await sendLink($, r.id, token)
     return 'sent'
   }
   await keep({ error: null, cloud: { ...w, id: r.id, uploadedAt } })
