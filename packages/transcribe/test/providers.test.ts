@@ -10,6 +10,7 @@ import { transcribeElevenLabs } from "../src/providers/elevenlabs.js";
 import { transcribeGemini } from "../src/providers/gemini.js";
 import { ProviderError, requestJson } from "../src/providers/http.js";
 import { transcribeOpenAICompatible } from "../src/providers/openai.js";
+import { runInPieces } from "../src/providers/common.js";
 import { audioInput, fakeServer, formData, json, tempDir, wavSeconds, type FakeServer } from "./helpers.js";
 
 const KEY = "fake-test-key-SECRETKEY-123";
@@ -118,6 +119,61 @@ describe("openai-compatible", () => {
     const r = await transcribe(media, { kind: "openai-compatible", baseUrl: server.url, apiKey: KEY, model: "whisper-large-v3-turbo" }, { onProgress: (p) => stages.add(p.stage) });
     expect(r).toEqual({ segments: [{ startMs: 0, endMs: 1000, text: "ok" }], engine: "openai-compatible:whisper-large-v3-turbo", language: "en", gaps: [] });
     expect([...stages]).toEqual(["extract", "transcribe"]);
+  });
+});
+
+describe("runInPieces language selection", () => {
+  it("skips a blank first language and keeps the first later language", async () => {
+    const input = await audioInput(25, [
+      { startSec: 7, endSec: 8 },
+      { startSec: 16, endSec: 17 },
+    ]);
+    let i = 0;
+    const result = await runInPieces(input, { maxSec: 10, targetSec: 8 }, async () => ({
+      segments: [],
+      language: ["   ", "de", "fr"][i++],
+    }));
+    expect(result.language).toBe("de");
+    expect(i).toBe(3);
+  });
+
+  it("preserves the first valid language when later chunks differ", async () => {
+    const input = await audioInput(25, [
+      { startSec: 7, endSec: 8 },
+      { startSec: 16, endSec: 17 },
+    ]);
+    let i = 0;
+    const result = await runInPieces(input, { maxSec: 10, targetSec: 8 }, async () => ({
+      segments: [],
+      language: ["en", "de", "fr"][i++],
+    }));
+    expect(result.language).toBe("en");
+  });
+
+  it("trims surrounding whitespace and preserves that first language", async () => {
+    const input = await audioInput(25, [
+      { startSec: 7, endSec: 8 },
+      { startSec: 16, endSec: 17 },
+    ]);
+    let i = 0;
+    const result = await runInPieces(input, { maxSec: 10, targetSec: 8 }, async () => ({
+      segments: [],
+      language: [" en ", "de", "fr"][i++],
+    }));
+    expect(result.language).toBe("en");
+  });
+
+  it("leaves language unknown when every chunk is missing or blank", async () => {
+    const input = await audioInput(25, [
+      { startSec: 7, endSec: 8 },
+      { startSec: 16, endSec: 17 },
+    ]);
+    let i = 0;
+    const result = await runInPieces(input, { maxSec: 10, targetSec: 8 }, async () => ({
+      segments: [],
+      language: [undefined, "", "   "][i++],
+    }));
+    expect(result.language).toBeUndefined();
   });
 });
 

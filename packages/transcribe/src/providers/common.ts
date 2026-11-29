@@ -133,7 +133,7 @@ export async function runInPieces(
     const wav =
       plan.length === 1 ? await readFile(input.wavPath) : await readWavSlice(input.wavPath, input.info, p.extractStartSec, p.extractDurSec);
     const out = await run(wav, p.extractDurSec);
-    language ??= out.language;
+    if (!language && out.language?.trim()) language = out.language.trim();
     pieces.push({ plan: p, segments: out.segments });
     input.onProgress?.((i + 1) / plan.length);
   }
