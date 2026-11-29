@@ -82,6 +82,38 @@ describe("Linux parsers", () => {
     expect(g).toEqual({ x: 10, y: -4, width: 800, height: 600, viewable: true });
     expect(parseWindowProps('_NET_WM_NAME(UTF8_STRING) = "say \\"hi\\""\nWM_CLASS(STRING) = "xterm", "XTerm"')).toEqual({ title: 'say "hi"', app: "XTerm" });
   });
+
+  describe("reads window geometry only from xwininfo's own fields, whatever the title says", () => {
+    // The shape of real `xwininfo -id` output: the title is on the header line,
+    // before every field.
+    const xwininfo = (title: string, mapState = "IsViewable") =>
+      `\nxwininfo: Window id: 0x200022 "${title}"\n\n` +
+      "  Absolute upper-left X:  100\n  Absolute upper-left Y:  50\n  Relative upper-left X:  0\n  Relative upper-left Y:  0\n" +
+      "  Width: 800\n  Height: 600\n  Depth: 24\n  Visual: 0x21\n  Visual Class: TrueColor\n  Border width: 0\n" +
+      "  Class: InputOutput\n  Colormap: 0x20 (installed)\n  Bit Gravity State: NorthWestGravity\n" +
+      `  Window Gravity State: NorthWestGravity\n  Backing Store State: NotUseful\n  Save Under State: no\n  Map State: ${mapState}\n` +
+      "  Override Redirect State: no\n  Corners:  +100+50  -380+50  -380-430  +100-430\n  -geometry 800x600+100+50\n\n";
+    const real = { x: 100, y: 50, width: 800, height: 600 };
+
+    it.each([
+      ["a width", "Width: 12"],
+      ["a height", "Height: 6"],
+      ["a position", "Absolute upper-left X: 5000 Absolute upper-left Y: 5000"],
+      ["every field on its own line", "Page\n  Absolute upper-left X:  5000\n  Absolute upper-left Y:  5000\n  Width: 12\n  Height: 6"],
+      ["fields after a Unicode line separator", "Page\u2028  Width: 12\u2028  Height: 6"],
+    ])("ignores %s written in the title", (_name, title) => {
+      expect(parseWindowGeometry(xwininfo(title))).toEqual({ ...real, viewable: true });
+    });
+
+    it("keeps an unmapped window unmapped when its title says IsViewable", () => {
+      expect(parseWindowGeometry(xwininfo("Map State: IsViewable", "IsUnMapped"))).toEqual({ ...real, viewable: false });
+      expect(parseWindowGeometry(xwininfo("Page\n  Map State: IsViewable", "IsUnMapped"))).toEqual({ ...real, viewable: false });
+    });
+
+    it("still reads an ordinary window", () => {
+      expect(parseWindowGeometry(xwininfo("Terminal"))).toEqual({ ...real, viewable: true });
+    });
+  });
 });
 
 describe("macOS parsers", () => {
