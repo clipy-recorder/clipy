@@ -193,6 +193,18 @@ describe.skipIf(!enabled)("Linux capture on a virtual display", () => {
   it("refuses a display that does not exist", async () => {
     await expect(startCapture({ outPath: join(dir, "nope.mp4"), xDisplay: display.display, source: "display:3" })).rejects.toThrow(/does not exist/);
   });
+
+  it("records a region of the display and reports its size and geometry", async () => {
+    const out = join(dir, "region.mp4");
+    const region = { x: 100, y: 80, width: 640, height: 360 };
+    const session = await startCapture({ outPath: out, xDisplay: display.display, region, maxSeconds: 2 });
+    await Promise.race([session.ended, new Promise((_, reject) => setTimeout(() => reject(new Error("did not stop")), 10_000))]);
+    const result = await session.stop();
+    const info = ffprobe(out);
+    expect([info.width, info.height]).toEqual([640, 360]);
+    expect(result.geometry).toEqual({ ...region, output_width: 640, output_height: 360 });
+    expect(decodes(out)).toBe(true);
+  });
 });
 
 /** Process ids in /proc that are still running (a zombie has exited). */

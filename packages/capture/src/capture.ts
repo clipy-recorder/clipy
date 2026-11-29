@@ -27,7 +27,7 @@ import {
   windowsScreens,
   type ScreenInfo,
 } from "./sources.js";
-import type { CaptureGeometry, CaptureOptions, CaptureResult, CaptureSession, Platform } from "./types.js";
+import type { CaptureGeometry, CaptureOptions, CaptureRegion, CaptureResult, CaptureSession, Platform } from "./types.js";
 
 /** How long ffmpeg may take to open its inputs (a macOS permission prompt counts). */
 const START_TIMEOUT_MS = 20_000;
@@ -178,6 +178,38 @@ interface Resolved {
   windowCapture: boolean;
 }
 
+/** Validate a requested capture region against an optional display rectangle. */
+export function resolveRegion(region: CaptureRegion, screen: Rect | null, isWindow: boolean): Rect {
+  if (isWindow) {
+    throw new Error("capture region cannot be combined with a window source");
+  }
+  if (![region.x, region.y, region.width, region.height].every(Number.isFinite)) {
+    throw new Error("capture region coordinates and size must be finite numbers");
+  }
+  const rect: Rect = {
+    x: Math.round(region.x),
+    y: Math.round(region.y),
+    width: Math.round(region.width),
+    height: Math.round(region.height),
+  };
+  if (rect.width <= 0 || rect.height <= 0) {
+    throw new Error(`capture region width and height must be positive (got ${rect.width}x${rect.height})`);
+  }
+  if (screen) {
+    if (
+      rect.x < screen.x ||
+      rect.y < screen.y ||
+      rect.x + rect.width > screen.x + screen.width ||
+      rect.y + rect.height > screen.y + screen.height
+    ) {
+      throw new Error(
+        `capture region (${rect.x}, ${rect.y}, ${rect.width}x${rect.height}) is outside display bounds (${screen.x}, ${screen.y}, ${screen.width}x${screen.height})`,
+      );
+    }
+  }
+  return rect;
+}
+
 async function resolveLinux(options: CaptureOptions, base: Omit<CapturePlan, "video" | "audio">, devices: string, sampler: PointerSampler, env: NodeJS.ProcessEnv): Promise<Resolved> {
   const warnings: string[] = [];
   const xDisplay = options.xDisplay ?? env.DISPLAY;
@@ -190,6 +222,7 @@ async function resolveLinux(options: CaptureOptions, base: Omit<CapturePlan, "vi
   }
   if (isWaylandSession(env) && !options.xDisplay) warnings.push("Wayland session: native Wayland windows record as black; only XWayland apps appear.");
   const source = parseSourceId(options.source);
+  if (options.region) resolveRegion(options.region, null, source.kind === "window");
   let video: VideoInput;
   let geometry: Rect | null = null;
   if (source.kind === "window") {
@@ -204,14 +237,20 @@ async function resolveLinux(options: CaptureOptions, base: Omit<CapturePlan, "vi
       throw new Error(`display:${source.index} does not exist on ${xDisplay} (${screens.length || 1} display${screens.length === 1 ? "" : "s"})`);
     }
     const screen = screens[source.index];
-    // A single display that is the whole X screen records without a crop.
-    const whole = screens.length <= 1 && screen && screen.x === 0 && screen.y === 0;
-    video = { backend: "x11grab", xDisplay, rect: whole || !screen ? undefined : screen };
     geometry = screen ? { x: screen.x, y: screen.y, width: screen.width, height: screen.height } : null;
     if (!geometry) {
       await sampler.ready;
       const s = sampler.screens()[0];
       if (s) geometry = { x: 0, y: 0, width: s.width, height: s.height };
+    }
+    if (options.region) {
+      const region = resolveRegion(options.region, geometry, false);
+      video = { backend: "x11grab", xDisplay, rect: region };
+      geometry = region;
+    } else {
+      // A single display that is the whole X screen records without a crop.
+      const whole = screens.length <= 1 && screen && screen.x === 0 && screen.y === 0;
+      video = { backend: "x11grab", xDisplay, rect: whole || !screen ? undefined : screen };
     }
   }
   let audio: AudioInput | undefined;
@@ -228,6 +267,7 @@ async function resolveMac(options: CaptureOptions, base: Omit<CapturePlan, "vide
   const warnings: string[] = [];
   const source = parseSourceId(options.source);
   if (source.kind === "window") throw new Error("macOS capture records whole displays only; pick a display:N source");
+  if (options.region) resolveRegion(options.region, null, false);
   const devices = await listAvfoundation(realRunner, env);
   const screens = devices ? avfoundationScreens(devices) : [];
   let device: string;
@@ -256,14 +296,27 @@ async function resolveMac(options: CaptureOptions, base: Omit<CapturePlan, "vide
   }
   await sampler.ready;
   const s = sampler.screens()[source.index];
-  const geometry = s ? { x: s.x, y: s.y, width: s.width, height: s.height } : null;
-  return { plans: [{ plan: { ...base, video: { backend: "avfoundation", device }, audio }, label: "avfoundation" }], geometry, warnings, windowCapture: false };
+  const screenRect = s ? { x: s.x, y: s.y, width: s.width, height: s.height } : null;
+  if (options.region) {
+    const region = resolveRegion(options.region, screenRect, false);
+    const crop = screenRect
+      ? { x: region.x - screenRect.x, y: region.y - screenRect.y, width: region.width, height: region.height }
+      : region;
+    return {
+      plans: [{ plan: { ...base, video: { backend: "avfoundation", device, crop }, audio }, label: "avfoundation" }],
+      geometry: region,
+      warnings,
+      windowCapture: false,
+    };
+  }
+  return { plans: [{ plan: { ...base, video: { backend: "avfoundation", device }, audio }, label: "avfoundation" }], geometry: screenRect, warnings, windowCapture: false };
 }
 
 async function resolveWindows(options: CaptureOptions, base: Omit<CapturePlan, "video" | "audio">, devices: string, sampler: PointerSampler, env: NodeJS.ProcessEnv): Promise<Resolved> {
   const warnings: string[] = [];
   const source = parseSourceId(options.source);
   if (source.kind === "window") throw new Error("Windows capture records whole displays only; pick a display:N source");
+  if (options.region) resolveRegion(options.region, null, false);
   await sampler.ready;
   let screens: ScreenInfo[] = primaryFirst(sampler.screens());
   if (screens.length === 0) screens = await windowsScreens(realRunner, env);
@@ -271,6 +324,7 @@ async function resolveWindows(options: CaptureOptions, base: Omit<CapturePlan, "
     throw new Error(`display:${source.index} does not exist (${screens.length} display${screens.length === 1 ? "" : "s"})`);
   }
   const screen = screens[source.index] ?? null;
+  const region = options.region ? resolveRegion(options.region, screen, false) : null;
   let audio: AudioInput | undefined;
   if (options.microphone) {
     if (!hasDevice(devices, "dshow")) {
@@ -288,6 +342,14 @@ async function resolveWindows(options: CaptureOptions, base: Omit<CapturePlan, "
         warnings.push("no microphone was found; recording without it");
       }
     }
+  }
+  if (region) {
+    return {
+      plans: [{ plan: { ...base, video: { backend: "gdigrab", rect: region }, audio }, label: "gdigrab" }],
+      geometry: region,
+      warnings,
+      windowCapture: false,
+    };
   }
   const geometry = screen ? { x: screen.x, y: screen.y, width: screen.width, height: screen.height } : null;
   return {

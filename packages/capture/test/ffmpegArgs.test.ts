@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { resolveRegion } from "../src/capture.js";
 import { buildFfmpegArgs, even, pickH264Encoder, videoFilter, type CapturePlan } from "../src/ffmpegArgs.js";
 
 const base = { fps: 30, encoder: "libx264" as const, output: "/tmp/out.mp4" };
@@ -130,6 +131,51 @@ describe("buildFfmpegArgs", () => {
   it("hides the cursor for gdigrab when cursor is false", () => {
     const args = buildFfmpegArgs({ ...base, cursor: false, video: { backend: "gdigrab" } });
     expect(after(args, "-draw_mouse")).toBe("0");
+  });
+
+  it("crops avfoundation with a video filter when crop is given", () => {
+    const args = buildFfmpegArgs({
+      ...base,
+      video: { backend: "avfoundation", device: "1", crop: { x: 120, y: 60, width: 801, height: 501 } },
+    });
+    expect(after(args, "-vf")).toBe("crop=800:500:120:60,scale=trunc(iw/2)*2:trunc(ih/2)*2,format=yuv420p");
+  });
+});
+
+describe("resolveRegion", () => {
+  const screen = { x: 0, y: 0, width: 1920, height: 1080 };
+
+  it("accepts a region inside the display and rounds fractional bounds", () => {
+    expect(resolveRegion({ x: 100.4, y: 50.6, width: 640.2, height: 359.8 }, screen, false)).toEqual({
+      x: 100,
+      y: 51,
+      width: 640,
+      height: 360,
+    });
+    const leftMonitor = { x: -1920, y: 0, width: 1920, height: 1080 };
+    expect(resolveRegion({ x: -1200, y: 100, width: 800, height: 600 }, leftMonitor, false)).toEqual({
+      x: -1200,
+      y: 100,
+      width: 800,
+      height: 600,
+    });
+  });
+
+  it("rejects combining a region with a window source", () => {
+    expect(() => resolveRegion({ x: 0, y: 0, width: 100, height: 100 }, screen, true)).toThrow(/window/i);
+  });
+
+  it("rejects non-finite coordinates or non-positive dimensions", () => {
+    expect(() => resolveRegion({ x: Number.NaN, y: 0, width: 100, height: 100 }, screen, false)).toThrow(/finite/i);
+    expect(() => resolveRegion({ x: 0, y: 0, width: 0, height: 100 }, screen, false)).toThrow(/positive/i);
+    expect(() => resolveRegion({ x: 0, y: 0, width: 100, height: -10 }, screen, false)).toThrow(/positive/i);
+  });
+
+  it("refuses a region outside the display bounds", () => {
+    expect(() => resolveRegion({ x: -1, y: 0, width: 100, height: 100 }, screen, false)).toThrow(/outside display bounds/i);
+    expect(() => resolveRegion({ x: 0, y: -1, width: 100, height: 100 }, screen, false)).toThrow(/outside display bounds/i);
+    expect(() => resolveRegion({ x: 1850, y: 0, width: 100, height: 100 }, screen, false)).toThrow(/outside display bounds/i);
+    expect(() => resolveRegion({ x: 0, y: 1000, width: 100, height: 100 }, screen, false)).toThrow(/outside display bounds/i);
   });
 });
 

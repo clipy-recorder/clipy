@@ -19,8 +19,8 @@ export interface Rect {
 export type VideoInput =
   /** Linux. `rect` absent: the whole X screen. */
   | { backend: "x11grab"; xDisplay: string; rect?: Rect; windowId?: number }
-  /** macOS. `device` is the avfoundation video index or name ("Capture screen 0"). */
-  | { backend: "avfoundation"; device: string }
+  /** macOS. `device` is the avfoundation video index or name ("Capture screen 0"). `crop` is relative to that display. */
+  | { backend: "avfoundation"; device: string; crop?: Rect }
   /** Windows. DXGI output index. */
   | { backend: "ddagrab"; outputIndex: number }
   /** Windows fallback. `rect` absent: the whole virtual desktop. */
@@ -139,9 +139,11 @@ function encoderArgs(encoder: H264Encoder, fps: number): string[] {
 }
 
 /** Frames to yuv420p at even sizes; ddagrab frames live on the GPU first. */
-export function videoFilter(backend: Backend): string {
+export function videoFilter(backend: Backend, crop?: Rect): string {
   const common = "scale=trunc(iw/2)*2:trunc(ih/2)*2,format=yuv420p";
-  return backend === "ddagrab" ? `hwdownload,format=bgra,${common}` : common;
+  const base = backend === "ddagrab" ? `hwdownload,format=bgra,${common}` : common;
+  if (!crop) return base;
+  return `crop=${even(crop.width)}:${even(crop.height)}:${Math.max(0, Math.round(crop.x))}:${Math.max(0, Math.round(crop.y))},${base}`;
 }
 
 /**
@@ -164,7 +166,8 @@ export function buildFfmpegArgs(plan: CapturePlan): string[] {
   }
   args.push("-map", "0:v:0");
   if (audioMap) args.push("-map", audioMap);
-  args.push("-vf", videoFilter(plan.video.backend));
+  const crop = plan.video.backend === "avfoundation" ? plan.video.crop : undefined;
+  args.push("-vf", videoFilter(plan.video.backend, crop));
   args.push(...encoderArgs(plan.encoder, plan.fps));
   if (audioMap) args.push("-c:a", "aac", "-b:a", "128k", "-ac", "2");
   if (plan.maxSeconds !== undefined && plan.maxSeconds > 0) args.push("-t", String(plan.maxSeconds));

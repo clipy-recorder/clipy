@@ -17,16 +17,19 @@ export interface InteractionEvent {
   button?: number;
 }
 
+export interface CaptureRegion {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
 /**
  * The captured rectangle in the same coordinate space as the pointer events
  * (screen pixels on Linux and Windows, points on macOS), plus the size of the
  * video frames it became.
  */
-export interface CaptureGeometry {
-  x: number;
-  y: number;
-  width: number;
-  height: number;
+export interface CaptureGeometry extends CaptureRegion {
   output_width?: number;
   output_height?: number;
 }
@@ -34,6 +37,8 @@ export interface CaptureGeometry {
 export interface CaptureOptions {
   /** A CaptureSource id; default: the main display. */
   source?: string;
+  /** Record only this rectangle of the display (same coordinate space as `CaptureGeometry`). */
+  region?: CaptureRegion;
   /** .mp4 (H.264, yuv420p, fragmented MP4 so a crash leaves a playable file). */
   outPath: string;
   /** Default 30. */
