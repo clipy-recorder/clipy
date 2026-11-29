@@ -2692,9 +2692,9 @@ impl WindowEvidenceScope {
     }
 }
 
-/// Modifiers only, under the macOS key codes the sidecar and the key-moment
-/// fusion read (Control is 59, which is how a Flare hold is recognised).
-/// Other keys are deliberately not recorded on Windows.
+/// Modifiers use macOS key codes (Control is 59) and non-modifier keys are
+/// recorded as TYPED_KEY_CODE (127) to preserve privacy without recording characters.
+/// Matches macOS behavior so held shortcuts are not misread as Flares.
 #[cfg(target_os = "windows")]
 fn current_keyboard_state() -> Option<[bool; KEY_STATES]> {
     use device_query::Keycode;
@@ -2705,7 +2705,7 @@ fn current_keyboard_state() -> Option<[bool; KEY_STATES]> {
             Keycode::LControl | Keycode::RControl => 59,
             Keycode::LAlt | Keycode::RAlt => 58,
             Keycode::LMeta | Keycode::RMeta => 55,
-            _ => continue,
+                TYPED_KEY_CODE,
         };
         keys[code] = true;
     }
