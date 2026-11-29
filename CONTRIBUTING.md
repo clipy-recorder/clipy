@@ -88,6 +88,98 @@ Clipy uses, so both pick moments the same way. Propose changes to it in a
 pull request as usual; a maintainer applies the change at its source so the
 next sync keeps it.
 
+
+## Troubleshooting
+
+If setup or tests fail, check the following common issues before opening an issue.
+
+### Wrong pnpm version
+
+The repository requires pnpm `10.18.0`. Using a different version may cause dependency installation or lockfile errors.
+
+Check your version:
+
+```bash
+pnpm --version
+```
+
+If it is not `10.18.0`, enable Corepack and activate the required version:
+
+```bash
+corepack enable
+corepack prepare pnpm@10.18.0 --activate
+```
+
+Verify again:
+
+```bash
+pnpm --version
+```
+
+### Old Node.js version
+
+The packages require Node.js `20.19.0` or newer. An older version may cause installation or runtime errors.
+
+Check your version:
+
+```bash
+node --version
+```
+
+If it is older than `20.19.0`, install and activate a supported version. For example, with nvm:
+
+```bash
+nvm install 20.19.0
+nvm use 20.19.0
+```
+
+Then verify:
+
+```bash
+node --version
+```
+
+### ffmpeg is missing
+
+The transcription tests and media-processing features require ffmpeg. If ffmpeg is missing or cannot be found, install it and ensure it is available on your PATH.
+
+On macOS:
+
+```bash
+brew install ffmpeg
+```
+
+On Ubuntu or Debian:
+
+```bash
+sudo apt-get install ffmpeg
+```
+
+Check that it is available:
+
+```bash
+ffmpeg -version
+```
+
+If you use a custom ffmpeg executable, set `CLIPY_FFMPEG` to its full path.
+
+### Xvfb is missing on Linux
+
+The capture package's real-recording integration tests require Xvfb on Linux. Without it, Linux capture tests may be skipped or fail because a virtual display is unavailable.
+
+On Ubuntu or Debian, install the required dependencies:
+
+```bash
+sudo apt-get install ffmpeg xvfb xauth libxtst6
+```
+
+Run the tests again:
+
+```bash
+pnpm test
+```
+
+On macOS and Windows, Linux-specific capture integration tests are skipped.
 ## Desktop app
 
 You need Rust 1.88 or newer, Node.js 20.19 or newer and pnpm. On macOS, Xcode or
