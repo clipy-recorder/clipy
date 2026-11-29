@@ -13,7 +13,7 @@ import { dirname, resolve } from "node:path";
 import { isWaylandSession, hasDevice, SCREEN_RECORDING_HINT } from "./check.js";
 import { trackChild } from "./children.js";
 import { xEnv } from "./xauth.js";
-import { buildFfmpegArgs, pickH264Encoder, type AudioInput, type CapturePlan, type H264Encoder, type Rect, type VideoInput } from "./ffmpegArgs.js";
+import { buildFfmpegArgs, even, pickH264Encoder, validateRegion, type AudioInput, type CapturePlan, type H264Encoder, type Rect, type VideoInput } from "./ffmpegArgs.js";
 import { currentPlatform, ffmpegPath, ffprobePath, realRunner, sleep, type Runner } from "./proc.js";
 import { samplesToEvents, startPointerSampler, type PointerSampler } from "./sidecar.js";
 import {
@@ -177,6 +177,16 @@ interface Resolved {
   warnings: string[];
   windowCapture: boolean;
 }
+/**
+ * Validate a user region against a display and return it twice: relative to
+ * the display (for crop filters) and absolute (for grab offsets and geometry).
+ * Sizes are rounded down to even numbers because H.264 needs them.
+ */
+function regionOn(region: Rect, display: Rect): { relative: Rect; absolute: Rect } {
+  validateRegion(region, display);
+  const relative = { x: region.x, y: region.y, width: even(region.width), height: even(region.height) };
+  return { relative, absolute: { ...relative, x: display.x + relative.x, y: display.y + relative.y } };
+}
 
 async function resolveLinux(options: CaptureOptions, base: Omit<CapturePlan, "video" | "audio">, devices: string, sampler: PointerSampler, env: NodeJS.ProcessEnv): Promise<Resolved> {
   const warnings: string[] = [];
@@ -190,6 +200,7 @@ async function resolveLinux(options: CaptureOptions, base: Omit<CapturePlan, "vi
   }
   if (isWaylandSession(env) && !options.xDisplay) warnings.push("Wayland session: native Wayland windows record as black; only XWayland apps appear.");
   const source = parseSourceId(options.source);
+  if (options.region && source.kind === "window") throw new Error("region cannot be combined with a window source; pick a display:N source");
   let video: VideoInput;
   let geometry: Rect | null = null;
   if (source.kind === "window") {
@@ -213,7 +224,13 @@ async function resolveLinux(options: CaptureOptions, base: Omit<CapturePlan, "vi
       const s = sampler.screens()[0];
       if (s) geometry = { x: 0, y: 0, width: s.width, height: s.height };
     }
+    if (options.region) {
+      if (!geometry) throw new Error("cannot place the region: the display size is unknown");
+      geometry = regionOn(options.region, geometry).absolute;
+      video = { backend: "x11grab", xDisplay, rect: geometry };
+    }
   }
+
   let audio: AudioInput | undefined;
   if (options.microphone) {
     const device = typeof options.microphone === "string" ? options.microphone : "default";
@@ -256,8 +273,15 @@ async function resolveMac(options: CaptureOptions, base: Omit<CapturePlan, "vide
   }
   await sampler.ready;
   const s = sampler.screens()[source.index];
-  const geometry = s ? { x: s.x, y: s.y, width: s.width, height: s.height } : null;
-  return { plans: [{ plan: { ...base, video: { backend: "avfoundation", device }, audio }, label: "avfoundation" }], geometry, warnings, windowCapture: false };
+  let geometry: Rect | null = s ? { x: s.x, y: s.y, width: s.width, height: s.height } : null;
+  let crop: Rect | undefined;
+  if (options.region) {
+    if (!geometry) throw new Error("cannot place the region: the display size is unknown");
+    const placed = regionOn(options.region, geometry);
+    crop = placed.relative;
+    geometry = placed.absolute;
+  }
+  return { plans: [{ plan: { ...base, video: { backend: "avfoundation", device }, audio, crop }, label: "avfoundation" }], geometry, warnings, windowCapture: false };
 }
 
 async function resolveWindows(options: CaptureOptions, base: Omit<CapturePlan, "video" | "audio">, devices: string, sampler: PointerSampler, env: NodeJS.ProcessEnv): Promise<Resolved> {
@@ -289,11 +313,17 @@ async function resolveWindows(options: CaptureOptions, base: Omit<CapturePlan, "
       }
     }
   }
-  const geometry = screen ? { x: screen.x, y: screen.y, width: screen.width, height: screen.height } : null;
+  let geometry: Rect | null = screen ? { x: screen.x, y: screen.y, width: screen.width, height: screen.height } : null;
+  let placed: { relative: Rect; absolute: Rect } | null = null;
+  if (options.region) {
+    if (!geometry) throw new Error("cannot place the region: the display size is unknown");
+    placed = regionOn(options.region, geometry);
+    geometry = placed.absolute;
+  }
   return {
     plans: [
-      { plan: { ...base, video: { backend: "ddagrab", outputIndex: source.index }, audio }, label: "ddagrab" },
-      { plan: { ...base, video: { backend: "gdigrab", rect: screen ?? undefined }, audio }, label: "gdigrab" },
+      { plan: { ...base, video: { backend: "ddagrab", outputIndex: source.index }, audio, crop: placed?.relative }, label: "ddagrab" },
+      { plan: { ...base, video: { backend: "gdigrab", rect: placed?.absolute ?? screen ?? undefined }, audio }, label: "gdigrab" },
     ],
     geometry,
     warnings,

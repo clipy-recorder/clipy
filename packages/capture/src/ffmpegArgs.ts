@@ -41,6 +41,8 @@ export interface CapturePlan {
   maxSeconds?: number;
   /** Draw the cursor in the captured video. Default: true. */
   cursor?: boolean;
+  /** Crop the captured frames to this rectangle (relative to the frame). */
+  crop?: Rect;
   output: string;
 }
 
@@ -139,9 +141,10 @@ function encoderArgs(encoder: H264Encoder, fps: number): string[] {
 }
 
 /** Frames to yuv420p at even sizes; ddagrab frames live on the GPU first. */
-export function videoFilter(backend: Backend): string {
+export function videoFilter(backend: Backend, crop?: Rect): string {
   const common = "scale=trunc(iw/2)*2:trunc(ih/2)*2,format=yuv420p";
-  return backend === "ddagrab" ? `hwdownload,format=bgra,${common}` : common;
+  const cropStep = crop ? `crop=${even(crop.width)}:${even(crop.height)}:${crop.x}:${crop.y},` : "";
+  return backend === "ddagrab" ? `hwdownload,format=bgra,${cropStep}${common}` : `${cropStep}${common}`;
 }
 
 /**
@@ -164,7 +167,7 @@ export function buildFfmpegArgs(plan: CapturePlan): string[] {
   }
   args.push("-map", "0:v:0");
   if (audioMap) args.push("-map", audioMap);
-  args.push("-vf", videoFilter(plan.video.backend));
+  args.push("-vf", videoFilter(plan.video.backend, plan.crop));
   args.push(...encoderArgs(plan.encoder, plan.fps));
   if (audioMap) args.push("-c:a", "aac", "-b:a", "128k", "-ac", "2");
   if (plan.maxSeconds !== undefined && plan.maxSeconds > 0) args.push("-t", String(plan.maxSeconds));
@@ -173,4 +176,21 @@ export function buildFfmpegArgs(plan: CapturePlan): string[] {
   // and a crash would leave a file with no moov.
   args.push("-flush_packets", "1", "-movflags", "+frag_keyframe+empty_moov+default_base_moof", "-f", "mp4", plan.output);
   return args;
+}
+/** Throws a clear error unless the region lies fully inside a display of this size. */
+export function validateRegion(region: Rect, display: { width: number; height: number }): void {
+  for (const [name, value] of Object.entries(region)) {
+    if (!Number.isInteger(value)) throw new Error(`region.${name} must be a whole number (got ${value})`);
+  }
+  if (region.width <= 0 || region.height <= 0) {
+    throw new Error(`region width and height must be positive (got ${region.width}x${region.height})`);
+  }
+  if (region.x < 0 || region.y < 0) {
+    throw new Error(`region x and y must not be negative (got ${region.x},${region.y})`);
+  }
+  if (region.x + region.width > display.width || region.y + region.height > display.height) {
+    throw new Error(
+      `region ${region.width}x${region.height} at (${region.x},${region.y}) extends beyond the ${display.width}x${display.height} display`,
+    );
+  }
 }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildFfmpegArgs, even, pickH264Encoder, videoFilter, type CapturePlan } from "../src/ffmpegArgs.js";
+import { buildFfmpegArgs, even, pickH264Encoder, validateRegion, videoFilter, type CapturePlan } from "../src/ffmpegArgs.js";
 
 const base = { fps: 30, encoder: "libx264" as const, output: "/tmp/out.mp4" };
 
@@ -159,5 +159,57 @@ describe("even", () => {
     expect(even(1281)).toBe(1280);
     expect(even(1)).toBe(2);
     expect(even(720)).toBe(720);
+  });
+});
+
+describe("region recording", () => {
+  const region = { x: 200, y: 150, width: 800, height: 450 };
+
+  it("grabs a region on Linux with x11grab", () => {
+    const args = buildFfmpegArgs({ ...base, video: { backend: "x11grab", xDisplay: ":99", rect: region } });
+    expect(after(args, "-video_size")).toBe("800x450");
+    expect(after(args, "-grab_x")).toBe("200");
+    expect(after(args, "-grab_y")).toBe("150");
+  });
+
+  it("grabs a region on Windows with gdigrab offsets", () => {
+    const args = buildFfmpegArgs({ ...base, video: { backend: "gdigrab", rect: region } });
+    expect(after(args, "-offset_x")).toBe("200");
+    expect(after(args, "-offset_y")).toBe("150");
+    expect(after(args, "-video_size")).toBe("800x450");
+  });
+
+  it("crops after hwdownload on Windows with ddagrab", () => {
+    const args = buildFfmpegArgs({ ...base, video: { backend: "ddagrab", outputIndex: 0 }, crop: region });
+    expect(after(args, "-vf")).toBe("hwdownload,format=bgra,crop=800:450:200:150,scale=trunc(iw/2)*2:trunc(ih/2)*2,format=yuv420p");
+  });
+
+  it("crops with a filter on macOS", () => {
+    const args = buildFfmpegArgs({ ...base, video: { backend: "avfoundation", device: "3" }, crop: region });
+    expect(after(args, "-vf")).toBe("crop=800:450:200:150,scale=trunc(iw/2)*2:trunc(ih/2)*2,format=yuv420p");
+  });
+
+  it("adds no crop when there is no region", () => {
+    const args = buildFfmpegArgs({ ...base, video: { backend: "avfoundation", device: "3" } });
+    expect(after(args, "-vf")).not.toContain("crop=");
+  });
+});
+
+describe("validateRegion", () => {
+  const display = { width: 1920, height: 1080 };
+
+  it("accepts a region inside the display", () => {
+    expect(() => validateRegion({ x: 200, y: 150, width: 800, height: 450 }, display)).not.toThrow();
+    expect(() => validateRegion({ x: 0, y: 0, width: 1920, height: 1080 }, display)).not.toThrow();
+  });
+
+  it("rejects a region that extends past the display", () => {
+    expect(() => validateRegion({ x: 1800, y: 900, width: 500, height: 300 }, display)).toThrow(/beyond the 1920x1080 display/);
+  });
+
+  it("rejects empty, negative and fractional regions", () => {
+    expect(() => validateRegion({ x: 0, y: 0, width: 0, height: 100 }, display)).toThrow(/positive/);
+    expect(() => validateRegion({ x: -5, y: 0, width: 100, height: 100 }, display)).toThrow(/negative/);
+    expect(() => validateRegion({ x: 0.5, y: 0, width: 100, height: 100 }, display)).toThrow(/whole number/);
   });
 });

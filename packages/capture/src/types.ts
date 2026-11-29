@@ -46,6 +46,11 @@ export interface CaptureOptions {
   microphone?: boolean | string;
   /** Linux only, e.g. ":99". Default: $DISPLAY. */
   xDisplay?: string;
+  /**
+   * Record only this rectangle of the selected display, in pixels, measured
+   * from the display's top-left corner. Default: the whole display.
+   */
+  region?: { x: number; y: number; width: number; height: number };
 }
 
 export interface CaptureResult {
