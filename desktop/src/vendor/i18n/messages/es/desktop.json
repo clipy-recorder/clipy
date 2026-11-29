@@ -144,7 +144,8 @@
     "tabs": {
       "enhance": "Mejorar imagen",
       "video": "Video y audio",
-      "preferences": "Preferencias"
+      "preferences": "Preferencias",
+      "shortcuts": "Atajos"
     },
     "clipboardSubtitle": {
       "off": "Pega cualquier cosa que copiaste antes. Se queda en esta {device}.",
@@ -758,6 +759,7 @@
     "dontOpen": "No abrir automáticamente",
     "keyMoments": "Momentos clave",
     "transcript": "Transcripción",
+    "copyTranscript": "Copiar transcripción",
     "noSpeech": "No se reconoció ninguna voz.",
     "transcribing": "Transcribiendo…"
   },

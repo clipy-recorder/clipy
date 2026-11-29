@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import { open, stat } from "node:fs/promises";
 import { resolve } from "node:path";
 import { parseSilencedetectOutput, type SilenceSpan } from "./chunking.js";
+import type { AudioTrack } from "./types.js";
 
 /** Every engine gets the same audio: 16 kHz, mono, 16-bit PCM WAV. */
 export const SAMPLE_RATE = 16_000;
@@ -33,16 +34,9 @@ function runFfmpeg(args: string[], signal?: AbortSignal, keepStderr = 64 * 1024)
   return new Promise((resolve, reject) => {
     const proc = spawn(ffmpegPath(), args, { stdio: ["ignore", "ignore", "pipe"], windowsHide: true });
     let stderr = "";
-    let settled = false;
+    let processError: NodeJS.ErrnoException | undefined;
     const onAbort = () => {
       proc.kill("SIGKILL");
-      finish(() => reject(abortError()));
-    };
-    const finish = (fn: () => void) => {
-      if (settled) return;
-      settled = true;
-      signal?.removeEventListener("abort", onAbort);
-      fn();
     };
     signal?.addEventListener("abort", onAbort, { once: true });
     proc.stderr.setEncoding("utf8");
@@ -51,18 +45,26 @@ function runFfmpeg(args: string[], signal?: AbortSignal, keepStderr = 64 * 1024)
       if (stderr.length > keepStderr * 2) stderr = stderr.slice(-keepStderr);
     });
     proc.on("error", (err: NodeJS.ErrnoException) => {
-      finish(() =>
+      processError = err;
+    });
+    proc.once("close", (code) => {
+      signal?.removeEventListener("abort", onAbort);
+      // The caller can now remove temporary files that FFmpeg had open.
+      if (signal?.aborted) {
+        reject(abortError());
+      } else if (processError) {
         reject(
-          err.code === "ENOENT"
+          processError.code === "ENOENT"
             ? new Error(
                 "ffmpeg was not found. Install ffmpeg (https://ffmpeg.org/download.html) " +
                   "and make sure it is on your PATH, or set CLIPY_FFMPEG to its full path.",
               )
-            : new Error(`ffmpeg could not start: ${err.code ?? err.message}`),
-        ),
-      );
+            : new Error(`ffmpeg could not start: ${processError.code ?? processError.message}`),
+        );
+      } else {
+        resolve({ code, stderr });
+      }
     });
-    proc.on("close", (code) => finish(() => resolve({ code, stderr })));
   });
 }
 
@@ -82,7 +84,34 @@ export class NoAudioTrackError extends Error {
   }
 }
 
-const DURATION_RE = /Duration:\s*(\d+):(\d{2}):(\d{2}(?:\.\d+)?)/;
+/**
+ * Why ffmpeg could not read a local input, or null when the cause is unknown.
+ * The file system answers whether the path exists, is a folder or can be
+ * opened: ffmpeg's wording for those differs by OS (on Windows a folder is
+ * "Permission denied"), and a denied write to the output would read the same.
+ * Only "not media" comes from ffmpeg. Never quotes ffmpeg's output.
+ */
+async function unreadableInput(inputPath: string, stderr: string): Promise<string | null> {
+  try {
+    if ((await stat(inputPath)).isDirectory()) return `${inputPath} is a folder`;
+    await (await open(inputPath, "r")).close();
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === "ENOENT") return `${inputPath} does not exist`;
+    if (code === "EACCES" || code === "EPERM") return `${inputPath} cannot be opened: permission denied`;
+    return null;
+  }
+  if (/Invalid data found when processing input/i.test(stderr)) return `${inputPath} is not a video or audio file`;
+  return null;
+}
+
+/**
+ * The container's own duration line, indented exactly two spaces. Metadata is
+ * printed before it and indented further, even on a value's continuation
+ * lines, so a title that mentions a duration cannot match. No `m` flag: its
+ * `^` would also match after a U+2028 inside a title.
+ */
+const DURATION_RE = /(?:^|\n) {2}Duration:\s*(\d+):(\d{2}):(\d{2}(?:\.\d+)?)/;
 
 /**
  * How long a media file is and whether it has audio, from ffmpeg's header
@@ -95,8 +124,8 @@ export async function probeMedia(inputPath: string, signal?: AbortSignal): Promi
   const hasAudio = /Stream #\d+:\d+[^\n]*: Audio:/.test(header.stderr);
   const m = DURATION_RE.exec(header.stderr);
   if (m) return { durationSec: Number(m[1]) * 3600 + Number(m[2]) * 60 + Number(m[3]), hasAudio };
-  if (/No such file|Invalid data found|Permission denied|Error opening input/i.test(header.stderr)) {
-    throw new Error(`ffmpeg could not read ${inputPath}`);
+  if (/No such file|Invalid data found|Permission denied|Is a directory|Error opening input/i.test(header.stderr)) {
+    throw new Error((await unreadableInput(inputPath, header.stderr)) ?? `ffmpeg could not read ${inputPath}`);
   }
   const decode = await runFfmpeg(
     ["-hide_banner", "-nostdin", "-nostats", "-progress", "pipe:2", "-i", ffmpegInput(inputPath), "-map", "0", "-c", "copy", "-f", "null", "-"],
@@ -107,8 +136,45 @@ export async function probeMedia(inputPath: string, signal?: AbortSignal): Promi
   return { durationSec: times.length > 0 ? Number(times[times.length - 1][1]) / 1e6 : null, hasAudio };
 }
 
-/** ffmpeg: any video/audio file -> 16 kHz mono 16-bit WAV. Throws a clear error if ffmpeg is missing. */
-export async function extractAudio(inputPath: string, outWavPath: string, signal?: AbortSignal): Promise<void> {
+/** How many audio streams the file has, from ffmpeg's header dump. */
+export async function countAudioTracks(inputPath: string, signal?: AbortSignal): Promise<number> {
+  const header = await runFfmpeg(["-hide_banner", "-nostdin", "-i", ffmpegInput(inputPath)], signal, 64 * 1024);
+  const streams = header.stderr.match(/Stream #\d+:\d+[^\n]*: Audio:/g) ?? [];
+  if (streams.length === 0 && /No such file|Invalid data found|Permission denied|Error opening input/i.test(header.stderr)) {
+    throw new Error(`ffmpeg could not read ${inputPath}`);
+  }
+  return streams.length;
+}
+
+/**
+ * ffmpeg arguments that pick `track` from a file with `audioTracks` audio
+ * streams: `-map 0:a:N` for one track, or an amix of every track. The mix
+ * keeps each track's level (normalize=0), so speech is not turned down by
+ * the number of tracks, and runs as long as the longest track.
+ */
+export function audioTrackArgs(inputPath: string, track: AudioTrack, audioTracks: number): string[] {
+  if (track !== "mix" && !(Number.isInteger(track) && track >= 0)) {
+    throw new Error(`audioTrack must be a whole number from 0, or "mix" (got ${String(track)})`);
+  }
+  if (audioTracks === 0) throw new NoAudioTrackError(inputPath);
+  if (track === "mix") {
+    if (audioTracks === 1) return ["-map", "0:a:0"];
+    const inputs = Array.from({ length: audioTracks }, (_, i) => `[0:a:${i}]`).join("");
+    return ["-filter_complex", `${inputs}amix=inputs=${audioTracks}:duration=longest:normalize=0[mix]`, "-map", "[mix]"];
+  }
+  if (track >= audioTracks) {
+    const has = `${audioTracks} audio track${audioTracks === 1 ? "" : "s"}`;
+    throw new Error(`${inputPath} has ${has}, so there is no audio track ${track} (tracks are numbered from 0)`);
+  }
+  return ["-map", `0:a:${track}`];
+}
+
+/**
+ * ffmpeg: any video/audio file -> 16 kHz mono 16-bit WAV. Throws a clear error if ffmpeg is missing.
+ * `track` picks one audio track or mixes them all; unset, ffmpeg picks one by its own rule.
+ */
+export async function extractAudio(inputPath: string, outWavPath: string, signal?: AbortSignal, track?: AudioTrack): Promise<void> {
+  const select = track === undefined ? [] : audioTrackArgs(inputPath, track, await countAudioTracks(inputPath, signal));
   const { code, stderr } = await runFfmpeg(
     [
       "-hide_banner",
@@ -116,6 +182,7 @@ export async function extractAudio(inputPath: string, outWavPath: string, signal
       "-y",
       "-i",
       ffmpegInput(inputPath),
+      ...select,
       "-vn",
       "-map_metadata",
       "-1",
@@ -134,7 +201,7 @@ export async function extractAudio(inputPath: string, outWavPath: string, signal
   );
   if (code !== 0) {
     if (/does not contain any stream|Output file #0 does not contain|matches no streams/i.test(stderr)) throw new NoAudioTrackError(inputPath);
-    throw new Error(`ffmpeg could not read the audio in ${inputPath} (exit ${code})`);
+    throw new Error((await unreadableInput(inputPath, stderr)) ?? `ffmpeg could not read the audio in ${inputPath} (exit ${code})`);
   }
 }
 
@@ -164,10 +231,32 @@ export async function readWavInfo(path: string): Promise<WavInfo> {
       const len = head.readUInt32LE(pos + 4);
       const body = pos + 8;
       if (id === "fmt ") {
+        if (len < 16 || body + 16 > head.length || len > size - body) {
+          throw new Error(`${path} has an incomplete WAV format chunk`);
+        }
+        const format = head.readUInt16LE(body);
+        let supportedPcm = format === 1;
+        if (format === 0xfffe) {
+          if (len < 40 || body + 40 > head.length || len > size - body || head.readUInt16LE(body + 16) < 22) {
+            throw new Error(`${path} has an incomplete WAV extensible format chunk`);
+          }
+          supportedPcm = head.subarray(body + 24, body + 40).equals(
+            Buffer.from([1, 0, 0, 0, 0, 0, 16, 0, 128, 0, 0, 170, 0, 56, 155, 113]),
+          );
+        }
+        if (!supportedPcm) {
+          throw new Error(`${path} uses unsupported WAV encoding format ${format}; only PCM is supported`);
+        }
+        const channels = head.readUInt16LE(body + 2);
+        const sampleRate = head.readUInt32LE(body + 4);
+        const bits = head.readUInt16LE(body + 14);
+        if (channels === 0 || sampleRate === 0 || bits === 0) {
+          throw new Error(`${path} has invalid WAV format information`);
+        }
         fmt = {
-          channels: head.readUInt16LE(body + 2),
-          sampleRate: head.readUInt32LE(body + 4),
-          bits: head.readUInt16LE(body + 14),
+          channels,
+          sampleRate,
+          bits,
         };
       } else if (id === "data") {
         if (!fmt) break;

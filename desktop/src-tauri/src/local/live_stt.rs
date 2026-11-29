@@ -47,6 +47,7 @@ extern "C" {
     fn clipy_stt_finish() -> *mut std::os::raw::c_char;
     fn clipy_stt_close();
     fn clipy_stt_free(value: *mut std::os::raw::c_char);
+    fn clipy_stt_set_context(json: *const std::os::raw::c_char);
 
     fn clipy_sa_open(sample_rate: f64, channels: std::os::raw::c_uint)
         -> *mut std::os::raw::c_char;
@@ -59,6 +60,7 @@ extern "C" {
     fn clipy_sa_finish() -> *mut std::os::raw::c_char;
     fn clipy_sa_close();
     fn clipy_sa_free(value: *mut std::os::raw::c_char);
+    fn clipy_sa_set_context(json: *const std::os::raw::c_char);
 }
 
 /// One native transcription engine. Both export the same contract: `open`
@@ -75,6 +77,9 @@ struct Engine {
     finish: unsafe extern "C" fn() -> *mut std::os::raw::c_char,
     close: unsafe extern "C" fn(),
     free: unsafe extern "C" fn(*mut std::os::raw::c_char),
+    /// Takes a JSON array of the dictionary's words, applied to every session
+    /// opened afterwards (rotations included). Copies; never blocks.
+    set_context: unsafe extern "C" fn(*const std::os::raw::c_char),
     /// Audio after which the feeder rotates to a fresh native session.
     rotate_after_seconds: Option<f64>,
 }
@@ -90,6 +95,7 @@ const SPEECH_ANALYZER: Engine = Engine {
     finish: clipy_sa_finish,
     close: clipy_sa_close,
     free: clipy_sa_free,
+    set_context: clipy_sa_set_context,
     rotate_after_seconds: None,
 };
 
@@ -102,6 +108,7 @@ const SF_SPEECH: Engine = Engine {
     finish: clipy_stt_finish,
     close: clipy_stt_close,
     free: clipy_stt_free,
+    set_context: clipy_stt_set_context,
     rotate_after_seconds: Some(ROTATE_SECONDS),
 };
 
@@ -240,7 +247,16 @@ fn take_string(engine: &Engine, raw: *mut std::os::raw::c_char) -> Option<String
 /// last one tried when none does.
 fn open_engine(sample_rate: u32, channels: u16) -> std::result::Result<Engine, String> {
     let mut last_error = String::from("no transcription engine is available");
+    // The dictionary's words, read fresh for each take so an edit applies to
+    // the next recording. A word with a NUL in it cannot be passed; `clean`
+    // refuses control characters, so this only guards the FFI.
+    let context =
+        std::ffi::CString::new(crate::transcription_dictionary::contextual_strings_json())
+            .unwrap_or_else(|_| c"[]".to_owned());
     for engine in ENGINES {
+        // SAFETY: Category 8 — FFI contract. `set_context` copies the
+        // NUL-terminated string before returning and keeps no pointer to it.
+        unsafe { (engine.set_context)(context.as_ptr()) };
         // SAFETY: Category 8 — FFI contract. Returns NULL on success or an
         // owned JSON error string freed by the same engine.
         let error = take_string(&engine, unsafe {
