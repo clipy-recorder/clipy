@@ -148,8 +148,10 @@ export async function countAudioTracks(inputPath: string, signal?: AbortSignal):
 
 /**
  * ffmpeg arguments that pick `track` from a file with `audioTracks` audio
- * streams: `-map 0:a:N` for one track, or an amix of every track. The mix
- * keeps each track's level (normalize=0), so speech is not turned down by
+ * streams: `-map 0:a:N` for one track, or an amix of every track. Each mixed
+ * stream is aligned to PTS 0 (`aresample=async=1:first_pts=0`) before amix so
+ * a delayed track is padded with silence instead of starting early at t=0. The
+ * mix keeps each track's level (normalize=0), so speech is not turned down by
  * the number of tracks, and runs as long as the longest track.
  */
 export function audioTrackArgs(inputPath: string, track: AudioTrack, audioTracks: number): string[] {
@@ -159,8 +161,9 @@ export function audioTrackArgs(inputPath: string, track: AudioTrack, audioTracks
   if (audioTracks === 0) throw new NoAudioTrackError(inputPath);
   if (track === "mix") {
     if (audioTracks === 1) return ["-map", "0:a:0"];
-    const inputs = Array.from({ length: audioTracks }, (_, i) => `[0:a:${i}]`).join("");
-    return ["-filter_complex", `${inputs}amix=inputs=${audioTracks}:duration=longest:normalize=0[mix]`, "-map", "[mix]"];
+    const aligned = Array.from({ length: audioTracks }, (_, i) => `[0:a:${i}]aresample=async=1:first_pts=0[a${i}]`).join(";");
+    const inputs = Array.from({ length: audioTracks }, (_, i) => `[a${i}]`).join("");
+    return ["-filter_complex", `${aligned};${inputs}amix=inputs=${audioTracks}:duration=longest:normalize=0[mix]`, "-map", "[mix]"];
   }
   if (track >= audioTracks) {
     const has = `${audioTracks} audio track${audioTracks === 1 ? "" : "s"}`;

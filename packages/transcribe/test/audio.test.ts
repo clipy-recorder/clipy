@@ -3,7 +3,7 @@ import { chmodSync, copyFileSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
-import { countAudioTracks, detectSilences, extractAudio, measureMeanVolume, probeMedia, readWavInfo, readWavSlice } from "../src/audio.js";
+import { audioTrackArgs, countAudioTracks, detectSilences, extractAudio, measureMeanVolume, probeMedia, readWavInfo, readWavSlice } from "../src/audio.js";
 import { transcribe } from "../src/index.js";
 import type { AudioTrack } from "../src/types.js";
 import { ffmpeg, hasFfmpeg, tempDir } from "./helpers.js";
@@ -130,6 +130,66 @@ describe.skipIf(!hasFfmpeg)("extractAudio with more than one audio track", () =>
 
   it("still reports a file with no audio as having no audio track", async () => {
     await expect(extractAudio(silentVideo, join(dir, "track-none.wav"), undefined, "mix")).rejects.toThrow(/no audio track/);
+  });
+
+  it("keeps a delayed track at its timestamp offset when mixing", async () => {
+    const delayed = join(dir, "delayed-track.mkv");
+    ff([
+      "-f", "lavfi", "-i", "anullsrc=r=48000:cl=mono:d=3",
+      "-itsoffset", "1", "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=2",
+      "-map", "0:a", "-map", "1:a", "-c:a", "pcm_s16le", delayed,
+    ]);
+    const out = join(dir, "delayed-mix.wav");
+    await extractAudio(delayed, out, undefined, "mix");
+    const info = await readWavInfo(out);
+    expect(info.durationSec).toBeGreaterThan(2.8);
+    expect(info.durationSec).toBeLessThan(3.2);
+
+    const peakIn = (wav: Buffer) => {
+      let peak = 0;
+      for (let i = 44; i + 1 < wav.length; i += 2) {
+        peak = Math.max(peak, Math.abs(wav.readInt16LE(i)) / 32768);
+      }
+      return peak;
+    };
+    expect(peakIn(await readWavSlice(out, info, 0.1, 0.7))).toBeLessThan(0.01);
+    expect(peakIn(await readWavSlice(out, info, 1.2, 0.5))).toBeGreaterThan(0.1);
+
+    const silences = await detectSilences(out);
+    expect(silences).toHaveLength(1);
+    expect(silences[0].startSec).toBeLessThan(0.1);
+    expect(silences[0].endSec).toBeGreaterThan(0.85);
+    expect(silences[0].endSec).toBeLessThan(1.15);
+  });
+});
+
+describe("audioTrackArgs", () => {
+  it("maps a single track directly without filter_complex", () => {
+    expect(audioTrackArgs("a.mkv", 0, 2)).toEqual(["-map", "0:a:0"]);
+    expect(audioTrackArgs("a.mkv", 1, 2)).toEqual(["-map", "0:a:1"]);
+    expect(audioTrackArgs("a.mkv", "mix", 1)).toEqual(["-map", "0:a:0"]);
+  });
+
+  it("aligns every input stream to PTS 0 before amix when mixing multiple tracks", () => {
+    expect(audioTrackArgs("a.mkv", "mix", 2)).toEqual([
+      "-filter_complex",
+      "[0:a:0]aresample=async=1:first_pts=0[a0];[0:a:1]aresample=async=1:first_pts=0[a1];[a0][a1]amix=inputs=2:duration=longest:normalize=0[mix]",
+      "-map",
+      "[mix]",
+    ]);
+    expect(audioTrackArgs("a.mkv", "mix", 3)).toEqual([
+      "-filter_complex",
+      "[0:a:0]aresample=async=1:first_pts=0[a0];[0:a:1]aresample=async=1:first_pts=0[a1];[0:a:2]aresample=async=1:first_pts=0[a2];[a0][a1][a2]amix=inputs=3:duration=longest:normalize=0[mix]",
+      "-map",
+      "[mix]",
+    ]);
+  });
+
+  it("rejects missing audio or invalid track selections", () => {
+    expect(() => audioTrackArgs("a.mkv", "mix", 0)).toThrow(/no audio track/);
+    expect(() => audioTrackArgs("a.mkv", 2, 2)).toThrow(/has 2 audio tracks/);
+    expect(() => audioTrackArgs("a.mkv", -1, 2)).toThrow(/whole number from 0/);
+    expect(() => audioTrackArgs("a.mkv", 1.5, 2)).toThrow(/whole number from 0/);
   });
 });
 
