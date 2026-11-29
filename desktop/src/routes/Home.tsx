@@ -129,7 +129,7 @@ import { hotkeyKeycaps } from "../lib/hotkey";
 import { recoveryErrorMessage } from "../lib/recoveryError";
 import { EffectsSheet } from "../components/recorder/EffectsSheet";
 import LocalModePanel from "../components/LocalModePanel";
-import { SettingsSheet } from "../components/recorder/SettingsSheet";
+import { SettingsSheet, type SettingsTab } from "../components/recorder/SettingsSheet";
 import { AccountMenu } from "../components/recorder/AccountMenu";
 import { isWindowOnlyCapture, windowOnlyCameraNote, windowSourceHint, windowSourceNote } from "../lib/windowCapture";
 import { useDesktopT, type DesktopT } from "../lib/messages";
@@ -802,7 +802,7 @@ export default function Home({ user, onCloud, initialLocal = false }: Props) {
       void off.then((fn) => fn());
     };
   }, []);
-  const [settingsTab, setSettingsTab] = useState<"enhance" | "video" | "preferences">("enhance");
+  const [settingsTab, setSettingsTab] = useState<SettingsTab>("enhance");
   // The second mode: screenshots. Full screen or a drag-selected area,
   // captured natively on macOS and Windows; copied, saved, and shared when signed in.
   const [captureMode, setCaptureMode] = useState<"video" | "screenshot">("video");
@@ -909,7 +909,7 @@ export default function Home({ user, onCloud, initialLocal = false }: Props) {
       )
       .catch(() => {});
   }, [captureMode, activePanel]);
-  const openSettings = (tab: "enhance" | "video" | "preferences" = "enhance") => {
+  const openSettings = (tab: SettingsTab = "enhance") => {
     setActivePanel(null);
     setDesktopChooser(null);
     setSettingsTab(tab);

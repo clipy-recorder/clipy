@@ -54,6 +54,33 @@ public func clipy_sa_free(_ value: UnsafeMutablePointer<CChar>?) {
     free(value)
 }
 
+/// The transcription dictionary's words (Settings → Transcription), applied
+/// as contextual strings to every analyzer opened afterwards. Its own lock,
+/// so setting it never waits on a session.
+private let gContextLock = NSLock()
+private var gContextualStrings: [String] = []
+
+private func currentContextualStrings() -> [String] {
+    gContextLock.lock(); defer { gContextLock.unlock() }
+    return gContextualStrings
+}
+
+/// Replaces the dictionary words. `json` is a JSON array of strings; anything
+/// else clears the list. Copies the input. Exported on every SDK so the Rust
+/// side links whether or not SpeechAnalyzer was compiled in.
+@_cdecl("clipy_sa_set_context")
+public func clipy_sa_set_context(_ json: UnsafePointer<CChar>?) {
+    var words: [String] = []
+    if let json,
+       let data = String(cString: json).data(using: .utf8),
+       let parsed = try? JSONSerialization.jsonObject(with: data) as? [Any] {
+        words = parsed.compactMap { $0 as? String }.filter { !$0.isEmpty }
+    }
+    gContextLock.lock()
+    gContextualStrings = words
+    gContextLock.unlock()
+}
+
 #if compiler(>=6.2)
 
 /// Mirrors `ClipySpeechConfigurationError` in `speech_permissions.h`: TCC can
@@ -364,6 +391,14 @@ private final class AnalyzerSession: @unchecked Sendable {
             converter = made
         }
         let analyzer = SpeechAnalyzer(modules: [transcriber])
+        // The dictionary's words. Best effort: a context the analyzer refuses
+        // costs the hint, never the take.
+        let words = currentContextualStrings()
+        if !words.isEmpty {
+            var context = AnalysisContext()
+            context.contextualStrings[.general] = words
+            try? await analyzer.setContext(context)
+        }
         let (stream, continuation) = AsyncStream.makeStream(of: AnalyzerInput.self)
         let session = AnalyzerSession(
             analyzer: analyzer, input: continuation,

@@ -1,12 +1,17 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { Runner, RunResult } from "../src/proc.js";
 import { FAKE_FFMPEG } from "./fakeTools.js";
 import {
   avfoundationScreens,
+  listMicrophones,
   listSources,
   parseAvfoundationDevices,
   parseClientList,
   parseDshowAudioDevices,
+  parsePactlSources,
   parseProbedScreenSize,
   parseScreensLine,
   parseSourceId,
@@ -105,6 +110,27 @@ describe("Windows parsers", () => {
   it("reads dshow audio devices in the older sectioned format", () => {
     expect(parseDshowAudioDevices(DSHOW_LEGACY)).toEqual(["Microphone (USB Audio)"]);
   });
+  
+  it("lists multi-type dshow devices offering audio alongside video, with CRLF output", () => {
+    const crlfOutput = [
+      '[dshow @ 0000020b8f6f5a40] "Integrated Camera" (video)',
+      '[dshow @ 0000020b8f6f5a40]   Alternative name "@device_pnp_\\\\?\\usb#vid_04f2"',
+      '[dshow @ 0000020b8f6f5a40] "Cam Link 4K" (audio, video)',
+      '[dshow @ 0000020b8f6f5a40]   Alternative name "@device_pnp_\\\\?\\usb#vid_0fd9"',
+      '[dshow @ 0000020b8f6f5a40] "USB Capture HDMI" (video, audio)',
+      '[dshow @ 0000020b8f6f5a40]   Alternative name "@device_pnp_\\\\?\\usb#vid_2935"',
+      '[dshow @ 0000020b8f6f5a40] "Mystery Device" (unknown)',
+      '[dshow @ 0000020b8f6f5a40] "Virtual Null" (none)',
+      '[dshow @ 0000020b8f6f5a40] "Microphone Array (Realtek(R) Audio)" (audio)',
+      "dummy: Immediate exit requested",
+    ].join("\r\n");
+
+    expect(parseDshowAudioDevices(crlfOutput)).toEqual([
+      "Cam Link 4K",
+      "USB Capture HDMI",
+      "Microphone Array (Realtek(R) Audio)",
+    ]);
+  });
 
   it("reads the screens line, as an array or a single object", () => {
     const two = parseScreensLine(
@@ -133,8 +159,17 @@ describe("parseSourceId", () => {
     expect(parseSourceId("window:27262979")).toEqual({ kind: "window", id: 27262979 });
   });
 
+  it("reads both prefixes in any case", () => {
+    expect(parseSourceId("DISPLAY:1")).toEqual({ kind: "display", index: 1 });
+    expect(parseSourceId("Display:1")).toEqual({ kind: "display", index: 1 });
+    expect(parseSourceId("WINDOW:0x1a")).toEqual({ kind: "window", id: 0x1a });
+    expect(parseSourceId("Window:0X1A")).toEqual({ kind: "window", id: 0x1a });
+  });
+
   it("rejects anything else", () => {
     expect(() => parseSourceId("screen-1")).toThrow(/unknown capture source/);
+    expect(() => parseSourceId("display:")).toThrow(/unknown capture source/);
+    expect(() => parseSourceId("window:0xzz")).toThrow(/unknown capture source/);
   });
 });
 
@@ -202,7 +237,78 @@ describe("listSources", () => {
     expect(sources.map((s) => s.name)).toEqual(["DISPLAY1 (main)", "DISPLAY2"]);
   });
 
+  it("lists Windows screens from pwsh.exe when powershell.exe is absent", async () => {
+    const fakeDir = mkdtempSync(join(tmpdir(), "clipy-pwsh-"));
+    writeFileSync(join(fakeDir, "pwsh.exe"), "");
+    const pwshEnv = { ...env, PATH: fakeDir };
+    try {
+      const sources = await listSources("win32", {
+        env: pwshEnv,
+        run: fakeRunner({
+          "pwsh.exe": {
+            stdout:
+              'S [{"name":"DISPLAY1","x":0,"y":0,"width":1920,"height":1080,"primary":true}]',
+          },
+        }),
+      });
+      expect(sources.map((s) => s.name)).toEqual(["DISPLAY1 (main)"]);
+    } finally {
+      rmSync(fakeDir, { recursive: true, force: true });
+    }
+  });
+
   it("still offers the main display on Windows when PowerShell is missing", async () => {
     expect(await listSources("win32", { env, run: fakeRunner({}) })).toEqual([{ id: "display:0", kind: "display", name: "Display 1 (main)" }]);
+  });
+});
+
+const PACTL_SOURCES = [
+  "0\talsa_output.pci-0000_00_1f.3.analog-stereo.monitor\tmodule-alsa-card.c\ts16le 2ch 44100Hz\tSUSPENDED",
+  "1\talsa_input.pci-0000_00_1f.3.analog-stereo\tmodule-alsa-card.c\ts16le 2ch 44100Hz\tRUNNING",
+  "2\tbluez_input.00_1B_66_AA_BB_CC.0\tmodule-bluez5-device.c\ts16le 1ch 16000Hz\tIDLE",
+  "",
+].join("\n");
+
+describe("parsePactlSources", () => {
+  it("reads source names and skips the .monitor sources of outputs", () => {
+    expect(parsePactlSources(PACTL_SOURCES)).toEqual(["alsa_input.pci-0000_00_1f.3.analog-stereo", "bluez_input.00_1B_66_AA_BB_CC.0"]);
+  });
+
+  it("copes with CRLF, blank lines and junk", () => {
+    expect(parsePactlSources("\r\nnot a source line\r\n3\tmic\tmodule\tspec\tIDLE\r\n")).toEqual(["mic"]);
+  });
+});
+
+describe("listMicrophones", () => {
+  const env = { ...process.env, CLIPY_FFMPEG: FAKE_FFMPEG, PATH: process.env.PATH };
+
+  it("lists macOS microphones from the avfoundation audio devices", async () => {
+    const mics = await listMicrophones("darwin", { env, run: fakeRunner({ ffmpeg: { status: 1, stderr: AVFOUNDATION } }) });
+    expect(mics).toEqual(["MacBook Pro Microphone", "ZoomAudioDevice"]);
+  });
+
+  it("lists Windows microphones from dshow, new and legacy formats", async () => {
+    expect(await listMicrophones("win32", { env, run: fakeRunner({ ffmpeg: { status: 1, stderr: DSHOW_NEW } }) })).toEqual([
+      "Microphone Array (Realtek(R) Audio)",
+      "Headset (Jabra Evolve2 65)",
+    ]);
+    expect(await listMicrophones("win32", { env, run: fakeRunner({ ffmpeg: { status: 1, stderr: DSHOW_LEGACY } }) })).toEqual(["Microphone (USB Audio)"]);
+  });
+
+  it("lists PulseAudio sources on Linux, without monitors", async () => {
+    const mics = await listMicrophones("linux", { env, run: fakeRunner({ pactl: { stdout: PACTL_SOURCES } }) });
+    expect(mics).toEqual(["alsa_input.pci-0000_00_1f.3.analog-stereo", "bluez_input.00_1B_66_AA_BB_CC.0"]);
+  });
+
+  it("falls back to ALSA's default on Linux without pactl or with only monitors", async () => {
+    expect(await listMicrophones("linux", { env, run: fakeRunner({}) })).toEqual(["default"]);
+    const onlyMonitor = "0\talsa_output.analog-stereo.monitor\tmodule-alsa-card.c\ts16le 2ch 44100Hz\tIDLE\n";
+    expect(await listMicrophones("linux", { env, run: fakeRunner({ pactl: { stdout: onlyMonitor } }) })).toEqual(["default"]);
+  });
+
+  it("returns nothing on macOS and Windows when ffmpeg cannot be found", async () => {
+    const noFfmpeg = { PATH: "" };
+    expect(await listMicrophones("darwin", { env: noFfmpeg, run: fakeRunner({}) })).toEqual([]);
+    expect(await listMicrophones("win32", { env: noFfmpeg, run: fakeRunner({}) })).toEqual([]);
   });
 });
