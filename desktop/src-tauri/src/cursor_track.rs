@@ -712,8 +712,8 @@ const _: () = assert!(TYPED_KEY_CODE > 126 && (TYPED_KEY_CODE < 54 || TYPED_KEY_
 /// is the user's typed content, which Clipy does not capture (see the AXValue
 /// rule for click labels). Without this, a password or token typed during a
 /// take could be read back from `recording.cursor.json`, which the AREC points
-/// agents to, and from `recording.input-events.json`. Windows already records
-/// modifiers only.
+/// agents to, and from `recording.input-events.json`. Windows feeds its keys
+/// through here too (see `windows_key_slot`).
 pub(crate) fn sidecar_key_code(key_code: u16) -> u16 {
     if (54..=63).contains(&key_code) {
         key_code
@@ -2692,24 +2692,38 @@ impl WindowEvidenceScope {
     }
 }
 
-/// Modifiers only, under the macOS key codes the sidecar and the key-moment
-/// fusion read (Control is 59, which is how a Flare hold is recognised).
-/// Other keys are deliberately not recorded on Windows.
+/// Every held key, each in its own slot (see `windows_key_slot`).
 #[cfg(target_os = "windows")]
 fn current_keyboard_state() -> Option<[bool; KEY_STATES]> {
-    use device_query::Keycode;
     let mut keys = [false; KEY_STATES];
     for key in held_keys() {
-        let code = match key {
-            Keycode::LShift | Keycode::RShift => 56,
-            Keycode::LControl | Keycode::RControl => 59,
-            Keycode::LAlt | Keycode::RAlt => 58,
-            Keycode::LMeta | Keycode::RMeta => 55,
-            _ => continue,
-        };
-        keys[code] = true;
+        keys[windows_key_slot(key)] = true;
     }
     Some(keys)
+}
+
+/// Where a Windows key goes in the key state the poll loop compares.
+/// Modifiers take the macOS key codes the sidecar and the key-moment fusion
+/// read (Control is 59, which is how a Flare hold is recognised). Every other
+/// key gets a slot of its own outside the modifier range (54 to 63), so a key
+/// pressed during a Control hold makes it a shortcut, and `sidecar_key_code`
+/// records it as [`TYPED_KEY_CODE`], never as which key it was.
+#[cfg(any(target_os = "windows", test))]
+fn windows_key_slot(key: device_query::Keycode) -> usize {
+    use device_query::Keycode;
+    match key {
+        Keycode::LShift | Keycode::RShift => 56,
+        Keycode::LControl | Keycode::RControl => 59,
+        Keycode::LAlt | Keycode::RAlt => 58,
+        Keycode::LMeta | Keycode::RMeta => 55,
+        Keycode::CapsLock => 57,
+        other => {
+            // The key's place in device_query's list, past the ten modifier codes.
+            let index = other as usize;
+            let slot = if index < 54 { index } else { index + 10 };
+            slot.min(usize::from(TYPED_KEY_CODE) - 1)
+        }
+    }
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
@@ -2772,6 +2786,35 @@ mod tests {
         // Escape, Space, Delete and the arrows are not modifiers either.
         for code in [53, 49, 51, 123, 124, 125, 126] {
             assert_eq!(sidecar_key_code(code), TYPED_KEY_CODE);
+        }
+    }
+
+    #[test]
+    fn windows_records_a_key_in_a_control_hold_as_a_typed_key() {
+        use device_query::Keycode;
+        // Ctrl+C: Control keeps its code, so the hold still reads as a Flare
+        // until C, a typed key, makes it a shortcut.
+        assert_eq!(windows_key_slot(Keycode::LControl), 59);
+        assert_eq!(windows_key_slot(Keycode::RControl), 59);
+        let c = windows_key_slot(Keycode::C) as u16;
+        assert_eq!(sidecar_key_code(c), TYPED_KEY_CODE);
+        // Each key has a slot of its own, outside the modifier codes, so keys
+        // pressed together are still separate presses. Escape, Space and F20
+        // sit where the modifier codes are in device_query's list.
+        let typed = [
+            Keycode::Key0,
+            Keycode::Z,
+            Keycode::F20,
+            Keycode::Escape,
+            Keycode::Space,
+            Keycode::Enter,
+            Keycode::Dot,
+        ];
+        let slots: std::collections::HashSet<usize> =
+            typed.iter().map(|&key| windows_key_slot(key)).collect();
+        assert_eq!(slots.len(), typed.len());
+        for slot in slots {
+            assert!(!(54..=63).contains(&slot) && slot < usize::from(TYPED_KEY_CODE));
         }
     }
 
