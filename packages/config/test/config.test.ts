@@ -465,6 +465,7 @@ describe("saveConfig", () => {
   });
 });
 
+
 describe("a malformed file", () => {
   it("names the file and position for bad JSON, without quoting it", () => {
     writeConfig('{\n  "model": { "preset": "openai", "apiKey": "sk-secret-123" ,, }\n}');
@@ -473,6 +474,33 @@ describe("a malformed file", () => {
     expect(error.message).toMatch(/not valid JSON at line 2, column \d+/);
     expect(error.message).not.toContain("sk-secret-123");
     expect(error.stack ?? "").not.toContain("sk-secret-123");
+  });
+
+  it("explains when the config file was saved by a newer version", () => {
+    writeConfig({ version: 2, futureSetting: { enabled: true } });
+
+    const error = errorOf(() => loadConfig(env));
+
+    expect(error.message).toContain(file);
+    expect(error.message).toMatch(/saved by a newer version/i);
+    expect(error.message).toMatch(/update Clipy Local/i);
+  });
+
+  it("does not overwrite a config file saved by a newer version", () => {
+    const newerConfig = JSON.stringify({
+      version: 2,
+      futureSetting: { enabled: true },
+    });
+
+    writeConfig(newerConfig);
+
+    const error = errorOf(() =>
+      saveConfig({ transcription: { kind: "none" } }, env),
+    );
+
+    expect(error.message).toContain(file);
+    expect(error.message).toMatch(/saved by a newer version/i);
+    expect(readFileSync(file, "utf8")).toBe(newerConfig);
   });
 
   it("names the bad field", () => {
@@ -504,6 +532,7 @@ describe("a malformed file", () => {
     expect(readFileSync(file, "utf8")).toBe("{ broken");
   });
 });
+
 
 describe("UTF-8 BOM config files", () => {
   it("loads a config file with a leading UTF-8 BOM", () => {

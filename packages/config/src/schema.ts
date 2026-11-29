@@ -115,6 +115,9 @@ export function describeIssues(error: z.ZodError): string {
     .map((issue) => {
       const path = issue.path.map(String);
       let message = issue.message;
+      if (path.length === 1 && path[0] === "version") {
+        return '"version": this file was saved by a newer version of Clipy Local. Please update Clipy Local.';
+      }
       if (issue.code === "invalid_union" && "discriminator" in issue && typeof issue.discriminator === "string") {
         if (path[path.length - 1] !== issue.discriminator) path.push(issue.discriminator);
         message = `must be one of ${TRANSCRIPTION_KINDS.join(", ")}`;
