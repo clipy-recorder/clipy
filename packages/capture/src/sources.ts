@@ -83,7 +83,8 @@ export function parseWindowProps(text: string): { title: string; app: string } {
     const m = re.exec(text);
     return m ? m[1].replace(/\\"/g, '"') : "";
   };
-  const title = quoted(/_NET_WM_NAME\([^)]*\) = "((?:[^"\\]|\\.)*)"/) || quoted(/WM_NAME\([^)]*\) = "((?:[^"\\]|\\.)*)"/);
+  // WM_NAME is anchored to a line start so it cannot match inside an empty _NET_WM_NAME line.
+  const title = quoted(/_NET_WM_NAME\([^)]*\) = "((?:[^"\\]|\\.)*)"/) || quoted(/^WM_NAME\([^)]*\) = "((?:[^"\\]|\\.)*)"/m);
   const cls = /WM_CLASS\([^)]*\) = "((?:[^"\\]|\\.)*)", "((?:[^"\\]|\\.)*)"/.exec(text);
   return { title, app: cls ? cls[2] : "" };
 }

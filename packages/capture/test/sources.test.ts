@@ -82,6 +82,11 @@ describe("Linux parsers", () => {
     expect(g).toEqual({ x: 10, y: -4, width: 800, height: 600, viewable: true });
     expect(parseWindowProps('_NET_WM_NAME(UTF8_STRING) = "say \\"hi\\""\nWM_CLASS(STRING) = "xterm", "XTerm"')).toEqual({ title: 'say "hi"', app: "XTerm" });
   });
+
+  it("falls back to WM_NAME when _NET_WM_NAME is empty", () => {
+    const props = '_NET_WM_NAME(UTF8_STRING) = ""\nWM_NAME(STRING) = "Example title"\nWM_CLASS(STRING) = "example", "Example"';
+    expect(parseWindowProps(props)).toEqual({ title: "Example title", app: "Example" });
+  });
 });
 
 describe("macOS parsers", () => {
