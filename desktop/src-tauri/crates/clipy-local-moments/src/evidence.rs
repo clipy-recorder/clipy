@@ -821,3 +821,337 @@ fn key_bursts(events: &[&InteractionEvent]) -> Vec<Json> {
         })
         .collect()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn key(kind: &str, time_ms: f64, key_code: Option<f64>) -> InteractionEvent {
+        InteractionEvent {
+            kind: kind.into(),
+            time_ms,
+            key_code,
+            ..InteractionEvent::default()
+        }
+    }
+
+    fn annotation(time_ms: f64, active: Option<bool>) -> InteractionEvent {
+        InteractionEvent {
+            kind: "annotation".into(),
+            time_ms,
+            active,
+            ..InteractionEvent::default()
+        }
+    }
+
+    fn pointer(kind: &str, time_ms: f64, x: f64, y: f64, button: Option<f64>) -> InteractionEvent {
+        InteractionEvent {
+            kind: kind.into(),
+            time_ms,
+            x: Some(x),
+            y: Some(y),
+            button,
+            ..InteractionEvent::default()
+        }
+    }
+
+    fn refs(events: &[InteractionEvent]) -> Vec<&InteractionEvent> {
+        events.iter().collect()
+    }
+
+    fn pt(t_ms: f64, x: f64, y: f64) -> Point {
+        Point { t_ms, x, y }
+    }
+
+    #[test]
+    fn flare_spans_respect_grace_period_and_chords() {
+        let events = vec![
+            // Held past the 120 ms grace period -> valid flare.
+            key("key_down", 1000.0, Some(59.0)),
+            key("key_up", 2500.0, Some(59.0)),
+            // Released before the 120 ms grace period -> not a flare.
+            key("key_down", 3000.0, Some(59.0)),
+            key("key_up", 3100.0, Some(59.0)),
+            // Released right on the 120 ms boundary -> strictly > grace required.
+            key("key_down", 4000.0, Some(59.0)),
+            key("key_up", 4120.0, Some(59.0)),
+            // Released 1 ms past grace -> valid flare.
+            key("key_down", 4500.0, Some(59.0)),
+            key("key_up", 4621.0, Some(59.0)),
+            // Key chord (Ctrl + C) -> not a flare.
+            key("key_down", 5000.0, Some(59.0)),
+            key("key_down", 5200.0, Some(8.0)),
+            key("key_up", 5250.0, Some(8.0)),
+            key("key_up", 5600.0, Some(59.0)),
+            // Missing key_code is ignored; duplicate key_down keeps earliest start.
+            key("key_down", 7000.0, None),
+            key("key_up", 7500.0, Some(59.0)),
+            key("key_down", 7200.0, Some(59.0)),
+            key("key_down", 7000.0, Some(59.0)),
+            // Unclosed Control hold produces no span.
+            key("key_down", 8000.0, Some(59.0)),
+        ];
+
+        assert_eq!(
+            detect_flare_spans(&refs(&events), KeycodeDialect::Mac),
+            vec![
+                Span {
+                    start_ms: 1120.0,
+                    end_ms: 2500.0,
+                },
+                Span {
+                    start_ms: 4620.0,
+                    end_ms: 4621.0,
+                },
+                Span {
+                    start_ms: 7120.0,
+                    end_ms: 7500.0,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn flare_spans_handle_mac_and_dom_dialects_and_modifiers() {
+        let mac_events = vec![
+            // Right Control (62) + Shift (56) + boundary modifiers (54, 63) stay a flare.
+            key("key_down", 1000.0, Some(62.0)),
+            key("key_down", 1050.0, Some(54.0)),
+            key("key_down", 1080.0, Some(56.0)),
+            key("key_down", 1100.0, Some(63.0)),
+            key("key_up", 1800.0, Some(62.0)),
+            // Key codes just outside Mac modifier range (53, 64) make a chord.
+            key("key_down", 2000.0, Some(59.0)),
+            key("key_down", 2050.0, Some(53.0)),
+            key("key_up", 2500.0, Some(59.0)),
+            key("key_down", 3000.0, Some(59.0)),
+            key("key_down", 3050.0, Some(64.0)),
+            key("key_up", 3500.0, Some(59.0)),
+            // DOM Control (17) is not a Control key in Mac dialect.
+            key("key_down", 4000.0, Some(17.0)),
+            key("key_up", 4600.0, Some(17.0)),
+        ];
+        assert_eq!(
+            detect_flare_spans(&refs(&mac_events), KeycodeDialect::Mac),
+            vec![Span {
+                start_ms: 1120.0,
+                end_ms: 1800.0,
+            }]
+        );
+
+        let dom_events = vec![
+            // DOM Control (17) held past grace -> flare.
+            key("key_down", 1000.0, Some(17.0)),
+            key("key_up", 1500.0, Some(17.0)),
+            // DOM Control (17) + DOM modifiers (16, 18, 20, 91, 92, 93) -> still a flare.
+            key("key_down", 2000.0, Some(17.0)),
+            key("key_down", 2020.0, Some(16.0)),
+            key("key_down", 2040.0, Some(18.0)),
+            key("key_down", 2060.0, Some(20.0)),
+            key("key_down", 2080.0, Some(91.0)),
+            key("key_down", 2100.0, Some(93.0)),
+            key("key_up", 2700.0, Some(17.0)),
+            // DOM Control (17) released at grace boundary -> not a flare.
+            key("key_down", 3000.0, Some(17.0)),
+            key("key_up", 3120.0, Some(17.0)),
+            // DOM Control (17) + non-modifier ('C' = 67, or adjacent 15 / 19 / 90 / 94) -> chord.
+            key("key_down", 4000.0, Some(17.0)),
+            key("key_down", 4100.0, Some(67.0)),
+            key("key_up", 4600.0, Some(17.0)),
+            key("key_down", 5000.0, Some(17.0)),
+            key("key_down", 5100.0, Some(19.0)),
+            key("key_up", 5600.0, Some(17.0)),
+            // Mac Control (59, 62) is ignored in DOM dialect.
+            key("key_down", 6000.0, Some(59.0)),
+            key("key_up", 6600.0, Some(59.0)),
+            key("key_down", 7000.0, Some(62.0)),
+            key("key_up", 7600.0, Some(62.0)),
+        ];
+        assert_eq!(
+            detect_flare_spans(&refs(&dom_events), KeycodeDialect::Dom),
+            vec![
+                Span {
+                    start_ms: 1120.0,
+                    end_ms: 1500.0,
+                },
+                Span {
+                    start_ms: 2120.0,
+                    end_ms: 2700.0,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn annotation_spans_handle_closed_open_and_edge_flips() {
+        let events = vec![
+            // Stray close before any open is ignored.
+            annotation(500.0, Some(false)),
+            // Unsorted closed span with duplicate open and missing active flag.
+            annotation(2500.0, Some(false)),
+            annotation(1500.0, Some(true)),
+            annotation(1800.0, None),
+            annotation(1000.0, Some(true)),
+            // Zero-length open/close emits nothing and resets open_at.
+            annotation(3000.0, Some(true)),
+            annotation(3000.0, Some(false)),
+            // Open span left active until recording end.
+            annotation(4000.0, Some(true)),
+        ];
+
+        assert_eq!(
+            detect_annotation_spans(&refs(&events), 6000.0),
+            vec![
+                Span {
+                    start_ms: 1000.0,
+                    end_ms: 2500.0,
+                },
+                Span {
+                    start_ms: 4000.0,
+                    end_ms: 6000.0,
+                },
+            ]
+        );
+
+        // An open flip at or past duration_ms produces no span.
+        let at_end = vec![annotation(6000.0, Some(true))];
+        assert_eq!(detect_annotation_spans(&refs(&at_end), 6000.0), vec![]);
+    }
+
+    #[test]
+    fn pen_strokes_capture_primary_strokes_and_skip_secondary_or_flare_spans() {
+        let spans = vec![
+            Span {
+                start_ms: 1000.0,
+                end_ms: 4000.0,
+            },
+            // Overlaps flare at 5000..=6000 -> excluded.
+            Span {
+                start_ms: 4500.0,
+                end_ms: 5200.0,
+            },
+            // Touches flare boundary at 6000 -> overlaps() is inclusive, so excluded.
+            Span {
+                start_ms: 6000.0,
+                end_ms: 7000.0,
+            },
+            Span {
+                start_ms: 8000.0,
+                end_ms: 9000.0,
+            },
+        ];
+        let flares = vec![Span {
+            start_ms: 5000.0,
+            end_ms: 6000.0,
+        }];
+        let events = vec![
+            // Outside any session -> ignored.
+            pointer("down", 800.0, 100.0, 100.0, Some(1.0)),
+            pointer("up", 900.0, 120.0, 120.0, Some(1.0)),
+            // Primary button (Some(1.0)) stroke inside first session.
+            pointer("down", 1200.0, 100.0, 200.0, Some(1.0)),
+            pointer("move", 1300.0, 200.0, 300.0, None),
+            pointer("up", 1400.0, 300.0, 400.0, Some(1.0)),
+            // Secondary button (Some(2.0)) -> ignored.
+            pointer("down", 2000.0, 100.0, 100.0, Some(2.0)),
+            pointer("up", 2100.0, 150.0, 150.0, Some(2.0)),
+            // Primary button with button = None is accepted; off-picture point dropped.
+            pointer("down", 2500.0, 500.0, 500.0, None),
+            pointer("move", 2600.0, 2000.0, 2000.0, None),
+            pointer("up", 2700.0, 600.0, 500.0, None),
+            // Unreleased down in first session -> not emitted.
+            pointer("down", 3500.0, 100.0, 100.0, Some(1.0)),
+            // Inside flare-overlapping spans -> ignored.
+            pointer("down", 4600.0, 100.0, 100.0, Some(1.0)),
+            pointer("up", 4800.0, 200.0, 200.0, Some(1.0)),
+            pointer("down", 6100.0, 100.0, 100.0, Some(1.0)),
+            pointer("up", 6300.0, 200.0, 200.0, Some(1.0)),
+            // Entirely off-picture stroke in final session -> normalized is empty -> dropped.
+            pointer("down", 8100.0, 2000.0, 2000.0, Some(1.0)),
+            pointer("up", 8200.0, 2100.0, 2100.0, Some(1.0)),
+        ];
+
+        let normalize = |x: f64, y: f64, _t: f64| {
+            if (0.0..=1000.0).contains(&x) && (0.0..=1000.0).contains(&y) {
+                Some((x / 1000.0, y / 1000.0))
+            } else {
+                None
+            }
+        };
+
+        assert_eq!(
+            detect_pen_strokes(&refs(&events), &spans, &flares, normalize),
+            vec![
+                PenStroke {
+                    start_ms: 1200.0,
+                    end_ms: 1400.0,
+                    points: vec![(0.1, 0.2), (0.2, 0.3), (0.3, 0.4)],
+                },
+                PenStroke {
+                    start_ms: 2500.0,
+                    end_ms: 2700.0,
+                    points: vec![(0.5, 0.5), (0.6, 0.5)],
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn cursor_position_at_handles_empty_before_first_between_and_gap_limits() {
+        assert_eq!(cursor_position_at(&[], 1000.0, 500.0), None);
+
+        let moves = vec![pt(1000.0, 10.0, 20.0), pt(2000.0, 30.0, 40.0)];
+
+        // Before the first sample: within max_gap_ms vs. beyond max_gap_ms.
+        assert_eq!(cursor_position_at(&moves, 750.0, 250.0), Some((10.0, 20.0)));
+        assert_eq!(cursor_position_at(&moves, 749.0, 250.0), None);
+
+        // Exact sample timestamp.
+        assert_eq!(cursor_position_at(&moves, 1000.0, 0.0), Some((10.0, 20.0)));
+
+        // Between two samples: closer left, closer right, midpoint tie (prefers right), gap exceeded.
+        assert_eq!(
+            cursor_position_at(&moves, 1400.0, 600.0),
+            Some((10.0, 20.0))
+        );
+        assert_eq!(
+            cursor_position_at(&moves, 1600.0, 600.0),
+            Some((30.0, 40.0))
+        );
+        assert_eq!(
+            cursor_position_at(&moves, 1500.0, 600.0),
+            Some((30.0, 40.0))
+        );
+        assert_eq!(cursor_position_at(&moves, 1500.0, 499.0), None);
+
+        // After the last sample: within max_gap_ms vs. beyond max_gap_ms.
+        assert_eq!(
+            cursor_position_at(&moves, 2250.0, 250.0),
+            Some((30.0, 40.0))
+        );
+        assert_eq!(cursor_position_at(&moves, 2251.0, 250.0), None);
+    }
+
+    #[test]
+    fn cursor_position_before_handles_empty_before_first_and_between_samples() {
+        assert_eq!(cursor_position_before(&[], 1000.0), None);
+
+        let moves = vec![pt(1000.0, 10.0, 20.0), pt(2000.0, 30.0, 40.0)];
+
+        // Before the first sample -> None.
+        assert_eq!(cursor_position_before(&moves, 999.0), None);
+
+        // Exact match -> that sample.
+        assert_eq!(cursor_position_before(&moves, 1000.0), Some((10.0, 20.0)));
+        assert_eq!(cursor_position_before(&moves, 2000.0), Some((30.0, 40.0)));
+
+        // Between two samples -> earlier sample.
+        assert_eq!(cursor_position_before(&moves, 1999.0), Some((10.0, 20.0)));
+
+        // Far after the last sample -> still returns the last sample regardless of gap.
+        assert_eq!(
+            cursor_position_before(&moves, 100_000.0),
+            Some((30.0, 40.0))
+        );
+    }
+}
