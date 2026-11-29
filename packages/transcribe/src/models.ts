@@ -261,8 +261,17 @@ async function saveVerified(
         await reader.cancel().catch(() => undefined);
         throw new DownloadTooLargeError(label, maxBytes);
       }
+      // A write may persist fewer bytes than requested, so keep writing
+      // until the whole chunk is on disk. Only then hash it and report
+      // the progress: a hash over bytes that were never written would
+      // let a truncated file pass its checksum.
+      let offset = 0;
+      while (offset < value.byteLength) {
+        const { bytesWritten } = await fh.write(value, offset);
+        if (bytesWritten === 0) throw new Error(`Could not write ${label} to disk`);
+        offset += bytesWritten;
+      }
       hash.update(value);
-      await fh.write(value);
       onBytes?.(value.byteLength);
     }
   } catch (err) {

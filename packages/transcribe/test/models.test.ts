@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { audioInput, fakeServer, hasCommand, tempDir, type FakeServer } from "./helpers.js";
 import {
   ChecksumError,
@@ -17,6 +17,33 @@ import {
 import { ModelNotInstalledError, transcribeLocal } from "../src/local.js";
 
 const sha = (b: Buffer | string) => createHash("sha256").update(b).digest("hex");
+
+// When on, every file write persists only half of the requested bytes
+// (at least one), the way a partial write behaves. Off by default, so the
+// other tests in this file see the real file system.
+const partialWrite = vi.hoisted(() => ({ on: false }));
+
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs/promises")>();
+  return {
+    ...actual,
+    open: async (...args: Parameters<typeof actual.open>) => {
+      const fh = await actual.open(...args);
+      if (!partialWrite.on) return fh;
+      const realWrite = fh.write.bind(fh);
+      fh.write = (async (
+        buffer: Uint8Array,
+        offset = 0,
+        length = buffer.byteLength - offset,
+        position: number | null = null,
+      ) => {
+        const n = Math.max(1, Math.floor(length / 2));
+        return realWrite(buffer, offset, n, position);
+      }) as typeof fh.write;
+      return fh;
+    },
+  };
+});
 
 let server: FakeServer;
 const files = new Map<string, Buffer>();
@@ -129,6 +156,24 @@ describe("downloadVerified", () => {
     await expect(downloadVerified(`${server.url}/missing`, join(tempDir(), "x"), sha("x"), "Test model")).rejects.toThrow(
       "Could not download Test model (HTTP 404)",
     );
+  });
+
+  it("keeps writing a chunk until every byte is on disk", async () => {
+    // The issue's repro: a 4,096-byte body and a handle that persists only
+    // half of each write. The original code saved 2,048 bytes and still
+    // passed its checksum, because the hash covered bytes never written.
+    const body = Buffer.alloc(4096, 7);
+    files.set("/partial.bin", body);
+    const dest = join(tempDir(), "partial.bin");
+    partialWrite.on = true;
+    try {
+      let reported = 0;
+      await downloadVerified(`${server.url}/partial.bin`, dest, sha(body), "Test model", undefined, (n) => (reported += n));
+      expect(readFileSync(dest)).toEqual(body);
+      expect(reported).toBe(body.length);
+    } finally {
+      partialWrite.on = false;
+    }
   });
 });
 
