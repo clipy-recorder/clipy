@@ -128,26 +128,31 @@ function runChild(
   onAnswer: (index: number, answer: PieceAnswer | null) => void,
 ): Promise<{ remaining: ChunkPlan[] }> {
   return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      const err = new Error("Transcription was cancelled");
+      err.name = "AbortError";
+      reject(err);
+      return;
+    }
+
     const { path, execArgv } = workerPath();
     const child: ChildProcess = fork(path, [], { execArgv, stdio: ["ignore", "ignore", "ignore", "ipc"], serialization: "advanced" });
     const answered = new Set<number>();
     let current: number | null = null;
     let fatal: string | null = null;
     let settled = false;
-    const finish = (fn: () => void) => {
-      if (settled) return;
-      settled = true;
-      signal?.removeEventListener("abort", onAbort);
-      fn();
-    };
+    let cleaned = false;
+
     const onAbort = () => {
-      child.kill("SIGKILL");
+      if (settled) return;
       const err = new Error("Transcription was cancelled");
       err.name = "AbortError";
+      // Detach listeners before killing so a synchronous exit cannot win.
       finish(() => reject(err));
+      child.kill("SIGKILL");
     };
-    signal?.addEventListener("abort", onAbort, { once: true });
-    child.on("message", (m: WorkerMessage) => {
+    const onMessage = (m: WorkerMessage) => {
+      if (settled) return;
       if (m.type === "started") current = m.index;
       else if (m.type === "result") {
         answered.add(m.index);
@@ -158,17 +163,49 @@ function runChild(
         current = null;
         onAnswer(m.index, null);
       } else if (m.type === "fatal") fatal = m.message;
-    });
-    child.on("error", (err) => finish(() => reject(new Error(`the local speech engine could not start: ${err.message}`))));
-    child.on("exit", () => {
-      if (fatal) return finish(() => reject(new Error(`Local transcription failed: ${fatal}`)));
+    };
+    const onError = (err: Error) => {
+      finish(() => reject(new Error("the local speech engine could not start: " + err.message)));
+    };
+    const onExit = () => {
+      if (settled) return;
+      if (fatal) return finish(() => reject(new Error("Local transcription failed: " + fatal)));
       if (current !== null && !answered.has(current)) {
         answered.add(current);
         onAnswer(current, null);
       }
       finish(() => resolve({ remaining: pieces.filter((p) => !answered.has(p.index)) }));
-    });
-    child.send({ type: "run", recognizerConfig: job.config, engine: job.engine, wav: job.wav, pieces: pieces.map((p) => ({ index: p.index, startSec: p.extractStartSec, durSec: p.extractDurSec })) });
+    };
+    const cleanup = () => {
+      if (cleaned) return;
+      cleaned = true;
+      signal?.removeEventListener("abort", onAbort);
+      child.removeListener("message", onMessage);
+      child.removeListener("error", onError);
+      child.removeListener("exit", onExit);
+    };
+    const finish = (fn: () => void) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      fn();
+    };
+
+    child.on("message", onMessage);
+    child.on("error", onError);
+    child.on("exit", onExit);
+    signal?.addEventListener("abort", onAbort, { once: true });
+    // AbortSignal does not fire a newly-added listener for an aborted signal.
+    if (signal?.aborted) {
+      onAbort();
+      return;
+    }
+
+    try {
+      child.send({ type: "run", recognizerConfig: job.config, engine: job.engine, wav: job.wav, pieces: pieces.map((p) => ({ index: p.index, startSec: p.extractStartSec, durSec: p.extractDurSec })) });
+    } catch (err) {
+      finish(() => reject(err));
+    }
   });
 }
 
