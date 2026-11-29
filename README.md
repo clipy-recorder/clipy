@@ -330,6 +330,8 @@ see how `planMoments` is called.
 | `plugins/record` | The Claude Code plugin that records your Mac or Windows screen so you can show an agent what you mean. |
 | `plugins/clipy-record` | The Record with Clipy button above the prompt in Claude Code. |
 
+See [Hosted Clipy vs Clipy Local](docs/hosted-vs-local.md) for the Windows local-capture testing notes.
+
 ## Where your data goes
 
 Moment selection works with no key at all. To add spoken cues, point it at any
