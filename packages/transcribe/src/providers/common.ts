@@ -155,7 +155,8 @@ export async function runInPieces(
       plan.length === 1 ? await readFile(input.wavPath) : await readWavSlice(input.wavPath, input.info, p.extractStartSec, p.extractDurSec);
     try {
       const out = await run(wav, p.extractDurSec);
-      language ??= out.language;
+      const candidate = out.language?.trim();
+      if (!language && candidate) language = candidate;
       pieces.push({ plan: p, segments: out.segments });
     } catch (err) {
       // Cancellation wins over whatever the request failed with.
