@@ -240,11 +240,25 @@ and `clipy local status` shows your settings.
 To let a model pick spoken moments too ("this button", "it breaks here"), point
 Clipy at a model you run yourself:
 
+For Ollama, replace `your-model-tag` with the name of a model you have already pulled.
+
+On macOS or Linux (Bash)
+
 ```bash
-export CLIPY_MODEL_PROVIDER=ollama          # or: lmstudio, custom
-export CLIPY_MODEL=<model you pulled>
+export CLIPY_MODEL_PROVIDER=ollama
+export CLIPY_MODEL="your-model-tag"
 clipy record --local --mic
 ```
+
+On Windows (PowerShell)
+
+```powershell
+$env:CLIPY_MODEL_PROVIDER = "ollama"
+$env:CLIPY_MODEL = "your-model-tag"
+clipy record --local --mic
+```
+
+For LM Studio or a custom endpoint, set the provider to `lmstudio` or `custom`.
 
 Hosted providers work the same way (`openrouter`, `openai`, `gemini`, `groq`)
 with `CLIPY_MODEL_API_KEY`, or save the choice with
