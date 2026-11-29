@@ -121,7 +121,6 @@ async function send(provider: string, url: string, init: RequestInit, signal: Ab
       finalInit = { ...finalInit, headers, body: stream, duplex: "half" };
     }
     res = await fetch(url, finalInit);
-    bump();
   } catch (err) {
     done();
     const timedOut = timeoutError();

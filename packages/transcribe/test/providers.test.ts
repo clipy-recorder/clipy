@@ -388,6 +388,36 @@ describe("timeouts", () => {
     expect(r).toEqual({ ok: true });
   });
 
+  it("keeps answer-wait mode after headers arrive but the body is delayed", async () => {
+    server = await fakeServer(async (_req, res) => {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.flushHeaders();
+      await new Promise((r) => setTimeout(r, 450));
+      res.end(JSON.stringify({ ok: true }));
+    });
+    const r = await requestJson("elevenlabs", `${server.url}/x`, { method: "POST", body: "{}" }, undefined, undefined, { idleMs: 200, answerWaitMs: 1_000 });
+    expect(r).toEqual({ ok: true });
+  });
+
+  it("times out with the answer-wait error when the delayed body passes answerWaitMs", async () => {
+    server = await fakeServer(async (_req, res) => {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.flushHeaders();
+      await new Promise((r) => setTimeout(r, 500));
+      res.end(JSON.stringify({ ok: true }));
+    });
+    const err = await requestJson(
+      "elevenlabs",
+      `${server.url}/x`,
+      { method: "POST", body: "{}" },
+      undefined,
+      undefined,
+      { idleMs: 1_000, answerWaitMs: 200 },
+    ).catch((e: Error) => e);
+    expect(err).toBeInstanceOf(ProviderError);
+    expect((err as Error).message).toMatch(/^elevenlabs transcription failed: no answer .* after the upload/);
+  });
+
   it("gives up on an answer that stalls part way", async () => {
     server = await fakeServer((_req, res) => {
       res.setHeader("content-type", "application/json");
