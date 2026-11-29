@@ -132,6 +132,7 @@ export async function chatJSON<T = unknown>(opts: ChatOptions): Promise<{ parsed
   });
   if (!res.ok) {
     // The body can echo the transcript, so it is not included in the message.
+    await res.body?.cancel().catch(() => undefined);
     throw new LLMError({
       message: `Model provider returned HTTP ${res.status}`,
       transient: res.status === 408 || res.status === 429 || res.status >= 500,

@@ -113,6 +113,7 @@ function runChild(
   signal: AbortSignal | undefined,
   onAnswer: (index: number, answer: PieceAnswer | null) => void,
 ): Promise<{ remaining: ChunkPlan[] }> {
+  throwIfAborted(signal);
   return new Promise((resolve, reject) => {
     const { path, execArgv } = workerPath();
     const child: ChildProcess = fork(path, [], { execArgv, stdio: ["ignore", "ignore", "ignore", "ipc"], serialization: "advanced" });

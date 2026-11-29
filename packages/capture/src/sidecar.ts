@@ -165,7 +165,7 @@ export function startPointerSampler(platform: Platform, opts: SamplerOptions = {
   const ready = new Promise<void>((r) => {
     markReady = r;
   });
-  const readyTimer = setTimeout(() => markReady(), 3000);
+  const readyTimer = setTimeout(() => markReady(), 3000).unref();
   const exited = new Promise<void>((resolve) => {
     try {
       child = trackChild(spawn(command.cmd, command.args, { env, stdio: ["ignore", "pipe", "pipe"], windowsHide: true }));
@@ -179,7 +179,7 @@ export function startPointerSampler(platform: Platform, opts: SamplerOptions = {
       errorLine ??= err.message;
       resolve();
     });
-    c.on("exit", () => resolve());
+    c.on("close", () => resolve());
     c.stderr?.on("data", (chunk: Buffer) => {
       if (stderr.length < 4096) stderr += chunk.toString("utf8");
     });

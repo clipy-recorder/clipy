@@ -152,22 +152,29 @@ export async function readWavInfo(path: string): Promise<WavInfo> {
   const size = (await stat(path)).size;
   const fh = await open(path, "r");
   try {
-    const head = Buffer.alloc(Math.min(size, 64 * 1024));
-    await fh.read(head, 0, head.length, 0);
-    if (head.toString("ascii", 0, 4) !== "RIFF" || head.toString("ascii", 8, 12) !== "WAVE") {
+    const riff = Buffer.alloc(12);
+    const { bytesRead: riffRead } = await fh.read(riff, 0, 12, 0);
+    if (riffRead < 12 || riff.toString("ascii", 0, 4) !== "RIFF" || riff.toString("ascii", 8, 12) !== "WAVE") {
       throw new Error(`${path} is not a WAV file`);
     }
     let pos = 12;
     let fmt: { channels: number; sampleRate: number; bits: number } | null = null;
-    while (pos + 8 <= head.length) {
-      const id = head.toString("ascii", pos, pos + 4);
-      const len = head.readUInt32LE(pos + 4);
+    const chunk = Buffer.alloc(8);
+    const fmtBuf = Buffer.alloc(16);
+    while (pos + 8 <= size) {
+      const { bytesRead } = await fh.read(chunk, 0, 8, pos);
+      if (bytesRead < 8) break;
+      const id = chunk.toString("ascii", 0, 4);
+      const len = chunk.readUInt32LE(4);
       const body = pos + 8;
       if (id === "fmt ") {
+        if (len < 16 || body + 16 > size) break;
+        const { bytesRead: fmtRead } = await fh.read(fmtBuf, 0, 16, body);
+        if (fmtRead < 16) break;
         fmt = {
-          channels: head.readUInt16LE(body + 2),
-          sampleRate: head.readUInt32LE(body + 4),
-          bits: head.readUInt16LE(body + 14),
+          channels: fmtBuf.readUInt16LE(2),
+          sampleRate: fmtBuf.readUInt32LE(4),
+          bits: fmtBuf.readUInt16LE(14),
         };
       } else if (id === "data") {
         if (!fmt) break;

@@ -35,6 +35,7 @@ import { configPath, envValue } from "./paths.js";
 import { presetProvider, TRANSCRIPTION_PRESETS } from "./presets.js";
 import {
   describeIssues,
+  isHttpUrl,
   KEYED_TRANSCRIPTION_KINDS,
   LOCAL_TRANSCRIPTION_MODELS,
   MODEL_PRESETS,
@@ -185,14 +186,17 @@ function resolveTranscription(stored: StoredTranscription | undefined, env: Node
     if (kind !== draft.kind) draft = { kind };
   }
   if (envBase) {
-    if (envKind && !["openai", "groq", "openai-compatible"].includes(envKind)) {
-      throw new ConfigError(`CLIPY_TRANSCRIBE_BASE_URL only applies to OpenAI-compatible transcription, not ${envKind}.`);
+    if (!["openai", "groq", "openai-compatible"].includes(draft.kind)) {
+      if (envKind) {
+        throw new ConfigError(`CLIPY_TRANSCRIBE_BASE_URL only applies to OpenAI-compatible transcription, not ${envKind}.`);
+      }
+      draft = { kind: "openai-compatible" };
     }
     // A different endpoint never inherits the saved key. The model name is kept.
     const model = draft.model ?? defaultTranscriptionModel(draft.kind);
     draft = sameUrl(envBase, transcriptionBase(draft))
       ? { kind: "openai-compatible", baseUrl: envBase, apiKey: draft.apiKey, model }
-      : { kind: "openai-compatible", baseUrl: envBase, model: draft.model };
+      : { kind: "openai-compatible", baseUrl: envBase, model };
   }
   if (envKey) draft.apiKey = envKey;
   if (envModel) draft.model = envModel;
@@ -224,6 +228,11 @@ function resolveTranscription(stored: StoredTranscription | undefined, env: Node
       if (!draft.baseUrl) {
         throw new ConfigError(
           `OpenAI-compatible transcription needs a base URL. Set CLIPY_TRANSCRIBE_BASE_URL or "transcription.baseUrl" (config file: ${path}).`,
+        );
+      }
+      if (!isHttpUrl(draft.baseUrl)) {
+        throw new ConfigError(
+          `The transcription base URL must be an http:// or https:// URL (CLIPY_TRANSCRIBE_BASE_URL or "transcription.baseUrl", config file: ${path}).`,
         );
       }
       if (!draft.model) {

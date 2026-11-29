@@ -317,20 +317,26 @@ function bunzip2(path: string, signal?: AbortSignal): Promise<Buffer> {
     const ab = out.buffer.slice(out.byteOffset, out.byteOffset + out.length);
     parentPort.postMessage(ab, [ab]);
   `;
+  if (signal?.aborted) return Promise.reject(cancelled());
   return new Promise((resolve, reject) => {
     const worker = new Worker(code, { eval: true, workerData: { bzipPath, path } });
+    let settled = false;
+    const finish = (fn: () => void) => {
+      if (settled) return;
+      settled = true;
+      signal?.removeEventListener("abort", onAbort);
+      fn();
+    };
     const onAbort = () => {
       void worker.terminate();
-      reject(cancelled());
+      finish(() => reject(cancelled()));
     };
     signal?.addEventListener("abort", onAbort, { once: true });
-    worker.once("message", (ab: ArrayBuffer) => {
-      signal?.removeEventListener("abort", onAbort);
-      resolve(Buffer.from(ab));
-    });
-    worker.once("error", () => {
-      signal?.removeEventListener("abort", onAbort);
-      reject(new Error("The model archive could not be unpacked"));
+    worker.once("message", (ab: ArrayBuffer) => finish(() => resolve(Buffer.from(ab))));
+    worker.once("error", () => finish(() => reject(new Error("The model archive could not be unpacked"))));
+    worker.once("exit", (exitCode) => {
+      if (exitCode !== 0) finish(() => reject(new Error("The model archive could not be unpacked")));
+      else finish(() => reject(new Error("The model archive worker exited unexpectedly")));
     });
   });
 }

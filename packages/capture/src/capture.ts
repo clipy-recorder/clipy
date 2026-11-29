@@ -68,7 +68,7 @@ class StartError extends Error {
 }
 
 /** Spawn ffmpeg and wait until it is recording (or has failed). */
-async function launch(ffmpeg: string, args: string[], env: NodeJS.ProcessEnv): Promise<Launched> {
+async function launch(ffmpeg: string, args: string[], env: NodeJS.ProcessEnv, maxSeconds?: number): Promise<Launched> {
   const child = trackChild(spawn(ffmpeg, args, { env, stdio: ["pipe", "ignore", "pipe"], windowsHide: true }));
   let stderr = "";
   let bannerAt: number | null = null;
@@ -102,10 +102,17 @@ async function launch(ffmpeg: string, args: string[], env: NodeJS.ProcessEnv): P
   if (first === "exit") throw new StartError("ffmpeg stopped before recording started", stderr);
   if (first === "timeout") {
     child.kill("SIGKILL");
+    await exited;
     throw new StartError(`ffmpeg did not start recording within ${START_TIMEOUT_MS / 1000} s`, stderr);
   }
-  const settled = await Promise.race([exited.then(() => "exit" as const), sleep(SETTLE_MS).then(() => "ok" as const)]);
-  if (settled === "exit") throw new StartError("ffmpeg stopped right after it started", stderr);
+  const settled = await Promise.race([
+    exited.then((e) => ({ kind: "exit" as const, code: e.code })),
+    sleep(SETTLE_MS).then(() => ({ kind: "ok" as const })),
+  ]);
+  const shortRunOk = maxSeconds !== undefined && maxSeconds * 1000 <= SETTLE_MS + 200;
+  if (settled.kind === "exit" && !(shortRunOk && settled.code === 0)) {
+    throw new StartError("ffmpeg stopped right after it started", stderr);
+  }
   return { child, startedAt: bannerAt ?? Date.now(), exited, stderr: () => stderr };
 }
 
@@ -362,11 +369,14 @@ export async function startCapture(options: CaptureOptions, internal: StartOptio
   let lastError: StartError | null = null;
   for (const { plan, label } of resolved.plans) {
     try {
-      launched = await launch(ffmpeg, buildFfmpegArgs(plan), platform === "linux" ? xEnv(env, xDisplay) : env);
+      launched = await launch(ffmpeg, buildFfmpegArgs(plan), platform === "linux" ? xEnv(env, xDisplay) : env, options.maxSeconds);
       if (lastError) warnings.push(`${resolved.plans[0].label} could not start, recorded with ${label} instead: ${tail(lastError.stderr, 2)}`);
       break;
     } catch (err) {
-      if (!(err instanceof StartError)) throw err;
+      if (!(err instanceof StartError)) {
+        await sampler.stop();
+        throw err;
+      }
       lastError = err;
     }
   }

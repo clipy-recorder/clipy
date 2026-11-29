@@ -1,9 +1,9 @@
 import { execFileSync } from "node:child_process";
-import { readdirSync } from "node:fs";
+import { readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
-import { detectSilences, extractAudio, readWavInfo, readWavSlice } from "../src/audio.js";
+import { detectSilences, extractAudio, readWavInfo, readWavSlice, wavFromPcm } from "../src/audio.js";
 import { transcribe } from "../src/index.js";
 import { tempDir } from "./helpers.js";
 
@@ -61,6 +61,35 @@ describe("extractAudio", () => {
     const ac = new AbortController();
     ac.abort();
     await expect(extractAudio(video, join(dir, "z.wav"), ac.signal)).rejects.toThrow(/cancelled/);
+  });
+});
+
+describe("readWavInfo", () => {
+  it("skips LIST chunks larger than 64 KB", async () => {
+    const pcm = Buffer.alloc(3200);
+    const base = wavFromPcm(pcm, 16000);
+    const listLen = 70 * 1024;
+    const listChunk = Buffer.alloc(8 + listLen);
+    listChunk.write("LIST", 0, "ascii");
+    listChunk.writeUInt32LE(listLen, 4);
+    listChunk.write("INFO", 8, "ascii");
+
+    // Insert the oversized LIST chunk between the fmt and data chunks.
+    const wav = Buffer.concat([base.subarray(0, 36), listChunk, base.subarray(36)]);
+    wav.writeUInt32LE(wav.length - 8, 4);
+
+    const out = join(dir, "large-list.wav");
+    writeFileSync(out, wav);
+
+    const info = await readWavInfo(out);
+    expect(info).toEqual({
+      sampleRate: 16000,
+      channels: 1,
+      bitsPerSample: 16,
+      dataOffset: 36 + listChunk.length + 8,
+      dataBytes: pcm.length,
+      durationSec: pcm.length / 32000,
+    });
   });
 });
 
