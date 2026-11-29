@@ -246,6 +246,13 @@ export CLIPY_MODEL=<model you pulled>
 clipy record --local --mic
 ```
 
+Ollama gives a model a 4096-token context by default on GPUs with less than
+24 GB of memory, which holds only a few minutes of narration. Clipy stops
+with a "did not fit its context window" error when a transcript is longer;
+set `OLLAMA_CONTEXT_LENGTH` (for example `8192`) or the context length in the
+Ollama app's settings, restart Ollama, and check the `CONTEXT` column of
+`ollama ps`.
+
 Hosted providers work the same way (`openrouter`, `openai`, `gemini`, `groq`)
 with `CLIPY_MODEL_API_KEY`, or save the choice with
 `clipy local setup --model-provider ...`.

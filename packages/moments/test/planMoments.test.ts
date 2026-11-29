@@ -527,3 +527,44 @@ describe("a model answer cut off mid-way", () => {
     expect(describePlannerError(error)).toMatchObject({ kind: "provider_error", transient: true });
   });
 });
+
+describe("planMoments when Ollama cut the prompt to fit its context window", () => {
+  /** An Ollama whose 4096-token window cut every prompt to 2050 tokens. */
+  async function cuttingOllama() {
+    let chats = 0;
+    const server = createServer((req, res) => {
+      res.setHeader("Content-Type", "application/json");
+      if (req.url === "/api/ps") {
+        res.end(JSON.stringify({ models: [{ name: "qwen2.5:3b", model: "qwen2.5:3b", context_length: 4096 }] }));
+        return;
+      }
+      chats += 1;
+      // What a small model makes of the tail of a cut prompt: JSON, but not the planner's.
+      res.end(JSON.stringify({
+        system_fingerprint: "fp_ollama",
+        choices: [{ message: { content: '{"transcript":[]}' } }],
+        usage: { prompt_tokens: 2050, completion_tokens: 6 },
+      }));
+    });
+    servers.push(server);
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const { port } = server.address() as AddressInfo;
+    return { provider: { baseUrl: `http://127.0.0.1:${port}/v1`, model: "qwen2.5:3b" }, chats: () => chats };
+  }
+
+  it("rejects with the context window error after one request, not three", async () => {
+    const { provider, chats } = await cuttingOllama();
+    await expect(planMoments(payload(), { provider })).rejects.toThrow(MODEL_ERROR.contextOverflow);
+    expect(chats()).toBe(1);
+  });
+
+  it('keeps the rule moments with onModelFailure: "rules" and names the cause', async () => {
+    const { provider, chats } = await cuttingOllama();
+    const rulesOnly = await planMoments(payload());
+    const r = await planMoments(payload(), { provider, onModelFailure: "rules" });
+    expect(chats()).toBe(1);
+    expect(r.planner).toBe("rules");
+    expect(r.modelFallback).toBe("context_overflow");
+    expect(r.plan).toEqual(rulesOnly.plan);
+  });
+});

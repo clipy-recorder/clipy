@@ -148,13 +148,19 @@ export async function chatJSON<T = unknown>(opts: ChatOptions): Promise<{ parsed
     // The connection dropped mid-answer: fetch reports a bare TypeError, which the planner would not retry.
     throw new LLMError({ message: "Model provider answer was cut off", transient: true, upstreamStatus: res.status });
   }
-  type Completion = { choices?: Array<{ message?: { content?: string | null } }> } | null;
+  type Completion = {
+    choices?: Array<{ message?: { content?: string | null } }>;
+    system_fingerprint?: unknown;
+    usage?: { prompt_tokens?: unknown };
+  } | null;
   let body: Completion;
   try {
     body = JSON.parse(raw) as Completion;
   } catch {
     body = null;
   }
+  // Before the content checks: a cut prompt still gets an answer, often valid JSON.
+  await throwIfOllamaCutPrompt(provider, body, opts.signal);
   const text = body?.choices?.[0]?.message?.content;
   if (!text) {
     throw new LLMError({ message: MODEL_ERROR.noCompletion, transient: true, upstreamStatus: res.status });
@@ -181,7 +187,76 @@ export const MODEL_ERROR = {
   noCompletion: "Model provider returned no completion",
   unparseable: "Model provider JSON parse failed",
   tooLarge: "Model provider answer was too large",
+  contextOverflow: "Model provider cut the prompt to fit its context window",
 } as const;
+
+/** Tokens Ollama keeps from the start of a prompt it cuts (its runner's --keep). */
+const OLLAMA_KEEP_TOKENS = 4;
+
+/**
+ * Ollama's /v1 endpoint cannot be given a context size, and when a prompt
+ * reaches the loaded model's window it keeps the first OLLAMA_KEEP_TOKENS
+ * tokens and the last half of the rest, then answers 200 as if nothing
+ * happened. The only trace in the answer is `usage.prompt_tokens` equal to
+ * that cut size, so compare it with the window the server reports for the
+ * model. Exact match only: if Ollama changes how it cuts, this stops firing
+ * instead of raising false alarms.
+ */
+async function throwIfOllamaCutPrompt(
+  provider: ModelProvider,
+  body: { system_fingerprint?: unknown; usage?: { prompt_tokens?: unknown } } | null,
+  signal: AbortSignal | undefined,
+): Promise<void> {
+  // Only Ollama marks its answers this way, so other providers never get here.
+  if (body?.system_fingerprint !== "fp_ollama") return;
+  const promptTokens = body.usage?.prompt_tokens;
+  if (typeof promptTokens !== "number") return;
+  const contextLength = await ollamaContextLength(provider, signal);
+  if (contextLength === null) return;
+  if (promptTokens !== OLLAMA_KEEP_TOKENS + Math.floor((contextLength - OLLAMA_KEEP_TOKENS) / 2)) return;
+  throw new LLMError({
+    // Numbers only: the transcript never goes into an error message.
+    message:
+      `${MODEL_ERROR.contextOverflow} (${contextLength} tokens), so the transcript did not fit. ` +
+      `Set OLLAMA_CONTEXT_LENGTH higher (or raise the context length in the Ollama app's settings), ` +
+      `restart Ollama and try again, or use a model with a larger context.`,
+    // The same prompt is cut the same way on every attempt.
+    transient: false,
+    upstreamStatus: 200,
+  });
+}
+
+/**
+ * The context window Ollama loaded `provider.model` with, from /api/ps on the
+ * same server as the configured base URL (it sends no transcript). null when
+ * it cannot be learned, so the caller assumes nothing was cut.
+ */
+async function ollamaContextLength(provider: ModelProvider, signal: AbortSignal | undefined): Promise<number | null> {
+  const base = provider.baseUrl.replace(/\/+$/, "");
+  if (!base.endsWith("/v1")) return null;
+  const names = new Set([provider.model, provider.model.includes(":") ? provider.model : `${provider.model}:latest`]);
+  try {
+    const res = await fetch(`${base.slice(0, -"/v1".length)}/api/ps`, {
+      redirect: "error",
+      signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(5000)]) : AbortSignal.timeout(5000),
+      headers: {
+        ...(provider.apiKey ? { Authorization: `Bearer ${provider.apiKey}` } : {}),
+        ...provider.headers,
+      },
+    });
+    if (!res.ok) return null;
+    const ps = JSON.parse(await readCapped(res, MAX_COMPLETION_BYTES)) as {
+      models?: Array<{ name?: unknown; model?: unknown; context_length?: unknown }>;
+    };
+    const loaded = ps?.models?.find((m) => names.has(m.name as string) || names.has(m.model as string));
+    const length = loaded?.context_length;
+    return typeof length === "number" && Number.isInteger(length) && length > OLLAMA_KEEP_TOKENS ? length : null;
+  } catch (error) {
+    // A cancelled call stays cancelled; anything else means "unknown".
+    if (signal?.aborted) throw error;
+    return null;
+  }
+}
 
 async function readCapped(res: Response, maxBytes: number): Promise<string> {
   const tooLarge = () => new LLMError({ message: MODEL_ERROR.tooLarge, transient: false, upstreamStatus: res.status });

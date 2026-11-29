@@ -260,3 +260,112 @@ describe("chatJSON", () => {
     expect(llmErr.upstreamStatus).toBe(200);
   });
 });
+
+/**
+ * A stand-in Ollama: /v1/chat/completions answers with Ollama's fingerprint and
+ * the given prompt_tokens, /api/ps answers `ps` (or a status code).
+ */
+async function fakeOllama(opts: {
+  promptTokens: number;
+  ps: unknown;
+  fingerprint?: string | null;
+  path?: string;
+}) {
+  const seen = { chat: 0, ps: 0 };
+  const server = createServer((req, res) => {
+    res.setHeader("Content-Type", "application/json");
+    if (req.url === "/api/ps") {
+      seen.ps += 1;
+      if (typeof opts.ps === "number") {
+        res.statusCode = opts.ps;
+        res.end("{}");
+      } else {
+        res.end(typeof opts.ps === "string" ? opts.ps : JSON.stringify(opts.ps));
+      }
+      return;
+    }
+    seen.chat += 1;
+    res.end(
+      JSON.stringify({
+        ...(opts.fingerprint === null ? {} : { system_fingerprint: opts.fingerprint ?? "fp_ollama" }),
+        choices: [{ message: { content: '{"moments":[]}' } }],
+        usage: { prompt_tokens: opts.promptTokens, completion_tokens: 5 },
+      }),
+    );
+  });
+  servers.push(server);
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address() as AddressInfo;
+  const provider: ModelProvider = { baseUrl: `http://127.0.0.1:${port}${opts.path ?? "/v1"}`, model: "qwen2.5:3b" };
+  return { provider, seen };
+}
+
+const loaded = (contextLength: number, name = "qwen2.5:3b") => ({
+  models: [{ name, model: name, context_length: contextLength }],
+});
+
+describe("chatJSON when Ollama cut the prompt to fit its context window", () => {
+  const secret = "the private sentence the user said";
+  const opts: ChatOptions = { messages: [{ role: "user", content: secret }] };
+
+  it("throws a non-transient error that says how to fix it, without the transcript", async () => {
+    // A 4096-token window keeps 4 + (4096 - 4) / 2 = 2050 tokens of a prompt that reached it.
+    const { provider, seen } = await fakeOllama({ promptTokens: 2050, ps: loaded(4096) });
+    const caught = await withModelProvider(provider, () => chatJSON(opts)).catch((e: unknown) => e);
+    expect(caught).toBeInstanceOf(LLMError);
+    const err = caught as LLMError;
+    expect(err.message.startsWith(MODEL_ERROR.contextOverflow)).toBe(true);
+    expect(err.message).toContain("4096 tokens");
+    expect(err.message).toContain("OLLAMA_CONTEXT_LENGTH");
+    expect(err.message).not.toContain(secret);
+    expect(err.transient).toBe(false);
+    expect(err.upstreamStatus).toBe(200);
+    expect(seen).toEqual({ chat: 1, ps: 1 });
+  });
+
+  it("uses the window of the loaded model, odd sizes included", async () => {
+    // 4 + floor((8191 - 4) / 2) = 4097
+    const { provider } = await fakeOllama({ promptTokens: 4097, ps: loaded(8191) });
+    await expect(withModelProvider(provider, () => chatJSON(opts))).rejects.toThrow(MODEL_ERROR.contextOverflow);
+  });
+
+  it("matches a model named without a tag to its :latest entry", async () => {
+    const { provider } = await fakeOllama({ promptTokens: 2050, ps: loaded(4096, "qwen2.5:latest") });
+    await expect(
+      withModelProvider({ ...provider, model: "qwen2.5" }, () => chatJSON(opts)),
+    ).rejects.toThrow(MODEL_ERROR.contextOverflow);
+  });
+
+  it.each([2049, 2051, 4095])("answers as before when %i prompt tokens fit a 4096 window", async (promptTokens) => {
+    const { provider } = await fakeOllama({ promptTokens, ps: loaded(4096) });
+    const result = await withModelProvider(provider, () => chatJSON(opts));
+    expect(result.parsed).toEqual({ moments: [] });
+  });
+
+  it.each([
+    ["/api/ps fails", 404],
+    ["/api/ps is not JSON", "not json"],
+    ["the model is not loaded", { models: [] }],
+    ["another model is loaded", loaded(4096, "llama3.2:1b")],
+    ["no context_length is reported", { models: [{ name: "qwen2.5:3b" }] }],
+  ])("answers as before when the window is unknown (%s)", async (_label, ps) => {
+    const { provider, seen } = await fakeOllama({ promptTokens: 2050, ps });
+    const result = await withModelProvider(provider, () => chatJSON(opts));
+    expect(result.parsed).toEqual({ moments: [] });
+    expect(seen.ps).toBe(1);
+  });
+
+  it("never asks a provider that is not Ollama", async () => {
+    const { provider, seen } = await fakeOllama({ promptTokens: 2050, ps: loaded(4096), fingerprint: null });
+    const result = await withModelProvider(provider, () => chatJSON(opts));
+    expect(result.parsed).toEqual({ moments: [] });
+    expect(seen).toEqual({ chat: 1, ps: 0 });
+  });
+
+  it("does not guess where /api/ps is when the base URL does not end in /v1", async () => {
+    const { provider, seen } = await fakeOllama({ promptTokens: 2050, ps: loaded(4096), path: "/proxy/openai" });
+    const result = await withModelProvider(provider, () => chatJSON(opts));
+    expect(result.parsed).toEqual({ moments: [] });
+    expect(seen.ps).toBe(0);
+  });
+});

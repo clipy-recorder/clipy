@@ -8,7 +8,7 @@
  * - Spoken cues (optional): a model reads the transcript for "this button",
  *   "it breaks here" and similar, using the provider the user configured.
  */
-import { runWithModelProvider, type ModelProvider } from "./llm.js";
+import { LLMError, MODEL_ERROR, runWithModelProvider, type ModelProvider } from "./llm.js";
 import {
   describePlannerError,
   localMomentInput,
@@ -52,7 +52,10 @@ export type PlannerUsed = "rules" | "rules+model";
 export interface PlanResult {
   plan: LocalMomentPlan;
   planner: PlannerUsed;
-  /** Set only with `onModelFailure: "rules"` after the provider failed: the failure's kind (see describePlannerError). */
+  /**
+   * Set only with `onModelFailure: "rules"` after the provider failed: the failure's kind (see
+   * describePlannerError), or "context_overflow" when Ollama cut the prompt to fit its context window.
+   */
   modelFallback?: string;
 }
 
@@ -188,6 +191,9 @@ export async function planMoments(input: LocalMomentInput, options: PlanOptions 
   } catch (error) {
     if (!provider || options.onModelFailure !== "rules" || signal.aborted) throw error;
     const { result: plan } = await runWithModelProvider(null, () => planLocalMoments(parsed, signal));
-    return { plan, planner: "rules", modelFallback: String(describePlannerError(error).kind ?? "error") };
+    // The generated describePlannerError calls this a plain provider_error; name it so callers can say why.
+    const contextOverflow = error instanceof LLMError && error.message.startsWith(MODEL_ERROR.contextOverflow);
+    const kind = contextOverflow ? "context_overflow" : String(describePlannerError(error).kind ?? "error");
+    return { plan, planner: "rules", modelFallback: kind };
   }
 }
