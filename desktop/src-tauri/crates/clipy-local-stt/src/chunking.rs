@@ -182,9 +182,17 @@ pub struct PieceResult {
 pub fn merge_pieces(pieces: &[PieceResult]) -> Vec<Segment> {
     let mut kept: Vec<(f64, f64, String)> = Vec::new();
     for PieceResult { plan, segments } in pieces {
+        let audio_start = plan.extract_start_sec.max(0.0);
+        let audio_end = plan.extract_start_sec + plan.extract_dur_sec;
+        let clamp = |t: f64| t.clamp(audio_start, audio_end);
         for s in segments {
-            let start = s.start + plan.extract_start_sec;
-            let end = s.end.max(s.start) + plan.extract_start_sec;
+            let raw_start = s.start + plan.extract_start_sec;
+            let raw_end = s.end.max(s.start) + plan.extract_start_sec;
+            let start = clamp(raw_start);
+            let end = clamp(raw_end);
+            if end <= start && raw_end > raw_start {
+                continue;
+            }
             let centre = (start + end) / 2.0;
             if centre < plan.keep_start_sec || centre >= plan.keep_end_sec {
                 continue;
@@ -303,11 +311,16 @@ pub fn tokens_in_core(
 
 /// Segments that are already on the recording's timeline (seconds) as sorted, non-overlapping ms segments.
 pub fn to_timeline(segments: Vec<RelativeSegment>) -> Vec<Segment> {
+    to_timeline_clamped(segments, f64::INFINITY)
+}
+
+/// Segments that are already on the recording's timeline (seconds), clamped to the recording duration.
+pub fn to_timeline_clamped(segments: Vec<RelativeSegment>, total_sec: f64) -> Vec<Segment> {
     merge_pieces(&[PieceResult {
         plan: ChunkPlan {
             index: 0,
             extract_start_sec: 0.0,
-            extract_dur_sec: f64::INFINITY,
+            extract_dur_sec: total_sec,
             keep_start_sec: f64::NEG_INFINITY,
             keep_end_sec: f64::INFINITY,
             hard_cut: false,
@@ -607,6 +620,26 @@ mod tests {
         let segs = to_timeline(group_tokens_into_segments(&tk, &tt));
         assert_eq!(segs.len(), 1);
         assert_eq!(segs[0].text, "a b c");
+    }
+
+    #[test]
+    fn to_timeline_clamps_to_total_duration() {
+        let segs = to_timeline_clamped(
+            vec![RelativeSegment {
+                start: 2.3,
+                end: 3.2,
+                text: "click save".into(),
+            }],
+            3.0,
+        );
+        assert_eq!(
+            segs,
+            vec![Segment {
+                start_ms: 2300,
+                end_ms: 3000,
+                text: "click save".into(),
+            }]
+        );
     }
 
     #[test]

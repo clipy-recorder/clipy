@@ -1,9 +1,11 @@
 import { availableParallelism } from "node:os";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { resolveThreads, transcribe } from "../src/index.js";
-import { recognizerConfig } from "../src/local.js";
+import { modelFilePaths } from "../src/models.js";
+import { recognizerConfig, transcribeLocal } from "../src/local.js";
 import { audioInput, tempDir } from "./helpers.js";
-import { transcribeLocal } from "../src/local.js";
 
 describe("resolveThreads", () => {
   it("defaults to max(1, min(4, floor(available / 2)))", () => {
@@ -58,5 +60,34 @@ describe("threads validation before starting", () => {
     await expect(transcribeLocal(await audioInput(1), "english-fast", tempDir(), undefined, tooMany)).rejects.toThrow(
       /threads must be an integer from 1 to/,
     );
+  });
+});
+
+describe("transcribeLocal timeline clamping", () => {
+  it("clamps the last segment to the recording duration when speech continues until the end", async () => {
+    const dir = tempDir();
+    const modelDir = join(dir, "models");
+    const modelPath = join(modelDir, "english-fast");
+    mkdirSync(modelPath, { recursive: true });
+    writeFileSync(join(modelPath, ".installed.json"), JSON.stringify({ version: "parakeet-tdt-ctc-110m-en-int8-1" }));
+    for (const p of Object.values(modelFilePaths("english-fast", modelPath))) writeFileSync(p, "");
+
+    const engine = join(dir, "fake-engine.cjs");
+    writeFileSync(
+      engine,
+      `exports.OfflineRecognizer = { createAsync: async () => ({
+        createStream: () => ({ acceptWaveform() {} }),
+        decodeAsync: async () => ({ text: " click save", tokens: [" click", " save"], timestamps: [2.3, 2.8] }),
+      }) };`,
+    );
+
+    // Audio duration is 3.0s (3000ms), but the last token starts at 2.8s,
+    // so without clamping groupTokensIntoSegments would extend it by TOKEN_TAIL_SEC (0.4s) to 3.2s (3200ms).
+    const input = await audioInput(3);
+    const result = await transcribeLocal(input, "english-fast", modelDir, engine, 1);
+
+    expect(result.segments).toEqual([
+      { startMs: 2300, endMs: 3000, text: "click save" },
+    ]);
   });
 });

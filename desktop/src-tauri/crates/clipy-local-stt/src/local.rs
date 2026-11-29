@@ -17,7 +17,7 @@ use std::time::Duration;
 
 use crate::audio::{detect_silences, duration_sec, slice_secs, SILENCE_MIN_SEC, SILENCE_NOISE_DB};
 use crate::chunking::{
-    group_tokens_into_segments, plan_chunks, speech_sec_in, to_timeline, tokens_in_core,
+    group_tokens_into_segments, plan_chunks, speech_sec_in, to_timeline_clamped, tokens_in_core,
     trim_to_speech, ChunkPlan, ChunkPlanOptions, RelativeSegment,
 };
 use crate::engine::{PieceAnswer, Recognizer};
@@ -342,7 +342,7 @@ pub(crate) fn transcribe_pieces(
     let (tokens, times): (Vec<String>, Vec<f64>) = timed.into_iter().unzip();
     let mut segs = group_tokens_into_segments(&tokens, &times);
     segs.extend(whole_pieces);
-    let segments = to_timeline(segs);
+    let segments = to_timeline_clamped(segs, total);
     gaps.sort_by_key(|g| g.start_ms);
     progress(1.0);
 
