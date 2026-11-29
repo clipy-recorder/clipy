@@ -87,23 +87,68 @@ next sync keeps it.
 
 ## Desktop app
 
-You need Rust 1.88 or newer, Node.js 20.19 or newer and pnpm. On macOS, Xcode or
-the Command Line Tools. On Windows, Visual Studio Build Tools with the C++
-workload and a shared FFmpeg 7 build with `FFMPEG_DIR` pointing at it. Full
-build notes are in [desktop/README.md](desktop/README.md).
+You need Rust 1.88 or newer, Node.js 20.19 or newer and pnpm. On macOS, install Xcode or the Command Line Tools. On Windows, install Visual Studio Build Tools with the C++ workload and a shared FFmpeg 7 build with `FFMPEG_DIR` pointing at it. Full build notes are in [desktop/README.md](desktop/README.md).
+
+### macOS CI checks
+
+The following sequence mirrors the macOS CI job. The `scripts/test-rust.sh` step specifically requires macOS because it uses the native FFmpeg framework and is not supported on Linux or Windows.
+
+Run these commands from the `desktop` directory:
 
 ```bash
-cd desktop
 pnpm install --frozen-lockfile
+node scripts/setup-native-deps.mjs
 pnpm tauri:icon
-pnpm setup:native-deps            # macOS: downloads the FFmpeg framework
 pnpm exec tsc --noEmit
+pnpm run build
+brew install ffmpeg
 bash scripts/test-rust.sh --locked --lib
 node --test scripts/desktop-packaging.test.mjs scripts/speech-permissions.test.mjs
-pnpm tauri:dev                    # run the desktop app
 ```
 
-The crates in `desktop/src-tauri/crates/` have their own `cargo test`.
+### Rust crate tests (Linux and macOS)
+
+These are the three crate test commands run by CI. They can also run on Linux.
+
+Run them from the `desktop` directory:
+
+```bash
+(cd src-tauri/crates/clipy-local-edition && cargo test --locked)
+(cd src-tauri/crates/clipy-local-moments && cargo test --locked)
+(cd src-tauri/crates/clipy-local-stt && cargo test --locked --no-default-features)
+```
+
+The STT crate uses `--no-default-features` because its default features build the sherpa-onnx engine.
+
+### Windows checks
+
+Windows contributors can run the desktop build and Rust compile check. First configure the required Windows build dependencies, including Visual Studio Build Tools and the shared FFmpeg 7 build with `FFMPEG_DIR` pointing at it.
+
+From the `desktop` directory:
+
+```powershell
+pnpm install --frozen-lockfile
+pnpm tauri:icon
+pnpm run build
+node scripts/stage-ffmpeg-dlls.mjs
+node scripts/stage-segmentation-assets.mjs
+```
+
+Stage the sherpa-onnx dependency and set its environment variable in PowerShell:
+
+```powershell
+$line = node scripts/stage-sherpa-onnx.mjs | Where-Object { $_ -like 'SHERPA_ONNX_ARCHIVE_DIR=*' }
+if (-not $line) { throw "stage-sherpa-onnx.mjs did not print SHERPA_ONNX_ARCHIVE_DIR" }
+$env:SHERPA_ONNX_ARCHIVE_DIR = ($line -replace '^SHERPA_ONNX_ARCHIVE_DIR=', '')
+```
+
+From `desktop/src-tauri`, run:
+
+```powershell
+cargo check --locked
+```
+
+The full `scripts/test-rust.sh` test script is currently supported only on macOS.
 
 ## Pull requests
 
