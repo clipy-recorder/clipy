@@ -870,7 +870,10 @@
     "cancel": "Cancel"
   },
   "viewer": {
-    "notOnMac": "This recording is not on this Mac.",
+    "loadError": "Could not open this recording.",
+    "refreshError": "Could not refresh this recording.",
+    "loading": "Loading recording…",
+    "retry": "Retry",
     "recordedFrom": "Recording from {date}",
     "clicks": "{count, plural, one {# click} other {# clicks}}",
     "onThisMac": "on this Mac",
