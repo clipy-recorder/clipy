@@ -1,24 +1,36 @@
-import { createHash } from "node:crypto";
+﻿import { createHash } from "node:crypto";
 import { join } from "node:path";
+import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { fakeServer, tempDir, type FakeServer } from "./helpers.js";
 
-// Make the next file opened for writing fail like a full disk, either on open or on write.
-const disk = vi.hoisted(() => ({ fail: null as null | "open" | "write" }));
+const disk = vi.hoisted(() => ({ fail: null as null | "open" | "write" | "partial" }));
 
 vi.mock("node:fs/promises", async (importOriginal) => {
   const real = await importOriginal<typeof import("node:fs/promises")>();
   const enospc = () => Object.assign(new Error("ENOSPC: no space left on device, write"), { code: "ENOSPC" });
+
   return {
     ...real,
     open: async (...args: Parameters<typeof real.open>) => {
       if (disk.fail === "open") throw enospc();
+
       const fh = await real.open(...args);
+
       if (disk.fail === "write") {
         fh.write = (async () => {
           throw enospc();
         }) as typeof fh.write;
+      } else if (disk.fail === "partial") {
+        const originalWrite = fh.write.bind(fh);
+        fh.write = (async (buffer: Buffer, offset?: number, length?: number, position?: number) => {
+          const start = offset ?? 0;
+          const requestedLength = length ?? buffer.length - start;
+          const partialLength = Math.max(1, Math.floor(requestedLength / 2));
+          return originalWrite(buffer, start, partialLength, position ?? null);
+        }) as typeof fh.write;
       }
+
       return fh;
     },
   };
@@ -55,5 +67,14 @@ describe("downloadVerified when the disk fails", () => {
   it("still downloads normally when the disk is fine", async () => {
     const dest = join(tempDir(), "model.bin");
     await expect(downloadVerified(`${server.url}/model.bin`, dest, sha(body), "Test model")).resolves.toBeUndefined();
+  });
+
+  it("writes the entire network chunk when the filesystem reports a partial write", async () => {
+    disk.fail = "partial";
+    const dest = join(tempDir(), "model.bin");
+
+    await downloadVerified(`${server.url}/model.bin`, dest, sha(body), "Test model");
+
+    expect(readFileSync(dest)).toEqual(body);
   });
 });

@@ -394,14 +394,19 @@ async function saveVerified(
         await reader.cancel().catch(() => undefined);
         throw new DownloadTooLargeError(label, maxBytes);
       }
-      hash.update(value);
       try {
-        await fh.write(value);
+        let written = 0;
+        while (written < value.byteLength) {
+          const { bytesWritten } = await fh.write(value, written, value.byteLength - written, null);
+          if (bytesWritten <= 0) throw new Error("The file write made no progress");
+          written += bytesWritten;
+        }
       } catch (err) {
         // A disk error is not a dropped connection: say what really failed.
         await reader.cancel().catch(() => undefined);
         throw new ModelWriteError(label, dest, err);
       }
+      hash.update(value);
       onBytes?.(value.byteLength);
     }
   } catch (err) {
