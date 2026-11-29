@@ -5,6 +5,7 @@ import { hideNotesWindow } from "../lib/bridge";
 
 const settingsStore = new LazyStore("settings.json");
 const RECORDING_NOTES_KEY = "recording_notes";
+const FONT_INDEX_KEY = "recording_notes_font_index"; 
 const FONT_SIZES = [14, 17, 21, 26] as const;
 
 /**
@@ -42,6 +43,27 @@ export default function Notes() {
   }, []);
 
   useEffect(() => {
+    let disposed = false;
+    settingsStore
+      .get<number>(FONT_INDEX_KEY)
+      .then((value) => {
+        if (
+          !disposed &&
+          typeof value === "number" &&
+          Number.isInteger(value) &&
+          value >= 0 &&
+          value < FONT_SIZES.length
+        ) {
+          setFontIndex(value);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      disposed = true;
+    };
+  }, []);
+
+  useEffect(() => {
     if (!loadedRef.current || !localEditRef.current) return;
     const timer = window.setTimeout(() => {
       settingsStore
@@ -55,6 +77,15 @@ export default function Notes() {
     return () => window.clearTimeout(timer);
   }, [text]);
 
+  const changeFont = (next: number) => {
+    const clamped = Math.min(FONT_SIZES.length - 1, Math.max(0, next));
+    setFontIndex(clamped);
+    settingsStore
+      .set(FONT_INDEX_KEY, clamped)
+      .then(() => settingsStore.save())
+      .catch(() => {});
+  };
+
   const fontSize = FONT_SIZES[fontIndex];
   const pitch = Math.round(fontSize * 1.65);
 
@@ -66,7 +97,7 @@ export default function Notes() {
         </span>
         <button
           type="button"
-          onClick={() => setFontIndex((i) => Math.max(0, i - 1))}
+          onClick={() => changeFont(fontIndex - 1)}
           disabled={fontIndex === 0}
           aria-label={t("smaller")}
           className="h-6 w-6 rounded-md text-[13px] font-semibold text-[#8a6d00] hover:bg-[#f0e18a] disabled:opacity-40"
@@ -75,7 +106,7 @@ export default function Notes() {
         </button>
         <button
           type="button"
-          onClick={() => setFontIndex((i) => Math.min(FONT_SIZES.length - 1, i + 1))}
+          onClick={() => changeFont(fontIndex + 1)}
           disabled={fontIndex === FONT_SIZES.length - 1}
           aria-label={t("larger")}
           className="h-6 w-6 rounded-md text-[13px] font-semibold text-[#8a6d00] hover:bg-[#f0e18a] disabled:opacity-40"
