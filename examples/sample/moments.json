@@ -1,0 +1,20 @@
+[
+  {
+    "timestamp_ms": 0,
+    "frame_at_ms": 0,
+    "reason": "Overview sample; not a selected key moment or a visual interpretation.",
+    "overview": true
+  },
+  {
+    "timestamp_ms": 10050,
+    "frame_at_ms": 10050,
+    "reason": "Overview sample; not a selected key moment or a visual interpretation.",
+    "overview": true
+  },
+  {
+    "timestamp_ms": 19850,
+    "frame_at_ms": 19850,
+    "reason": "Overview sample; not a selected key moment or a visual interpretation.",
+    "overview": true
+  }
+]

@@ -1,0 +1,32 @@
+{
+  "through_ms": 20100,
+  "engine": "caption file demo.srt",
+  "segments": [
+    {
+      "startMs": 0,
+      "endMs": 3000,
+      "text": "The Sample Task Board is displayed with one existing task."
+    },
+    {
+      "startMs": 3000,
+      "endMs": 8000,
+      "text": "The user enters Prepare sample recording in the task field."
+    },
+    {
+      "startMs": 8000,
+      "endMs": 12000,
+      "text": "The new task is submitted and appears in the task list."
+    },
+    {
+      "startMs": 12000,
+      "endMs": 16000,
+      "text": "Both tasks are visible in the updated task list."
+    },
+    {
+      "startMs": 16000,
+      "endMs": 20000,
+      "text": "The new task is checked and marked as complete."
+    }
+  ],
+  "gaps": []
+}

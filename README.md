@@ -122,6 +122,8 @@ agent that reads files, or attach it in ChatGPT, Claude or Gemini.
                  screenshots and timestamps
 ```
 
+See what the output looks like: [sample recording.arec](examples/sample/recording.arec).
+
 [AREC](https://arecformat.org/spec) is an open format, version 1.4, with a
 public-domain (CC0) spec and an MIT validator, so any tool can write it and
 any agent can read it.

@@ -1,0 +1,26 @@
+{
+  "recording_id": "sample",
+  "edition": "clipy-cli",
+  "mode": "local",
+  "compiler": "clipy 0.21.0 --local",
+  "mediaType": "video/mp4",
+  "title": "Sample Task Board demo",
+  "createdAt": "2026-11-29T14:56:10.337Z",
+  "createdAtMs": 1795964170337,
+  "origin": {
+    "kind": "import",
+    "fileName": "demo.mp4"
+  },
+  "capture": null,
+  "duration_ms": 20100,
+  "transcription": {
+    "engine": "caption file demo.srt",
+    "language": null,
+    "failed": null
+  },
+  "planner": {
+    "used": "rules",
+    "model": null,
+    "fallback": null
+  }
+}
