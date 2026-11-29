@@ -59,7 +59,7 @@ const BUTTONS: [bit: number, button: number][] = [
  * Turn polled samples into interaction events on the recording clock.
  *
  * - Times are ms since `startedAt`; samples after `endedAt` are dropped.
- * - A move is emitted only when the position changes. The position held when
+ * - A run at one position keeps its first and last observed polls. The position held when
  *   recording starts is emitted once at time 0.
  * - A button that goes down during the recording emits `down`, and `up` when
  *   it is released. A button already held at start emits nothing until it is
@@ -74,7 +74,7 @@ export function samplesToEvents(samples: readonly PointerSample[], startedAt: nu
   let buttons: number | null = null;
   const down = new Set<number>();
   let preStart: PointerSample | null = null;
-  for (const s of sorted) {
+  for (const [i, s] of sorted.entries()) {
     if (s.t < startedAt) {
       preStart = s;
       continue;
@@ -90,7 +90,9 @@ export function samplesToEvents(samples: readonly PointerSample[], startedAt: nu
       }
     }
     const time = Math.round(s.t - startedAt);
-    if (!last || last.x !== s.x || last.y !== s.y) {
+    const next = sorted[i + 1];
+    const endsRun = !next || (endedAt !== undefined && next.t > endedAt) || next.x !== s.x || next.y !== s.y;
+    if (!last || last.x !== s.x || last.y !== s.y || (endsRun && time > 0)) {
       events.push({ kind: "move", time_ms: time, x: s.x, y: s.y });
       last = { x: s.x, y: s.y };
     }

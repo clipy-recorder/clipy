@@ -162,7 +162,7 @@ fn resolve_pointer_anchor(
         }
     }
     if let Some(dwell) = best {
-        let at_ms = dwell.end_ms;
+        let at_ms = dwell.frame_ms;
         if let Some((x, y)) = normalize_at(dwell.x, dwell.y, at_ms) {
             return Some(PointerAnchor {
                 x,
@@ -508,7 +508,7 @@ pub(crate) fn fuse(input: &FuseInput) -> Vec<FusedMoment> {
     });
     standalone_hovers.truncate(hover_budget);
     for dwell in standalone_hovers {
-        let at_ms = dwell.end_ms.min(duration_ms);
+        let at_ms = dwell.frame_ms;
         let Some((x, y)) = normalize_at(dwell.x, dwell.y, at_ms) else {
             continue;
         };

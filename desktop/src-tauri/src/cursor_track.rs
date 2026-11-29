@@ -118,6 +118,9 @@ impl CursorEvent {
 }
 
 struct CursorEventBuffer {
+    last_position: Option<(i32, i32)>,
+    // Most recent observed repeat, retained before the next event or at stop.
+    rest_end: Option<CursorEvent>,
     events: VecDeque<CursorEvent>,
     move_events: usize,
     move_stride: u64,
@@ -131,6 +134,8 @@ impl CursorEventBuffer {
             // Grow into the bound rather than reserving it up front — every
             // recording, however short, would otherwise pay the full ceiling.
             events: VecDeque::with_capacity(4096),
+            last_position: None,
+            rest_end: None,
             move_events: 0,
             move_stride: 1,
             moves_seen: 0,
@@ -138,7 +143,34 @@ impl CursorEventBuffer {
         }
     }
 
+    fn observe_position(&mut self, time_ms: f64, sample: &MouseSample) {
+        let pos = (sample.x, sample.y);
+        let event = CursorEvent::Move {
+            time_ms,
+            x: sample.x,
+            y: sample.y,
+            cursor_type: sample.cursor_type.clone(),
+        };
+        if self.last_position == Some(pos) {
+            self.rest_end = Some(event);
+        } else {
+            self.push(event);
+            self.last_position = Some(pos);
+        }
+    }
+
+    fn flush_rest(&mut self) {
+        if let Some(end) = self.rest_end.take() {
+            self.push_event(end);
+        }
+    }
+
     fn push(&mut self, event: CursorEvent) {
+        self.flush_rest();
+        self.push_event(event);
+    }
+
+    fn push_event(&mut self, event: CursorEvent) {
         let is_move = matches!(event, CursorEvent::Move { .. });
         if is_move {
             self.moves_seen = self.moves_seen.saturating_add(1);
@@ -612,10 +644,9 @@ impl CursorTracker {
                 eprintln!("clipy cursor tracker thread panicked");
             }
         }
-        let events = std::mem::take(&mut *self.events.lock())
-            .events
-            .into_iter()
-            .collect();
+        let mut buffer = std::mem::take(&mut *self.events.lock());
+        buffer.flush_rest();
+        let events = buffer.events.into_iter().collect();
         let capture_timeline = std::mem::take(&mut *self.capture_timeline.lock()).samples;
         let click_elements = std::mem::take(&mut *self.click_elements.lock())
             .into_iter()
@@ -756,7 +787,6 @@ fn poll_loop(
     // the fixed area and never passes a timeline config.
     #[cfg(not(target_os = "macos"))]
     let _ = (&capture_timeline, &capture);
-    let mut last_pos: Option<(i32, i32)> = None;
     // device_query returns up to a handful of buttons; tracking 5 is
     // enough for left/middle/right + back/forward and matches the typical
     // mouse shape. Index 0 in `button_pressed` is the left button.
@@ -846,15 +876,7 @@ fn poll_loop(
             };
             let pos = (sample.x, sample.y);
 
-            if last_pos != Some(pos) {
-                events.lock().push(CursorEvent::Move {
-                    time_ms: now_ms,
-                    x: pos.0,
-                    y: pos.1,
-                    cursor_type: sample.cursor_type.clone(),
-                });
-                last_pos = Some(pos);
-            }
+            events.lock().observe_position(now_ms, &sample);
 
             for (i, slot) in last_buttons.iter_mut().enumerate() {
                 let pressed = sample.buttons[i];
@@ -2752,6 +2774,30 @@ fn current_coord_space() -> CoordSpace {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stationary_polls_keep_the_last_observation_before_an_event_or_stop() {
+        let mut buffer = CursorEventBuffer::new();
+        let mut sample = MouseSample {
+            x: 40,
+            y: 40,
+            buttons: [false; 5],
+            cursor_type: None,
+        };
+        for time in 0..=2200 {
+            buffer.observe_position(time as f64, &sample);
+        }
+        buffer.push(CursorEvent::KeyDown {
+            time_ms: 2210.0,
+            key_code: 59,
+        });
+        sample.x = 140;
+        buffer.observe_position(2250.0, &sample);
+        buffer.observe_position(2300.0, &sample);
+        buffer.flush_rest();
+        let times: Vec<_> = buffer.events.iter().map(CursorEvent::time_ms).collect();
+        assert_eq!(times, [0.0, 2200.0, 2210.0, 2250.0, 2300.0]);
+    }
 
     #[test]
     fn sidecar_keeps_modifier_codes_so_flares_and_chords_still_read() {

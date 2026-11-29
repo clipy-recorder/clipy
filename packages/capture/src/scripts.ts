@@ -32,8 +32,10 @@ parent = os.getppid()
 rr = ctypes.c_ulong(); cr = ctypes.c_ulong()
 rx = ctypes.c_int(); ry = ctypes.c_int(); wx = ctypes.c_int(); wy = ctypes.c_int(); m = ctypes.c_uint()
 while os.getppid() == parent:
-    x.XQueryPointer(d, root, ctypes.byref(rr), ctypes.byref(cr), ctypes.byref(rx), ctypes.byref(ry),
-        ctypes.byref(wx), ctypes.byref(wy), ctypes.byref(m))
+    if not x.XQueryPointer(d, root, ctypes.byref(rr), ctypes.byref(cr), ctypes.byref(rx), ctypes.byref(ry),
+        ctypes.byref(wx), ctypes.byref(wy), ctypes.byref(m)):
+        time.sleep(iv)
+        continue
     b = (1 if m.value & 256 else 0) | (2 if m.value & 1024 else 0) | (4 if m.value & 512 else 0)
     sys.stdout.write("P %d %d %d %d\n" % (int(time.time() * 1000), rx.value, ry.value, b))
     sys.stdout.flush()
@@ -94,13 +96,14 @@ export function windowsPointerScript(intervalMs: number): string {
     String.raw`
 $p = New-Object ClipyCapture.User32+POINT
 while ($true) {
-  [void][ClipyCapture.User32]::GetCursorPos([ref]$p)
-  $b = 0
-  if ([ClipyCapture.User32]::GetAsyncKeyState(1) -band 0x8000) { $b += 1 }
-  if ([ClipyCapture.User32]::GetAsyncKeyState(2) -band 0x8000) { $b += 2 }
-  if ([ClipyCapture.User32]::GetAsyncKeyState(4) -band 0x8000) { $b += 4 }
-  [Console]::Out.WriteLine("P $([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()) $($p.X) $($p.Y) $b")
-  [Console]::Out.Flush()
+  if ([ClipyCapture.User32]::GetCursorPos([ref]$p)) {
+    $b = 0
+    if ([ClipyCapture.User32]::GetAsyncKeyState(1) -band 0x8000) { $b += 1 }
+    if ([ClipyCapture.User32]::GetAsyncKeyState(2) -band 0x8000) { $b += 2 }
+    if ([ClipyCapture.User32]::GetAsyncKeyState(4) -band 0x8000) { $b += 4 }
+    [Console]::Out.WriteLine("P $([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()) $($p.X) $($p.Y) $b")
+    [Console]::Out.Flush()
+  }
   Start-Sleep -Milliseconds ${Math.max(10, Math.round(intervalMs))}
 }
 `

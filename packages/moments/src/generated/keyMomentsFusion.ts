@@ -119,7 +119,7 @@ export function resolvePointerAnchor(tMs: number, moves: readonly CursorMove[], 
         }
     }
     if (best) {
-        const atMs = best.endMs;
+        const atMs = best.frameMs;
         const norm = normalizeAt(best.x, best.y, atMs);
         if (norm) {
             return {
@@ -453,7 +453,7 @@ export function fuseMoments(input: FuseInput): FusedMoment[] {
         .sort((a, b) => b.endMs - b.startMs - (a.endMs - a.startMs) || a.startMs - b.startMs)
         .slice(0, hoverBudget);
     for (const dwell of standaloneHovers) {
-        const atMs = Math.min(dwell.endMs, durationMs);
+        const atMs = dwell.frameMs;
         const norm = normalizeAt(dwell.x, dwell.y, atMs);
         if (!norm)
             continue;

@@ -20,11 +20,13 @@ describe("parseSampleLine", () => {
 });
 
 describe("samplesToEvents", () => {
-  it("emits a move only when the pointer moves, on the recording clock", () => {
+  it("keeps the first and last observed positions of each run on the recording clock", () => {
     const events = samplesToEvents([s(0, 10, 10), s(50, 10, 10), s(100, 12, 10), s(150, 12, 10), s(200, 12, 30)], T0);
     expect(events).toEqual([
       { kind: "move", time_ms: 0, x: 10, y: 10 },
+      { kind: "move", time_ms: 50, x: 10, y: 10 },
       { kind: "move", time_ms: 100, x: 12, y: 10 },
+      { kind: "move", time_ms: 150, x: 12, y: 10 },
       { kind: "move", time_ms: 200, x: 12, y: 30 },
     ]);
   });
@@ -33,6 +35,7 @@ describe("samplesToEvents", () => {
     const events = samplesToEvents([s(-300, 5, 5), s(-100, 7, 7), s(40, 7, 7), s(90, 8, 7)], T0);
     expect(events).toEqual([
       { kind: "move", time_ms: 0, x: 7, y: 7 },
+      { kind: "move", time_ms: 40, x: 7, y: 7 },
       { kind: "move", time_ms: 90, x: 8, y: 7 },
     ]);
   });
@@ -45,10 +48,12 @@ describe("samplesToEvents", () => {
     expect(events).toEqual([
       { kind: "move", time_ms: 0, x: 100, y: 100 },
       { kind: "down", time_ms: 50, x: 100, y: 100, button: 1 },
+      { kind: "move", time_ms: 100, x: 100, y: 100 },
       { kind: "move", time_ms: 150, x: 104, y: 100 },
       { kind: "up", time_ms: 150, x: 104, y: 100, button: 1 },
       { kind: "down", time_ms: 200, x: 104, y: 100, button: 2 },
       { kind: "down", time_ms: 250, x: 104, y: 100, button: 3 },
+      { kind: "move", time_ms: 300, x: 104, y: 100 },
       { kind: "up", time_ms: 300, x: 104, y: 100, button: 2 },
       { kind: "up", time_ms: 300, x: 104, y: 100, button: 3 },
     ]);
@@ -71,6 +76,7 @@ describe("samplesToEvents", () => {
     const events = samplesToEvents([s(0, 10, 20, 0), s(50, 10, 20, 1), s(120, 35, 45, 5), s(600, 99, 99, 0)], T0, T0 + 500);
     expect(events).toEqual([
       { kind: "move", time_ms: 0, x: 10, y: 20 },
+      { kind: "move", time_ms: 50, x: 10, y: 20 },
       { kind: "down", time_ms: 50, x: 10, y: 20, button: 1 },
       { kind: "move", time_ms: 120, x: 35, y: 45 },
       { kind: "down", time_ms: 120, x: 35, y: 45, button: 3 },
@@ -82,6 +88,7 @@ describe("samplesToEvents", () => {
   it("leaves held buttons open without endedAt and never closes pre-start buttons", () => {
     expect(samplesToEvents([s(0, 10, 20, 0), s(50, 10, 20, 1)], T0)).toEqual([
       { kind: "move", time_ms: 0, x: 10, y: 20 },
+      { kind: "move", time_ms: 50, x: 10, y: 20 },
       { kind: "down", time_ms: 50, x: 10, y: 20, button: 1 },
     ]);
     expect(samplesToEvents([s(-50, 1, 1, 1), s(0, 1, 1, 1)], T0, T0 + 200)).toEqual([{ kind: "move", time_ms: 0, x: 1, y: 1 }]);
