@@ -41,7 +41,7 @@ const Seconds = z.preprocess((v) => {
   const parts = v.trim().replace(/s$/, "").split(":");
   if (parts.length > 3 || parts.some((p) => p.trim() === "")) return v;
   const nums = parts.map(Number);
-  if (nums.some((p) => !Number.isFinite(p))) return v;
+  if (nums.some((p) => !Number.isFinite(p) || p < 0)) return v;
   return nums.reduce((acc, p) => acc * 60 + p, 0);
 }, z.number().finite().nonnegative());
 

@@ -566,8 +566,37 @@ describe("gemini", () => {
       }
     });
 
-    it("still rejects more than three parts and non-numeric parts", () => {
+        it("still rejects more than three parts and non-numeric parts", () => {
       for (const s of ["1:2:3:4", "1:bad:3", "abc"]) {
+        expect(GeminiTranscript.safeParse(seg(s)).success).toBe(false);
+      }
+    });
+
+    it("reads each accepted form as the right number of seconds", () => {
+      const cases: [unknown, number][] = [
+        [12, 12],
+        ["12", 12],
+        ["12.5s", 12.5],
+        ["1:02.5", 62.5],
+        ["01:00:00", 3600],
+        [" 3 ", 3],
+      ];
+      for (const [input, seconds] of cases) {
+        const r = GeminiTranscript.safeParse(seg(input, 4000));
+        expect(r.success).toBe(true);
+        expect(r.data?.segments[0].start).toBe(seconds);
+      }
+    });
+
+    it("rejects negative times, as a number or a string", () => {
+      for (const s of [-1, -0.5, "-5", "-1:00"]) {
+        expect(GeminiTranscript.safeParse(seg(s)).success).toBe(false);
+      }
+    });
+
+    it("rejects a negative part inside a colon-separated time", () => {
+      // "1:-30" used to be read as 1*60 - 30 = 30 seconds and accepted.
+      for (const s of ["1:-30", "0:-5", "1:00:-1"]) {
         expect(GeminiTranscript.safeParse(seg(s)).success).toBe(false);
       }
     });
