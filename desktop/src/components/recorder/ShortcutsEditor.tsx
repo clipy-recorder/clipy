@@ -1,3 +1,4 @@
+
 import { useCallback, useEffect, useState } from "react";
 import { useTranslations } from "use-intl";
 import {
@@ -240,7 +241,12 @@ export function ShortcutsEditor({
     </div>
   );
 
-  const field = (target: RecorderShortcutAction | "stop", hotkey: string, clearable: boolean) => {
+  const field = (
+    target: RecorderShortcutAction | "stop",
+    hotkey: string,
+    clearable: boolean,
+    describedBy?: string,
+  ) => {
     const active = listening === target;
     const caps = keycaps(hotkey);
     return (
@@ -253,6 +259,7 @@ export function ShortcutsEditor({
           type="button"
           disabled={busy}
           onClick={() => setListening(active ? null : target)}
+          aria-describedby={describedBy}
           aria-label={(() => {
             const name = target === "stop" ? t("stopName") : t(`rows.${target}.label`);
             return hotkey ? t("fieldLabelSet", { name, hotkey: formatHotkey(hotkey) }) : t("fieldLabel", { name });
@@ -332,9 +339,28 @@ export function ShortcutsEditor({
       )}
       {ROWS.map((action) => {
         const current = rows.find((r) => r.action === action);
+        const unavailable = Boolean(current?.hotkey) && current?.registered === false;
+        const warningId = `shortcut-warning-${action}`;
+
         return (
           <Row key={action} label={t(`rows.${action}.label`)} hint={t(`rows.${action}.hint`)}>
-            {field(action, current?.hotkey ?? "", true)}
+            <>
+              {field(
+                action,
+                current?.hotkey ?? "",
+                true,
+                unavailable ? warningId : undefined,
+              )}
+
+              {unavailable && (
+                <p
+                  id={warningId}
+                  className="px-1 pt-1 text-[12px] leading-snug text-flash-600"
+                >
+                  {t("notRegistered")}
+                </p>
+              )}
+            </>
           </Row>
         );
       })}
