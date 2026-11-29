@@ -712,8 +712,8 @@ const _: () = assert!(TYPED_KEY_CODE > 126 && (TYPED_KEY_CODE < 54 || TYPED_KEY_
 /// is the user's typed content, which Clipy does not capture (see the AXValue
 /// rule for click labels). Without this, a password or token typed during a
 /// take could be read back from `recording.cursor.json`, which the AREC points
-/// agents to, and from `recording.input-events.json`. Windows already records
-/// modifiers only.
+/// agents to, and from `recording.input-events.json`. Windows maps all
+/// non-modifier keys to the same typed-key code as macOS.
 pub(crate) fn sidecar_key_code(key_code: u16) -> u16 {
     if (54..=63).contains(&key_code) {
         key_code
@@ -2692,26 +2692,32 @@ impl WindowEvidenceScope {
     }
 }
 
-/// Modifiers only, under the macOS key codes the sidecar and the key-moment
-/// fusion read (Control is 59, which is how a Flare hold is recognised).
-/// Other keys are deliberately not recorded on Windows.
+/// Map a Windows key to the privacy-preserving sidecar state index.
+/// Modifiers retain the macOS virtual key codes consumed by the planner;
+/// every other key shares TYPED_KEY_CODE so the sidecar knows typing occurred
+/// without capturing the actual character.
+#[cfg(not(target_os = "macos"))]
+fn windows_key_state_code(key: device_query::Keycode) -> usize {
+    use device_query::Keycode;
+    match key {
+        Keycode::LShift | Keycode::RShift => 56,
+        Keycode::LControl | Keycode::RControl => 59,
+        Keycode::LAlt | Keycode::RAlt => 58,
+        Keycode::LMeta | Keycode::RMeta => 55,
+        _ => TYPED_KEY_CODE as usize,
+    }
+}
+
+/// Windows records modifier transitions and a privacy-preserving typed-key
+/// transition for any non-modifier key.
 #[cfg(target_os = "windows")]
 fn current_keyboard_state() -> Option<[bool; KEY_STATES]> {
-    use device_query::Keycode;
     let mut keys = [false; KEY_STATES];
     for key in held_keys() {
-        let code = match key {
-            Keycode::LShift | Keycode::RShift => 56,
-            Keycode::LControl | Keycode::RControl => 59,
-            Keycode::LAlt | Keycode::RAlt => 58,
-            Keycode::LMeta | Keycode::RMeta => 55,
-            _ => continue,
-        };
-        keys[code] = true;
+        keys[windows_key_state_code(key)] = true;
     }
     Some(keys)
 }
-
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
 fn current_keyboard_state() -> Option<[bool; KEY_STATES]> {
     None
@@ -2761,6 +2767,25 @@ mod tests {
         // Control, which is how a Flare hold is recognised.
         assert_eq!(sidecar_key_code(59), 59);
         assert_eq!(sidecar_key_code(62), 62);
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn windows_key_state_preserves_modifiers_and_hides_typed_keys() {
+        use device_query::Keycode;
+
+        assert_eq!(windows_key_state_code(Keycode::LShift), 56);
+        assert_eq!(windows_key_state_code(Keycode::RShift), 56);
+        assert_eq!(windows_key_state_code(Keycode::LControl), 59);
+        assert_eq!(windows_key_state_code(Keycode::RControl), 59);
+        assert_eq!(windows_key_state_code(Keycode::LAlt), 58);
+        assert_eq!(windows_key_state_code(Keycode::RAlt), 58);
+        assert_eq!(windows_key_state_code(Keycode::LMeta), 55);
+        assert_eq!(windows_key_state_code(Keycode::RMeta), 55);
+
+        for key in [Keycode::Escape, Keycode::A, Keycode::Z, Keycode::Space] {
+            assert_eq!(windows_key_state_code(key), TYPED_KEY_CODE as usize);
+        }
     }
 
     #[test]
