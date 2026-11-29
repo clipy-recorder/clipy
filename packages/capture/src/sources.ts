@@ -63,18 +63,32 @@ export function parseClientList(text: string): number[] {
     .map((s) => parseInt(s, 16));
 }
 
-/** `xwininfo -id <id>`: absolute geometry and whether it is on screen. */
+/**
+ * `xwininfo -id <id>`: absolute geometry and whether it is on screen.
+ *
+ * xwininfo prints the window's title first, on its header line
+ * (`xwininfo: Window id: 0x... "<title>"`), and the title is whatever the app
+ * sets (a browser's is the page's <title>). So each field is read only from
+ * its own line, indented two spaces, and the last such line wins: every field
+ * line comes after the title, so a title holding "Width: 12", or even a
+ * newline followed by a field-shaped line, cannot stand in for the real
+ * value. No `m` flag: its `^` would also match after a U+2028 in a title.
+ */
 export function parseWindowGeometry(text: string): (Rect & { viewable: boolean }) | null {
+  const field = (label: string, value: string): string | null => {
+    const all = [...text.matchAll(new RegExp(`(?:^|\\n) {2}${label}:[ \\t]+(${value})`, "g"))];
+    return all.length > 0 ? all[all.length - 1][1] : null;
+  };
   const num = (label: string) => {
-    const m = new RegExp(`${label}:\\s+(-?\\d+)`).exec(text);
-    return m ? Number(m[1]) : null;
+    const v = field(label, "-?\\d+");
+    return v === null ? null : Number(v);
   };
   const x = num("Absolute upper-left X");
   const y = num("Absolute upper-left Y");
   const width = num("Width");
   const height = num("Height");
   if (x === null || y === null || width === null || height === null) return null;
-  return { x, y, width, height, viewable: /Map State:\s+IsViewable/.test(text) };
+  return { x, y, width, height, viewable: field("Map State", "\\S+") === "IsViewable" };
 }
 
 /** `xprop -id <id> _NET_WM_NAME WM_NAME WM_CLASS`: title and owning app. */
