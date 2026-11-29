@@ -1,3 +1,4 @@
+
 /**
  * Pure planning and merging for chunked transcription: where to cut a long
  * recording (inside silences, so no word is split), and how to put the
@@ -96,7 +97,7 @@ export function planChunks(silences: SilenceSpan[], totalSec: number, opts: Chun
   let pos = 0;
   for (;;) {
     const remaining = totalSec - pos;
-    if (pos > 0 && remaining + overlapSec <= maxSec) break; // the rest is the last piece
+    if (pos > 0 && remaining + overlapSec <= maxSec) break;
     const coreLimit = pos === 0 ? maxSec - overlapSec : innerCore;
     const minSec = Math.min(opts.minSec, coreLimit / 2);
     const lo = pos + minSec;
@@ -167,30 +168,52 @@ export interface PieceResult {
 
 /**
  * Put every piece's segments on the recording's timeline, keep each segment
- * only from the piece whose core holds its centre (so overlap is never
- * transcribed twice), then sort and nudge so segments never overlap.
+ * only from the piece whose core holds its centre, then clamp it to the
+ * audio boundaries, sort and nudge so segments never overlap.
  */
 export function mergePieces(pieces: PieceResult[]): TranscriptSegment[] {
   const kept: Array<{ start: number; end: number; text: string }> = [];
+
   for (const { plan, segments } of pieces) {
+    const audioStart = Math.max(0, plan.extractStartSec);
+    const audioEnd = plan.extractStartSec + plan.extractDurSec;
+
+    const clamp = (time: number) =>
+      Math.min(Math.max(time, audioStart), audioEnd);
+
     for (const s of segments) {
-      const start = s.start + plan.extractStartSec;
-      const end = Math.max(s.end, s.start) + plan.extractStartSec;
+      const rawStart = s.start + plan.extractStartSec;
+      const rawEnd = Math.max(s.end, s.start) + plan.extractStartSec;
+
+      const start = clamp(rawStart);
+      const end = clamp(rawEnd);
+
+      // Discard segments entirely outside the audio boundaries.
+      if (end <= start && rawEnd > rawStart) continue;
+
       const centre = (start + end) / 2;
       if (centre < plan.keepStartSec || centre >= plan.keepEndSec) continue;
+
       const text = s.text.trim();
       if (text) kept.push({ start, end, text });
     }
   }
+
   kept.sort((a, b) => a.start - b.start || a.end - b.end);
+
   const out: TranscriptSegment[] = [];
   for (const s of kept) {
     const prev = out[out.length - 1];
     let startMs = Math.round(s.start * 1000);
-    if (prev && startMs < prev.endMs) startMs = prev.endMs;
+
+    if (prev && startMs < prev.endMs) {
+      startMs = prev.endMs;
+    }
+
     const endMs = Math.max(Math.round(s.end * 1000), startMs);
     out.push({ startMs, endMs, text: s.text });
   }
+
   return out;
 }
 
@@ -212,38 +235,48 @@ export function groupTokensIntoSegments(tokens: string[], timestamps: number[]):
   let cur: string[] = [];
   let segStart = timestamps[0] ?? 0;
   let prev = segStart;
+
   const flush = () => {
     const text = cur.join("").replace(/\s+/g, " ").trim();
     if (text) segs.push({ start: segStart, end: Math.max(prev + TOKEN_TAIL_SEC, segStart), text });
     cur = [];
   };
+
   for (let i = 0; i < tokens.length; i++) {
     const token = tokens[i];
     const t = typeof timestamps[i] === "number" && Number.isFinite(timestamps[i]) ? timestamps[i] : prev;
+
     if (cur.length > 0 && !/[\p{L}\p{N}]/u.test(token)) {
       cur.push(token);
       continue;
     }
+
     const startsWord = /^\s/.test(token);
     if (cur.length > 0 && (t - prev > SEGMENT_GAP_SEC || (startsWord && t - segStart > SEGMENT_MAX_SEC))) {
       flush();
     }
+
     if (cur.length === 0) segStart = t;
     cur.push(token);
     prev = t;
   }
+
   flush();
+
   // The tail must not run into the next segment.
   for (let i = 0; i + 1 < segs.length; i++) {
-    if (segs[i].end > segs[i + 1].start) segs[i].end = Math.max(segs[i].start, segs[i + 1].start);
+    if (segs[i].end > segs[i + 1].start) {
+      segs[i].end = Math.max(segs[i].start, segs[i + 1].start);
+    }
   }
+
   return segs;
 }
 
 /**
  * The tokens a piece owns, on the recording's timeline: those whose start
- * falls in the piece's core. Merging at token level (rather than segment
- * level) means a sentence that runs across a cut is never kept twice.
+ * falls in the piece's core. Merging at token level means a sentence that
+ * runs across a cut is never kept twice.
  */
 export function tokensInCore(plan: ChunkPlan, tokens: string[], timestamps: number[]): Array<{ token: string; t: number }> {
   const out: Array<{ token: string; t: number }> = [];
@@ -257,10 +290,28 @@ export function tokensInCore(plan: ChunkPlan, tokens: string[], timestamps: numb
   return out;
 }
 
-/** Segments that are already on the recording's timeline (seconds) as sorted, non-overlapping ms segments. */
-export function toTimeline(segments: RelativeSegment[]): TranscriptSegment[] {
+/**
+ * Segments already on the recording timeline (seconds), converted to
+ * sorted, non-overlapping millisecond segments and clamped to the duration.
+ *
+ * The default Infinity keeps existing callers working without a duration.
+ */
+export function toTimeline(
+  segments: RelativeSegment[],
+  totalSec = Infinity,
+): TranscriptSegment[] {
   return mergePieces([
-    { plan: { index: 0, extractStartSec: 0, extractDurSec: Infinity, keepStartSec: -Infinity, keepEndSec: Infinity, hardCut: false }, segments },
+    {
+      plan: {
+        index: 0,
+        extractStartSec: 0,
+        extractDurSec: totalSec,
+        keepStartSec: -Infinity,
+        keepEndSec: Infinity,
+        hardCut: false,
+      },
+      segments,
+    },
   ]);
 }
 
@@ -280,6 +331,7 @@ const SENTENCE_END = /[.!?。！？]["')\]]*$/;
 export function groupWordsIntoSegments(words: TimedWord[], joiner = " "): RelativeSegment[] {
   const segs: RelativeSegment[] = [];
   let cur: TimedWord[] = [];
+
   const flush = () => {
     if (cur.length === 0) return;
     const text = cur
@@ -288,9 +340,11 @@ export function groupWordsIntoSegments(words: TimedWord[], joiner = " "): Relati
       .join(joiner)
       .replace(/\s+([,.!?;:])/g, "$1")
       .trim();
+
     if (text) segs.push({ start: cur[0].start, end: Math.max(cur[cur.length - 1].end, cur[0].start), text });
     cur = [];
   };
+
   for (const w of words) {
     if (!w.text.trim()) continue;
     const last = cur[cur.length - 1];
@@ -298,6 +352,7 @@ export function groupWordsIntoSegments(words: TimedWord[], joiner = " "): Relati
     cur.push(w);
     if (SENTENCE_END.test(w.text.trim()) && w.end - cur[0].start >= 3) flush();
   }
+
   flush();
   return segs;
 }

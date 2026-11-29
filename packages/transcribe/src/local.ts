@@ -247,13 +247,16 @@ export async function transcribeLocal(
     }
   }
   timed.sort((x, y) => x.t - y.t);
-  const segments = toTimeline([
-    ...groupTokensIntoSegments(
-      timed.map((x) => x.token),
-      timed.map((x) => x.t),
-    ),
-    ...wholePieces,
-  ]);
+  const segments = toTimeline(
+    [
+      ...groupTokensIntoSegments(
+        timed.map((x) => x.token),
+        timed.map((x) => x.t),
+      ),
+      ...wholePieces,
+    ],
+    total,
+  );
   if (withSpeech.length > 0 && succeeded === 0) {
     throw new Error("Local transcription failed on every part of this recording.");
   }
