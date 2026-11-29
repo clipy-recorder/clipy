@@ -470,6 +470,7 @@
     "fieldLabel": "{name} shortcut",
     "fieldLabelSet": "{name} shortcut: {hotkey}",
     "pressKeys": "Press the keys… (Esc to cancel)",
+    "notRegistered": "This shortcut isn't working. Another app may already be using it. Choose a different shortcut.",
     "clickToSet": "Click to set",
     "clearLabel": "Clear shortcut",
     "clear": "Clear",
