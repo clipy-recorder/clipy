@@ -190,8 +190,8 @@ export interface ClickCluster {
     readonly x: number;
     readonly y: number;
     count: number;
-    readonly label: string | null;
-    readonly selector?: string | null;
+    label: string | null;
+    selector?: string | null;
 }
 export interface CaptureRect {
     readonly x: number;
@@ -432,6 +432,10 @@ function clusterClicks(events: readonly CursorEvent[], clickElements: readonly C
             (!label || !last.label || label === last.label) &&
             (!selector || !last.selector || selector === last.selector)) {
             last.count += 1;
+            if (!last.label && label)
+                last.label = label;
+            if (!last.selector && selector)
+                last.selector = selector;
             continue;
         }
         clusters.push({
