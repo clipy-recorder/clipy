@@ -3,7 +3,7 @@ import { chmodSync, copyFileSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
-import { countAudioTracks, detectSilences, extractAudio, measureMeanVolume, probeMedia, readWavInfo, readWavSlice } from "../src/audio.js";
+import { countAudioTracks, detectSilences, extractAudio, measureMeanVolume, probeMedia, readWavInfo, readWavSlice, ffmpegPath } from "../src/audio.js";
 import { transcribe } from "../src/index.js";
 import type { AudioTrack } from "../src/types.js";
 import { ffmpeg, hasFfmpeg, tempDir } from "./helpers.js";
@@ -31,7 +31,26 @@ beforeAll(() => {
   ]);
   ff(["-f", "lavfi", "-i", "color=c=red:s=64x64:d=1", "-c:v", "libx264", "-pix_fmt", "yuv420p", silentVideo]);
 });
+describe("ffmpegPath", () => {
+  const prev = process.env.CLIPY_FFMPEG;
+  afterEach(() => {
+    if (prev === undefined) delete process.env.CLIPY_FFMPEG;
+    else process.env.CLIPY_FFMPEG = prev;
+  });
 
+  it("falls back to ffmpeg when CLIPY_FFMPEG is empty or whitespace-only", () => {
+    process.env.CLIPY_FFMPEG = "";
+    expect(ffmpegPath()).toBe("ffmpeg");
+
+    process.env.CLIPY_FFMPEG = "   ";
+    expect(ffmpegPath()).toBe("ffmpeg");
+  });
+
+  it("trims surrounding whitespace from a configured CLIPY_FFMPEG path", () => {
+    process.env.CLIPY_FFMPEG = "  /custom/ffmpeg  ";
+    expect(ffmpegPath()).toBe("/custom/ffmpeg");
+  });
+});
 describe("extractAudio", () => {
   const prev = process.env.CLIPY_FFMPEG;
   afterEach(() => {

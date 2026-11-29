@@ -117,6 +117,12 @@ describe("ffmpegPath", () => {
     expect(ffmpegPath("linux", { PATH: dir })).toBe(ffmpeg);
     expect(ffmpegPath("linux", { PATH: tempDir() })).toBeNull();
   });
+  it("treats empty or whitespace-only CLIPY_FFMPEG as unset and falls back to PATH", () => {
+    const dir = tempDir();
+    const ffmpeg = stub(dir, "ffmpeg");
+    expect(ffmpegPath("linux", { PATH: dir, CLIPY_FFMPEG: "" })).toBe(ffmpeg);
+    expect(ffmpegPath("linux", { PATH: dir, CLIPY_FFMPEG: "   " })).toBe(ffmpeg);
+  });
 });
 
 describe("ffprobePath", () => {

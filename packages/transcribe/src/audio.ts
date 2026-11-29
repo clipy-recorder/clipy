@@ -10,7 +10,7 @@ export const BYTES_PER_SECOND = SAMPLE_RATE * 2;
 
 /** `CLIPY_FFMPEG` points at a specific ffmpeg; otherwise the one on PATH. */
 export function ffmpegPath(): string {
-  return process.env.CLIPY_FFMPEG || "ffmpeg";
+  return process.env.CLIPY_FFMPEG?.trim() || "ffmpeg";
 }
 
 interface RunResult {
