@@ -3,7 +3,10 @@ import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useLocale, useTranslations } from "use-intl";
 import { ClipyWordmark } from "../components/ClipyWordmark";
-import { groupTranscriptLines } from "../lib/transcriptLines";
+import {
+  findTranscriptMatches,
+  groupTranscriptLines,
+} from "../lib/transcriptLines";
 import {
   readLocalRecording,
   revealLocalRecordingFile,
@@ -40,6 +43,8 @@ export default function Viewer() {
   const [recording, setRecording] = useState<LocalRecordingDto | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [position, setPosition] = useState(0);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [activeMatchIndex, setActiveMatchIndex] = useState(-1);
   const [copied, setCopied] = useState(false);
   const [autoOpen, setAutoOpen] = useState<"on" | "turningOff" | "off" | "dismissed">("on");
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -47,6 +52,10 @@ export default function Viewer() {
   // list reads as a column of single words. Fold them into lines for display;
   // the AREC on disk keeps every word.
   const lines = useMemo(() => groupTranscriptLines(recording?.segments ?? []), [recording?.segments]);
+  const matches = useMemo(
+  () => findTranscriptMatches(lines, searchQuery),
+  [lines, searchQuery]
+);
 
   useEffect(() => {
     let disposed = false;
@@ -74,6 +83,20 @@ export default function Viewer() {
     video.currentTime = ms / 1000;
     void video.play().catch(() => {});
   };
+
+  const goToMatch = (direction: 1 | -1) => {
+  if (matches.length === 0) return;
+
+  const nextIndex =
+    activeMatchIndex === -1
+      ? direction === 1
+        ? 0
+        : matches.length - 1
+      : (activeMatchIndex + direction + matches.length) % matches.length;
+
+  setActiveMatchIndex(nextIndex);
+  seek(matches[nextIndex].timestampMs);
+};
 
   const copyPath = async () => {
     if (!recording) return;
@@ -203,6 +226,59 @@ export default function Viewer() {
 
           <div className="px-5 py-4">
             <h2 className="pb-3 text-[13px] font-bold uppercase tracking-wide text-ink-secondary">{t("transcript")}</h2>
+            <div className="mb-3 space-y-2">
+  <input
+    type="search"
+    value={searchQuery}
+    onChange={(event) => {
+      setSearchQuery(event.target.value);
+      setActiveMatchIndex(-1);
+    }}
+    onKeyDown={(event) => {
+      if (event.key === "Enter") {
+        event.preventDefault();
+        goToMatch(event.shiftKey ? -1 : 1);
+      }
+    }}
+    placeholder={t("searchTranscript")}
+    aria-label={t("searchTranscript")}
+    className="w-full rounded-lg border border-subtle bg-row px-3 py-2 text-[13px] text-ink-text outline-none focus:ring-2 focus:ring-[#2f5fd0]"
+  />
+
+  {searchQuery.trim() && (
+    <div className="flex items-center justify-between text-[12px] text-ink-secondary">
+      <span>
+        {matches.length > 0
+          ? t("matchCount", {
+              current: activeMatchIndex === -1 ? 1 : activeMatchIndex + 1,
+              total: matches.length,
+            })
+          : t("noMatches")}
+      </span>
+
+      <div className="flex gap-2">
+        <button
+          type="button"
+          onClick={() => goToMatch(-1)}
+          disabled={matches.length === 0}
+          aria-label={t("previousMatch")}
+          className="rounded px-2 py-1 hover:bg-row disabled:opacity-40"
+        >
+          ↑
+        </button>
+        <button
+          type="button"
+          onClick={() => goToMatch(1)}
+          disabled={matches.length === 0}
+          aria-label={t("nextMatch")}
+          className="rounded px-2 py-1 hover:bg-row disabled:opacity-40"
+        >
+          ↓
+        </button>
+      </div>
+    </div>
+  )}
+</div>
             {lines.length === 0 ? (
               <p className="text-[13px] text-ink-secondary">{recording.stage === "ready" ? t("noSpeech") : t("transcribing")}</p>
             ) : (
@@ -217,7 +293,47 @@ export default function Viewer() {
                     }`}
                   >
                     <span className="w-11 shrink-0 pt-px text-[12px] font-semibold tabular-nums text-[#2f5fd0]">{clock(line.startMs)}</span>
-                    <span className="text-[13px] leading-snug text-ink-text">{line.text}</span>
+                   <span className="text-[13px] leading-snug text-ink-text">
+  {(() => {
+    const lineMatches = matches.filter(
+      (match) => match.lineIndex === index
+    );
+
+    if (lineMatches.length === 0) return line.text;
+
+    const parts: React.ReactNode[] = [];
+    let cursor = 0;
+
+    lineMatches.forEach((match, matchIndex) => {
+      if (match.startIndex < cursor) return;
+
+      if (match.startIndex > cursor) {
+        parts.push(line.text.slice(cursor, match.startIndex));
+      }
+
+      const isActive = matches.indexOf(match) === activeMatchIndex;
+
+      parts.push(
+        <mark
+          key={`${match.startIndex}-${matchIndex}`}
+          className={
+            isActive
+              ? "rounded bg-yellow-400 text-black"
+              : "rounded bg-yellow-100 text-black"
+          }
+        >
+          {line.text.slice(match.startIndex, match.endIndex)}
+        </mark>
+      );
+
+      cursor = match.endIndex;
+    });
+
+    parts.push(line.text.slice(cursor));
+
+    return parts;
+  })()}
+</span>
                   </button>
                 ))}
               </div>

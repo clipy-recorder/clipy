@@ -758,6 +758,11 @@
     "dontOpen": "Don't open automatically",
     "keyMoments": "Key moments",
     "transcript": "Transcript",
+    "searchTranscript": "Search transcript",
+    "matchCount": "{current} of {total}",
+    "nextMatch": "Next match",
+    "previousMatch": "Previous match",
+    "noMatches": "No matches found",
     "noSpeech": "No speech recognized.",
     "transcribing": "Transcribing…"
   },

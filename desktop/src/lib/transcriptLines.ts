@@ -91,3 +91,86 @@ export function groupTranscriptLines(
   if (line) lines.push(line);
   return lines;
 }
+
+export interface TranscriptMatch {
+  lineIndex: number;
+  startIndex: number;
+  endIndex: number;
+  timestampMs: number;
+}
+
+function normalizeForSearch(value: string): {
+  text: string;
+  starts: number[];
+  ends: number[];
+} {
+  let text = "";
+  const starts: number[] = [];
+  const ends: number[] = [];
+
+  for (let i = 0; i < value.length;) {
+    const character = String.fromCodePoint(value.codePointAt(i)!);
+    const start = i;
+    const end = i + character.length;
+    i = end;
+
+    const normalized = character
+      .normalize("NFD")
+      .replace(/\p{M}/gu, "")
+      .toLowerCase();
+
+    for (const char of normalized) {
+      if (/\p{P}/u.test(char)) continue;
+
+      for (let j = 0; j < char.length; j++) {
+        text += char[j];
+        starts.push(start);
+        ends.push(end);
+      }
+    }
+  }
+
+  return { text, starts, ends };
+}
+
+export function findTranscriptMatches(
+  lines: readonly TranscriptLineSegment[],
+  query: string
+): TranscriptMatch[] {
+  const normalizedQuery = normalizeForSearch(query).text;
+
+  if (!normalizedQuery) return [];
+
+  const matches: TranscriptMatch[] = [];
+
+  lines.forEach((line, lineIndex) => {
+    const normalizedLine = normalizeForSearch(line.text);
+    let fromIndex = 0;
+
+    while (true) {
+      const index = normalizedLine.text.indexOf(
+        normalizedQuery,
+        fromIndex
+      );
+
+      if (index === -1) break;
+
+      const startIndex = normalizedLine.starts[index];
+      const endIndex =
+        normalizedLine.ends[index + normalizedQuery.length - 1];
+
+      if (startIndex !== undefined && endIndex !== undefined) {
+        matches.push({
+          lineIndex,
+          startIndex,
+          endIndex,
+          timestampMs: line.startMs,
+        });
+      }
+
+      fromIndex = index + 1;
+    }
+  });
+
+  return matches;
+}
