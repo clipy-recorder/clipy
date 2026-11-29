@@ -59,6 +59,16 @@ describe("checkCapture", () => {
     expect(result.problems.join(" ")).toMatch(/Wayland session without XWayland/);
   });
 
+  it("explains XWayland-only window listing and recording on Wayland with DISPLAY", async () => {
+    const result = await checkCapture("linux", {
+      env: { ...ffmpegEnv, DISPLAY: ":0", XDG_SESSION_TYPE: "wayland", WAYLAND_DISPLAY: "wayland-0" },
+      run: runner({ "-devices": DEVICES, "-encoders": ENCODERS }),
+    });
+    expect(result.ok).toBe(true);
+    expect(result.hints.join(" ")).toMatch(/only X11 apps running under XWayland are listed/);
+    expect(result.hints.join(" ")).toMatch(/require an X11 session/);
+  });
+
   it("flags an ffmpeg without x11grab or H.264", async () => {
     const result = await checkCapture("linux", { env: { ...ffmpegEnv, DISPLAY: ":0" }, run: runner({ "-devices": " DE alsa  ALSA\n", "-encoders": "" }) });
     expect(result.problems).toHaveLength(2);

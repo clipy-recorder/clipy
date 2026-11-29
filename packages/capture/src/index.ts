@@ -15,7 +15,7 @@
  * playable file.
  */
 import { checkCapture as check } from "./check.js";
-import { listMicrophones as listMics, listSources as list } from "./sources.js";
+import { listMicrophones as listMics, listSources as list, listSourcesHint as sourcesHint } from "./sources.js";
 import type { CaptureCheck, CaptureSource, Platform } from "./types.js";
 
 export type {
@@ -42,6 +42,15 @@ export function checkCapture(platform?: Platform): Promise<CaptureCheck> {
 /** Linux: pass `{ xDisplay }` to list a display other than $DISPLAY. */
 export function listSources(platform?: Platform, opts?: { xDisplay?: string }): Promise<CaptureSource[]> {
   return list(platform, opts);
+}
+
+/**
+ * Linux: returns a user-facing hint when listing sources in a Wayland session
+ * (where only XWayland windows appear and native Wayland windows require X11),
+ * or `null` when no caveat applies.
+ */
+export function listSourcesHint(platform?: Platform, opts?: { xDisplay?: string }): string | null {
+  return sourcesHint(platform, opts);
 }
 
 /**

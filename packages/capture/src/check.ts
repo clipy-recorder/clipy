@@ -1,7 +1,9 @@
 import { pickH264Encoder } from "./ffmpegArgs.js";
-import { currentPlatform, ffmpegPath, ffprobePath, findExecutable, realRunner, type Runner } from "./proc.js";
+import { currentPlatform, ffmpegPath, ffprobePath, findExecutable, isWaylandSession, realRunner, type Runner } from "./proc.js";
 import { avfoundationScreens, parseAvfoundationDevices } from "./sources.js";
 import type { CaptureCheck, Platform } from "./types.js";
+
+export { isWaylandSession };
 
 export const SCREEN_RECORDING_HINT =
   "macOS: allow your terminal app in System Settings > Privacy & Security > Screen Recording " +
@@ -12,11 +14,6 @@ const INSTALL_FFMPEG: Record<Platform, string> = {
   win32: "Install ffmpeg 6 or newer: `winget install Gyan.FFmpeg` (or download from ffmpeg.org) and make sure ffmpeg.exe is on PATH.",
   linux: "Install ffmpeg: `sudo apt install ffmpeg` (Debian/Ubuntu) or `sudo dnf install ffmpeg` (Fedora).",
 };
-
-/** True when the session is Wayland, where x11grab sees only XWayland. */
-export function isWaylandSession(env: NodeJS.ProcessEnv): boolean {
-  return env.XDG_SESSION_TYPE === "wayland" || !!env.WAYLAND_DISPLAY;
-}
 
 /** Whether `ffmpeg -devices` lists a device (input side). */
 export function hasDevice(devicesText: string, name: string): boolean {
@@ -75,7 +72,9 @@ export async function checkCapture(platform: Platform = currentPlatform(), opts:
           : "Install Xvfb (`sudo apt install xvfb`) to record a private virtual display instead.",
       );
     } else if (isWaylandSession(env)) {
-      hints.push("Wayland session: only X11 apps running under XWayland appear; native Wayland windows record as black.");
+      hints.push(
+        "Wayland session: only X11 apps running under XWayland are listed and recordable; native Wayland windows are omitted (or record as black) and require an X11 session.",
+      );
     }
     if (!hasDevice(devicesText, "pulse") && !hasDevice(devicesText, "alsa")) hints.push("this ffmpeg has neither pulse nor alsa input, so the microphone cannot be recorded");
     if (!findExecutable("python3", platform, env)) hints.push("install python3 to record pointer positions and clicks next to the video");

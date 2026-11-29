@@ -188,7 +188,9 @@ async function resolveLinux(options: CaptureOptions, base: Omit<CapturePlan, "vi
         : "no X display to record: DISPLAY is unset. Pass xDisplay or start a virtual display.",
     );
   }
-  if (isWaylandSession(env) && !options.xDisplay) warnings.push("Wayland session: native Wayland windows record as black; only XWayland apps appear.");
+  if (isWaylandSession(env) && !options.xDisplay) {
+    warnings.push("Wayland session: only XWayland windows are available and recordable; native Wayland windows record as black and require an X11 session.");
+  }
   const source = parseSourceId(options.source);
   let video: VideoInput;
   let geometry: Rect | null = null;

@@ -4,10 +4,12 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { Runner, RunResult } from "../src/proc.js";
 import { FAKE_FFMPEG } from "./fakeTools.js";
+import { listSourcesHint as listSourcesHintFromIndex } from "../src/index.js";
 import {
   avfoundationScreens,
   listMicrophones,
   listSources,
+  listSourcesHint,
   parseAvfoundationDevices,
   parseClientList,
   parseDshowAudioDevices,
@@ -259,6 +261,28 @@ describe("listSources", () => {
 
   it("still offers the main display on Windows when PowerShell is missing", async () => {
     expect(await listSources("win32", { env, run: fakeRunner({}) })).toEqual([{ id: "display:0", kind: "display", name: "Display 1 (main)" }]);
+  });
+});
+
+describe("listSourcesHint", () => {
+  it("explains XWayland-only window listing on Linux Wayland sessions with DISPLAY", () => {
+    const hint = listSourcesHint("linux", { env: { DISPLAY: ":0", XDG_SESSION_TYPE: "wayland" } });
+    expect(hint).toMatch(/only XWayland windows are available/);
+    expect(hint).toMatch(/require an X11 session/);
+  });
+
+  it("explains missing XWayland on Linux Wayland sessions without DISPLAY", () => {
+    const hint = listSourcesHint("linux", { env: { WAYLAND_DISPLAY: "wayland-0" } });
+    expect(hint).toMatch(/Wayland session without XWayland/);
+    expect(hint).toMatch(/no displays or windows can be listed/);
+  });
+
+  it("returns null on X11 sessions, virtual displays, and other platforms", () => {
+    expect(listSourcesHint("linux", { env: { DISPLAY: ":0", XDG_SESSION_TYPE: "x11" } })).toBeNull();
+    expect(listSourcesHint("linux", { xDisplay: ":99", env: { DISPLAY: ":0", XDG_SESSION_TYPE: "wayland" } })).toBeNull();
+    expect(listSourcesHint("darwin", { env: { WAYLAND_DISPLAY: "wayland-0" } })).toBeNull();
+    expect(listSourcesHint("win32", { env: { WAYLAND_DISPLAY: "wayland-0" } })).toBeNull();
+    expect(typeof listSourcesHintFromIndex).toBe("function");
   });
 });
 

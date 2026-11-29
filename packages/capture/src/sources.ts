@@ -4,7 +4,7 @@
  * installed and PowerShell on Windows. Parsers are pure and unit tested.
  */
 import { encodePowerShell, windowsScreensScript } from "./scripts.js";
-import { currentPlatform, ffmpegPath, findExecutable, realRunner, type Runner } from "./proc.js";
+import { currentPlatform, ffmpegPath, findExecutable, isWaylandSession, realRunner, type Runner } from "./proc.js";
 import { xEnv } from "./xauth.js";
 import type { CaptureSource, Platform } from "./types.js";
 import type { Rect } from "./ffmpegArgs.js";
@@ -334,4 +334,21 @@ export async function listSources(platform: Platform = currentPlatform(), opts: 
     width: s.width,
     height: s.height,
   }));
+}
+
+/**
+ * Returns a user-facing hint when `listSources` runs in a Linux Wayland
+ * session, where only XWayland windows are enumerated and native Wayland
+ * windows require an X11 session. Returns `null` when no caveat applies.
+ */
+export function listSourcesHint(platform: Platform = currentPlatform(), opts: Pick<ListOptions, "xDisplay" | "env"> = {}): string | null {
+  if (platform !== "linux") return null;
+  const env = opts.env ?? process.env;
+  if (!isWaylandSession(env)) return null;
+  if (opts.xDisplay !== undefined && opts.xDisplay !== env.DISPLAY) return null;
+  const xDisplay = opts.xDisplay ?? env.DISPLAY;
+  if (!xDisplay) {
+    return "Wayland session without XWayland (DISPLAY is unset): no displays or windows can be listed. Log in to an X11 session, enable XWayland, or use a virtual display.";
+  }
+  return "Wayland session: only XWayland windows are available; native Wayland windows are omitted and require an X11 session.";
 }

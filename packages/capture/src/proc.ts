@@ -80,3 +80,8 @@ export function ffprobePath(platform: Platform = currentPlatform(), env: NodeJS.
 export function sleep(ms: number): Promise<void> {
   return new Promise((r) => setTimeout(r, ms));
 }
+
+/** True when the session is Wayland, where x11grab sees only XWayland. */
+export function isWaylandSession(env: NodeJS.ProcessEnv): boolean {
+  return env.XDG_SESSION_TYPE === "wayland" || !!env.WAYLAND_DISPLAY;
+}

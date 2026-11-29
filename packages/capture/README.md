@@ -37,6 +37,7 @@ Additional platform details:
 **Linux**
 - An active X11 display is required for normal screen capture.
 - The `DISPLAY` environment variable identifies the display.
+- On a Wayland session, only X11 apps running under XWayland appear in `listSources()` and are recordable via `x11grab`; native Wayland windows are omitted and require an X11 session.
 - PulseAudio or ALSA can be used for microphone recording.
 - Python 3 and libX11 are used for pointer tracking.
 - Xvfb is required for virtual displays.
@@ -138,6 +139,7 @@ listSources(
 ```
 
 On Linux, `xDisplay` can specify an X11 display other than the default `$DISPLAY`.
+On a Wayland session, `listSources()` only enumerates X11 displays and XWayland windows (returning `[]` when `$DISPLAY` is unset); native Wayland windows are omitted because `x11grab` cannot capture them and require an X11 session. Use `listSourcesHint()` to get a user-facing explanation when running under Wayland.
 
 **Example**
 
@@ -326,6 +328,10 @@ The package also collects pointer and interaction information where the operatin
 
 The package also exports:
 
+**Source listing utilities**
+
+- `listSourcesHint(platform?, opts?)`: Returns a user-facing Wayland/XWayland explanation when listing sources in a Linux Wayland session, or `null`.
+
 **Process management**
 
 - `stopAllChildren()`: Signals tracked child processes to stop.
@@ -362,7 +368,7 @@ The package also exports:
 - FFmpeg must be installed and accessible through `PATH`.
 - Screen Recording permission is required on macOS.
 - Normal Linux screen capture requires an X11 display.
-- Native Wayland applications are not captured by the X11 backend.
+- On a Linux Wayland session, only XWayland windows are listed by `listSources()` and captured by the X11 backend; native Wayland windows are omitted and require an X11 session.
 - Virtual display creation requires Linux and Xvfb.
 - Always call `stop()` when you want to finalize and collect a recording.
 - Use `abort()` when you want to discard a recording.
