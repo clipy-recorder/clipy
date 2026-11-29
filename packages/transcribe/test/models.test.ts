@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { open as openFile } from "node:fs/promises";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { audioInput, fakeServer, hasCommand, tempDir, type FakeServer } from "./helpers.js";
 import {
@@ -67,6 +68,34 @@ describe("downloadVerified", () => {
     files.set("/f.bin", Buffer.from("tampered"));
     const dest = join(tempDir(), "f.bin");
     await expect(downloadVerified(`${server.url}/f.bin`, dest, sha("original"), "Test model")).rejects.toBeInstanceOf(ChecksumError);
+  });
+
+  it("writes the entire chunk when a file write is partial", async () => {
+    files.set("/partial.bin", Buffer.from("original"));
+    const dest = join(tempDir(), "partial.bin");
+
+    const handle = await openFile(dest, "w");
+    const prototype = Object.getPrototypeOf(handle);
+    await handle.close();
+
+    const originalWrite = prototype.write;
+    let firstWrite = true;
+
+    try {
+      prototype.write = async function (buffer: Uint8Array, ...args: unknown[]) {
+        if (firstWrite) {
+          firstWrite = false;
+          return originalWrite.call(this, buffer.subarray(0, Math.floor(buffer.byteLength / 2)), ...args);
+        }
+        return originalWrite.call(this, buffer, ...args);
+      };
+
+      await downloadVerified(`${server.url}/partial.bin`, dest, sha("original"), "Test model");
+
+      expect(readFileSync(dest)).toEqual(Buffer.from("original"));
+    } finally {
+      prototype.write = originalWrite;
+    }
   });
 
   it("stops a download that is larger than expected, declared or streamed", async () => {
@@ -293,4 +322,3 @@ describe("transcribeLocal with a broken model", () => {
     await expect(transcribeLocal(await audioInput(2), "english-fast", root)).rejects.toThrow(/Local transcription failed/);
   });
 });
-

@@ -261,8 +261,15 @@ async function saveVerified(
         await reader.cancel().catch(() => undefined);
         throw new DownloadTooLargeError(label, maxBytes);
       }
+      let offset = 0;
+      while (offset < value.byteLength) {
+        const { bytesWritten } = await fh.write(value.subarray(offset));
+        if (bytesWritten === 0) {
+          throw new Error(`Could not write downloaded data for ${label}`);
+        }
+        offset += bytesWritten;
+      }
       hash.update(value);
-      await fh.write(value);
       onBytes?.(value.byteLength);
     }
   } catch (err) {
