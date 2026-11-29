@@ -26,7 +26,9 @@ const SIZES: Array<{ value: WebcamSizeDto; dot: string }> = [
 export default function WebcamControls() {
   const t = useTranslations("desktop.webcamControls");
   const busyRef = useRef(false);
+  const errorTimerRef = useRef<number | null>(null);
   const [size, setSize] = useState<WebcamSizeDto>(DEFAULT_WEBCAM_SIZE);
+  const [actionFailed, setActionFailed] = useState(false);
   // Camera-only takes keep capturing when the bubble is hidden, so the
   // button must say so; the dock draws the same line.
   const [cameraOnly, setCameraOnly] = useState(false);
@@ -41,6 +43,27 @@ export default function WebcamControls() {
     return () => { disposed = true; off?.(); };
   }, []);
 
+  useEffect(() => () => {
+    if (errorTimerRef.current !== null) window.clearTimeout(errorTimerRef.current);
+  }, []);
+
+  const clearActionError = () => {
+    if (errorTimerRef.current !== null) {
+      window.clearTimeout(errorTimerRef.current);
+      errorTimerRef.current = null;
+    }
+    setActionFailed(false);
+  };
+
+  const showActionError = () => {
+    if (errorTimerRef.current !== null) window.clearTimeout(errorTimerRef.current);
+    setActionFailed(true);
+    errorTimerRef.current = window.setTimeout(() => {
+      errorTimerRef.current = null;
+      setActionFailed(false);
+    }, 4000);
+  };
+
   const pickSize = async (value: WebcamSizeDto) => {
     if (busyRef.current) return;
     busyRef.current = true;
@@ -48,8 +71,10 @@ export default function WebcamControls() {
       const current = await getWebcamBubbleState();
       await updateWebcamAppearance(current.shape, value, current.mirrored);
       setSize(value);
+      clearActionError();
     } catch {
-      // The bubble keeps its old size; nothing to show in a 44px pill.
+      // Keep the last confirmed size and show a temporary error indicator.
+      showActionError();
     } finally {
       busyRef.current = false;
     }
@@ -62,8 +87,10 @@ export default function WebcamControls() {
       const state = await getRecordingState();
       if (state.phase === "recording" || state.phase === "paused") await toggleRecordingWebcam();
       else await hideWebcamBubble();
+      clearActionError();
     } catch {
-      // Same as above: a failed toggle leaves the camera as it was.
+      // Keep the last confirmed camera state and show a temporary error indicator.
+      showActionError();
     } finally {
       busyRef.current = false;
     }
@@ -75,7 +102,7 @@ export default function WebcamControls() {
       aria-label={t("label")}
       className="flex h-full w-full items-center justify-center bg-transparent"
     >
-      <div className="flex h-9 items-center gap-1 rounded-full bg-[#2a2b31] px-2 text-white shadow-[0_2px_5px_rgba(0,0,0,0.35),0_0_0_1px_rgba(255,255,255,0.06)]">
+      <div className="relative flex h-9 items-center gap-1 rounded-full bg-[#2a2b31] px-2 text-white shadow-[0_2px_5px_rgba(0,0,0,0.35),0_0_0_1px_rgba(255,255,255,0.06)]">
         <button
           type="button"
           aria-label={cameraOnly ? t("hidePreview") : t("turnOff")}
@@ -103,6 +130,16 @@ export default function WebcamControls() {
             </button>
           ))}
         </div>
+        {actionFailed && (
+          <span
+            role="status"
+            title={t("actionFailed")}
+            className="absolute -right-1 -top-1 flex h-4 w-4 items-center justify-center rounded-full bg-red-600 text-[11px] font-bold leading-none text-white shadow"
+          >
+            <span className="sr-only">{t("actionFailed")}</span>
+            <span aria-hidden="true">!</span>
+          </span>
+        )}
       </div>
     </main>
   );

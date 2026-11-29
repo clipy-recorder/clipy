@@ -39,6 +39,8 @@ export default function Viewer() {
   const openedAutomatically = useMemo(() => params.get("auto") === "1", [params]);
   const [recording, setRecording] = useState<LocalRecordingDto | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [retryCount, setRetryCount] = useState(0);
   const [position, setPosition] = useState(0);
   const [copied, setCopied] = useState(false);
   const [transcriptCopied, setTranscriptCopied] = useState(false);
@@ -47,6 +49,7 @@ export default function Viewer() {
   const transcriptContainerRef = useRef<HTMLDivElement | null>(null);
   const activeLineRef = useRef<HTMLButtonElement | null>(null);
   const pauseAutoScrollUntilRef = useRef<number>(0);
+  const loadedIdRef = useRef(id);
 
   const PAUSE_DURATION_MS = 3500;
 
@@ -62,23 +65,41 @@ export default function Viewer() {
 
   useEffect(() => {
     let disposed = false;
+    let timeout: number | undefined;
     const load = () => {
       readLocalRecording(id)
         .then((value) => {
           if (disposed) return;
           setRecording(value);
           setError(null);
-          if (value.stage !== "ready" && value.stage !== "failed") window.setTimeout(load, 3000);
+          setLoading(false);
+          if (value.stage !== "ready" && value.stage !== "failed") timeout = window.setTimeout(load, 3000);
         })
         .catch((err) => {
-          if (!disposed) setError(String(err));
+          if (!disposed) {
+            setError(String(err));
+            setLoading(false);
+          }
         });
     };
+    if (loadedIdRef.current !== id) {
+      loadedIdRef.current = id;
+      setRecording(null);
+      setLoading(true);
+      setError(null);
+    }
     load();
     return () => {
       disposed = true;
+      if (timeout !== undefined) window.clearTimeout(timeout);
     };
-  }, [id]);
+  }, [id, retryCount]);
+
+  const retryLoad = () => {
+    setError(null);
+    if (!recording) setLoading(true);
+    setRetryCount((count) => count + 1);
+  };
 
   // Reset auto-scroll cooldown when switching recordings.
   useEffect(() => {
@@ -144,18 +165,28 @@ export default function Viewer() {
     }
   };
 
-  if (error) {
+  if (loading && !recording) {
+    return (
+      <main className="flex h-screen items-center justify-center bg-surface text-ink-secondary">
+        <p role="status" className="text-[14px]">{t("loading")}</p>
+      </main>
+    );
+  }
+  if (error && !recording) {
     return (
       <main className="flex h-screen items-center justify-center bg-surface px-8 text-center text-ink-text">
         <div>
-          <p className="text-[18px] font-semibold">{t("notOnMac")}</p>
+          <p className="text-[18px] font-semibold">{t("loadError")}</p>
           <p className="mt-2 text-[14px] text-ink-secondary">{error}</p>
+          <button type="button" onClick={retryLoad} className="mt-4 rounded-full bg-row px-4 py-2 text-[13px] font-semibold hover:bg-row-hover">
+            {t("retry")}
+          </button>
         </div>
       </main>
     );
   }
   if (!recording) {
-    return <main className="h-screen bg-surface" />;
+    return null;
   }
 
   return (
@@ -212,6 +243,15 @@ export default function Viewer() {
               {t("dontOpen")}
             </button>
           )}
+        </div>
+      )}
+
+      {error && (
+        <div role="alert" className="flex items-center gap-3 border-b border-subtle bg-note px-6 py-2 text-[12px] text-[#6a5300]">
+          <p className="min-w-0 flex-1">{t("refreshError")}</p>
+          <button type="button" onClick={retryLoad} className="shrink-0 rounded-full px-3 py-1 font-semibold hover:bg-[#f2e3b0]">
+            {t("retry")}
+          </button>
         </div>
       )}
 

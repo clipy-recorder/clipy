@@ -778,7 +778,8 @@
     "hidePreview": "Hide camera preview",
     "hidePreviewHint": "Hide preview; camera keeps recording",
     "turnOff": "Turn camera off",
-    "size": "Camera size"
+    "size": "Camera size",
+    "actionFailed": "Camera control failed. Try again."
   },
   "windowSelect": {
     "select": "Select {app}",
@@ -870,7 +871,10 @@
     "cancel": "Cancel"
   },
   "viewer": {
-    "notOnMac": "This recording is not on this Mac.",
+    "loadError": "Could not open this recording.",
+    "refreshError": "Could not refresh this recording.",
+    "loading": "Loading recording…",
+    "retry": "Retry",
     "recordedFrom": "Recording from {date}",
     "clicks": "{count, plural, one {# click} other {# clicks}}",
     "onThisMac": "on this Mac",
