@@ -536,189 +536,262 @@ pub(crate) fn fuse(input: &FuseInput) -> Vec<FusedMoment> {
 mod tests {
     use super::*;
 
-    fn cue(t_ms: f64, caption: &str) -> Cue {
+    fn cue(t_ms: f64) -> Cue {
         Cue {
             t_ms,
-            caption: caption.to_string(),
+            caption: format!("cue at {t_ms}"),
         }
     }
 
-    fn click(t_ms: f64, label: Option<&str>) -> ClickCluster {
+    fn click(t_ms: f64) -> ClickCluster {
         ClickCluster {
             t_ms,
-            x: 100.0,
-            y: 200.0,
+            x: 0.0,
+            y: 0.0,
             count: 1,
-            label: label.map(str::to_string),
+            label: None,
         }
     }
 
+    fn stroke(start_ms: f64, end_ms: f64, points: &[(f64, f64)]) -> PenStroke {
+        PenStroke {
+            start_ms,
+            end_ms,
+            points: points.to_vec(),
+        }
+    }
+
+    fn segment(start_s: f64, end_s: f64, text: &str) -> (f64, f64, String) {
+        (start_s, end_s, text.to_string())
+    }
+
+    /// The click time each cue was given, in cue order.
+    fn assigned(deixis: &[Cue], clicks: &[ClickCluster]) -> Vec<Option<f64>> {
+        assign_clicks(deixis, clicks)
+            .into_iter()
+            .map(|c| c.map(|c| c.t_ms))
+            .collect()
+    }
+
+    // assign_clicks
+
     #[test]
-    fn assign_clicks_closer_cue_wins() {
-        let cues = [cue(1_000.0, "earlier"), cue(2_500.0, "closer")];
-        let clicks = [click(3_000.0, Some("Save"))];
-        let assigned = assign_clicks(&cues, &clicks);
-        assert!(assigned[0].is_none());
-        assert_eq!(assigned[1].unwrap().t_ms, 3_000.0);
+    fn closer_cue_wins_a_contested_click() {
+        // Both cues are within reach of the click; the second is 500 ms from
+        // it, the first 2 s, so the second takes it and the first gets none.
+        let deixis = [cue(1_000.0), cue(2_500.0)];
+        assert_eq!(assigned(&deixis, &[click(3_000.0)]), [None, Some(3_000.0)]);
     }
 
     #[test]
-    fn assign_clicks_prefers_post_cue_over_closer_pre_cue() {
-        // Click at 5000 ms is 4000 ms after cue 0 (score 4000),
-        // and 500 ms before cue 1 (score 5000 + 500 = 5500).
-        let cues = [cue(1_000.0, "before click"), cue(5_500.0, "after click")];
-        let clicks = [click(5_000.0, None)];
-        let assigned = assign_clicks(&cues, &clicks);
-        assert_eq!(assigned[0].unwrap().t_ms, 5_000.0);
-        assert!(assigned[1].is_none());
+    fn losing_cue_falls_back_to_its_next_best_click() {
+        let deixis = [cue(0.0), cue(1_000.0)];
+        let clicks = [click(1_000.0), click(3_000.0)];
+        assert_eq!(assigned(&deixis, &clicks), [Some(3_000.0), Some(1_000.0)]);
     }
 
     #[test]
-    fn assign_clicks_outside_window_unmatched() {
-        let cues = [cue(10_000.0, "mid")];
-        let clicks = [click(6_999.0, None), click(15_001.0, None)];
-        let assigned = assign_clicks(&cues, &clicks);
-        assert_eq!(assigned, vec![None]);
+    fn equal_scores_go_to_the_earlier_cue() {
+        let deixis = [cue(1_000.0), cue(1_000.0)];
+        assert_eq!(assigned(&deixis, &[click(2_000.0)]), [Some(2_000.0), None]);
     }
 
     #[test]
-    fn assign_clicks_exact_window_boundaries() {
-        let cues = [cue(10_000.0, "mid")];
+    fn a_click_after_the_cue_beats_a_nearer_one_before_it() {
+        // Clicks before a cue score 5 s plus their distance, so one 1 ms early
+        // loses to one 4 s late.
+        let deixis = [cue(10_000.0)];
+        let clicks = [click(9_999.0), click(14_000.0)];
+        assert_eq!(assigned(&deixis, &clicks), [Some(14_000.0)]);
+    }
+
+    #[test]
+    fn a_click_before_the_cue_still_fuses_when_it_is_the_only_one() {
         assert_eq!(
-            assign_clicks(&cues, &[click(7_000.0, None)])[0]
-                .unwrap()
-                .t_ms,
-            7_000.0
+            assigned(&[cue(10_000.0)], &[click(8_000.0)]),
+            [Some(8_000.0)]
+        );
+    }
+
+    #[test]
+    fn the_fuse_window_includes_its_edges() {
+        let deixis = [cue(10_000.0)];
+        assert_eq!(
+            assigned(&deixis, &[click(10_000.0 - FUSE_BEFORE_MS)]),
+            [Some(7_000.0)]
         );
         assert_eq!(
-            assign_clicks(&cues, &[click(15_000.0, None)])[0]
-                .unwrap()
-                .t_ms,
-            15_000.0
-        );
-        assert_eq!(
-            assign_clicks(&cues, &[click(10_000.0, None)])[0]
-                .unwrap()
-                .t_ms,
-            10_000.0
+            assigned(&deixis, &[click(10_000.0 + FUSE_AFTER_MS)]),
+            [Some(15_000.0)]
         );
     }
 
     #[test]
-    fn assign_clicks_tie_breaks_by_cue_index_and_matches_one_to_one() {
-        let equal_cues = [cue(1_000.0, "first"), cue(1_000.0, "second")];
-        let equal_clicks = [click(2_000.0, None)];
-        let assigned = assign_clicks(&equal_cues, &equal_clicks);
-        assert_eq!(assigned[0].unwrap().t_ms, 2_000.0);
-        assert!(assigned[1].is_none());
-
-        let cues = [cue(1_000.0, "a"), cue(2_000.0, "b")];
-        let clicks = [click(2_200.0, None), click(2_800.0, None)];
-        let assigned = assign_clicks(&cues, &clicks);
-        assert_eq!(assigned[0].unwrap().t_ms, 2_800.0);
-        assert_eq!(assigned[1].unwrap().t_ms, 2_200.0);
+    fn a_click_outside_every_cue_window_is_not_assigned() {
+        let deixis = [cue(10_000.0), cue(20_000.0)];
+        let clicks = [click(6_999.0), click(15_001.0), click(25_001.0)];
+        assert_eq!(assigned(&deixis, &clicks), [None, None]);
     }
 
     #[test]
-    fn narration_around_empty_when_no_segment_overlaps() {
-        let segments = vec![
-            (0.0, 1.999, "too early".to_string()),
-            (18.001, 20.0, "too late".to_string()),
-        ];
-        assert_eq!(narration_around(&segments, 10_000.0), "");
+    fn no_cues_or_no_clicks_assign_nothing() {
+        assert!(assign_clicks(&[], &[click(1_000.0)]).is_empty());
+        assert_eq!(assigned(&[cue(1_000.0)], &[]), [None]);
+    }
+
+    // narration_around
+
+    #[test]
+    fn narration_is_empty_when_no_segment_is_near() {
+        let segments = [segment(0.0, 2.0, "early"), segment(40.0, 42.0, "late")];
+        assert_eq!(narration_around(&segments, 20_000.0), "");
+        assert_eq!(narration_around(&[], 20_000.0), "");
     }
 
     #[test]
-    fn narration_around_joins_trims_and_respects_boundaries_and_js_whitespace() {
-        let segments = vec![
-            (1.0, 2.0, "  first ".to_string()),
-            (10.0, 12.0, "\u{FEFF}second\u{2028}".to_string()),
-            (18.0, 19.0, "\u{0085}third\u{3000}".to_string()),
+    fn narration_window_is_eight_seconds_each_side_inclusive() {
+        // Segment times are in seconds, the moment in milliseconds.
+        let segments = [
+            segment(1.0, 2.0, "ends 8 s before"),
+            segment(1.0, 1.999, "ends just past 8 s before"),
+            segment(18.0, 19.0, "starts 8 s after"),
+            segment(18.001, 19.0, "starts just past 8 s after"),
         ];
         assert_eq!(
             narration_around(&segments, 10_000.0),
-            "first second \u{0085}third"
+            "ends 8 s before starts 8 s after"
         );
     }
 
     #[test]
-    fn group_drawings_keeps_distant_strokes_separate() {
-        let strokes = vec![
-            PenStroke {
-                start_ms: 1_000.0,
-                end_ms: 1_500.0,
-                points: vec![(0.1, 0.2)],
-            },
-            PenStroke {
-                start_ms: 4_001.0,
-                end_ms: 4_500.0,
-                points: vec![(0.8, 0.9)],
-            },
+    fn narration_joins_trimmed_segments_in_order() {
+        let segments = [
+            segment(9.0, 10.0, "  first part "),
+            segment(10.0, 11.0, "\tsecond part\n"),
+        ];
+        assert_eq!(
+            narration_around(&segments, 10_000.0),
+            "first part second part"
+        );
+
+        // JavaScript \s whitespace (\u{FEFF}, \u{2028}, \u{3000}) is trimmed; NEL (\u{0085}) is not.
+        let js_ws = [
+            segment(9.0, 10.0, "\u{FEFF}first\u{2028}"),
+            segment(10.0, 11.0, "\u{0085}second\u{3000}"),
+        ];
+        assert_eq!(narration_around(&js_ws, 10_000.0), "first \u{0085}second");
+    }
+
+    #[test]
+    fn narration_includes_a_segment_spanning_the_whole_window() {
+        let segments = [segment(0.0, 60.0, "a long monologue")];
+        assert_eq!(narration_around(&segments, 30_000.0), "a long monologue");
+    }
+
+    // group_drawings
+
+    #[test]
+    fn strokes_far_apart_stay_separate_drawings() {
+        let strokes = [
+            stroke(0.0, 1_000.0, &[(0.1, 0.1), (0.3, 0.3)]),
+            stroke(1_000.0 + DRAW_CLUSTER_GAP_MS + 1.0, 4_000.0, &[(0.7, 0.7)]),
         ];
         let drawings = group_drawings(&strokes);
         assert_eq!(drawings.len(), 2);
-        assert_eq!(drawings[0].start_ms, 1_000.0);
-        assert_eq!(drawings[0].end_ms, 1_500.0);
-        assert_eq!(drawings[0].x, 0.1);
-        assert_eq!(drawings[0].y, 0.2);
-        assert_eq!(drawings[1].start_ms, 4_001.0);
-        assert_eq!(drawings[1].end_ms, 4_500.0);
-        assert_eq!(drawings[1].x, 0.8);
-        assert_eq!(drawings[1].y, 0.9);
+        assert_eq!((drawings[0].start_ms, drawings[0].end_ms), (0.0, 1_000.0));
+        assert_eq!((drawings[0].x, drawings[0].y), (0.2, 0.2));
+        assert_eq!((drawings[1].x, drawings[1].y), (0.7, 0.7));
     }
 
     #[test]
-    fn group_drawings_merges_unsorted_within_threshold_and_rounds_center() {
-        let strokes = vec![
-            PenStroke {
-                start_ms: 4_000.0,
-                end_ms: 4_500.0,
-                points: vec![(0.0, 0.2)],
-            },
-            PenStroke {
-                start_ms: 1_000.0,
-                end_ms: 1_500.0,
-                points: vec![(0.0, 0.0), (0.0625, 0.1)],
-            },
+    fn strokes_within_the_gap_form_one_drawing() {
+        // Unsorted on purpose: grouping runs in start order.
+        let strokes = [
+            stroke(1_000.0 + DRAW_CLUSTER_GAP_MS, 4_000.0, &[(0.9, 0.5)]),
+            stroke(0.0, 1_000.0, &[(0.1, 0.2), (0.3, 0.1)]),
         ];
         let drawings = group_drawings(&strokes);
         assert_eq!(drawings.len(), 1);
-        assert_eq!(drawings[0].start_ms, 1_000.0);
-        assert_eq!(drawings[0].end_ms, 4_500.0);
-        // (0.0 + 0.0625) / 2 = 0.03125 -> JS toFixed(4) rounds tie away from zero to 0.0313
-        assert_eq!(drawings[0].x, 0.0313);
-        assert_eq!(drawings[0].y, 0.1);
+        let d = &drawings[0];
+        assert_eq!((d.start_ms, d.end_ms), (0.0, 4_000.0));
+        // Centre of the bounding box over every point in the group.
+        assert_eq!((d.x, d.y), (0.5, 0.3));
     }
 
     #[test]
-    fn group_drawings_filters_out_empty_point_groups() {
-        let strokes = vec![PenStroke {
-            start_ms: 1_000.0,
-            end_ms: 1_500.0,
-            points: Vec::new(),
-        }];
-        assert!(group_drawings(&strokes).is_empty());
+    fn strokes_are_grouped_in_start_order_not_input_order() {
+        let strokes = [
+            stroke(0.0, 1_000.0, &[(0.1, 0.1)]),
+            stroke(10_000.0, 11_000.0, &[(0.9, 0.9)]),
+            stroke(2_000.0, 3_000.0, &[(0.3, 0.3)]),
+        ];
+        let spans: Vec<(f64, f64)> = group_drawings(&strokes)
+            .iter()
+            .map(|d| (d.start_ms, d.end_ms))
+            .collect();
+        assert_eq!(spans, [(0.0, 3_000.0), (10_000.0, 11_000.0)]);
     }
 
     #[test]
-    fn with_clicked_label_formats_and_bounds_utf16() {
-        assert_eq!(with_clicked_label("Click here", None), "Click here");
-        let long_caption = "x".repeat(250);
-        assert_eq!(with_clicked_label(&long_caption, None), long_caption);
+    fn drawing_centres_are_rounded_to_four_places() {
+        let strokes = [stroke(0.0, 100.0, &[(0.0, 0.0), (0.123456, 0.987654)])];
+        let d = &group_drawings(&strokes)[0];
+        assert_eq!((d.x, d.y), (0.0617, 0.4938));
+
+        // Exact midpoint 0.03125 rounds away from zero to 0.0313 (JS toFixed(4) tie semantics).
+        let tie = [stroke(0.0, 100.0, &[(0.0, 0.0), (0.0625, 0.1)])];
+        let d = &group_drawings(&tie)[0];
+        assert_eq!((d.x, d.y), (0.0313, 0.05));
+    }
+
+    #[test]
+    fn a_drawing_without_points_is_dropped() {
+        let strokes = [
+            stroke(0.0, 100.0, &[]),
+            stroke(10_000.0, 10_100.0, &[]),
+            stroke(10_200.0, 10_300.0, &[(0.4, 0.6)]),
+        ];
+        let drawings = group_drawings(&strokes);
+        assert_eq!(drawings.len(), 1);
+        assert_eq!(drawings[0].start_ms, 10_000.0);
+        assert_eq!((drawings[0].x, drawings[0].y), (0.4, 0.6));
+        assert!(group_drawings(&[]).is_empty());
+    }
+
+    // with_clicked_label
+
+    #[test]
+    fn a_click_label_is_appended_to_the_caption() {
         assert_eq!(
-            with_clicked_label("Click here", Some("Save")),
-            "Click here, clicked 'Save'"
+            with_clicked_label("Opens the menu", Some("Save")),
+            "Opens the menu, clicked 'Save'"
         );
         // Rust treats Some("") as a label (unlike TS clickTargetPhrase, which treats "" as falsy).
         assert_eq!(
-            with_clicked_label("Click here", Some("")),
-            "Click here, clicked ''"
+            with_clicked_label("Opens the menu", Some("")),
+            "Opens the menu, clicked ''"
         );
+    }
 
-        let prefix = "x".repeat(210);
-        let truncated = with_clicked_label(&prefix, Some("Save"));
-        assert_eq!(js::utf16_len(&truncated), 220);
-        assert_eq!(truncated, format!("{prefix}, clicked "));
+    #[test]
+    fn no_label_leaves_the_caption_unchanged() {
+        assert_eq!(with_clicked_label("Opens the menu", None), "Opens the menu");
+        let long_caption = "x".repeat(250);
+        assert_eq!(with_clicked_label(&long_caption, None), long_caption);
+    }
+
+    #[test]
+    fn labelled_captions_are_cut_at_220_utf16_units() {
+        let caption = "a".repeat(200);
+        let out = with_clicked_label(&caption, Some("Save changes"));
+        assert_eq!(js::utf16_len(&out), 220);
+        assert!(out.ends_with(", clicked 'Save chan"));
+
+        // An emoji counts as two units, as it does in JavaScript.
+        let caption = "\u{1F600}".repeat(100);
+        let out = with_clicked_label(&caption, Some("Save changes"));
+        assert_eq!(js::utf16_len(&out), 220);
+        assert!(out.ends_with(", clicked 'Save chan"));
 
         // Cutting through a 2-unit UTF-16 surrogate pair at index 220 produces U+FFFD.
         let emoji_prefix = "a".repeat(208);

@@ -227,8 +227,11 @@ The fastest way to run it is the CLI with `--local`:
 npm i -g @clipy/cli
 clipy models download english-fast          # on-device speech, one-time download
 clipy speech install                        # the engine that runs it (about 35 MB)
-clipy record --local --max 120              # press Enter or Ctrl-C to stop
+clipy record --local --mic --max 120        # press Enter or Ctrl-C to stop
 ```
+
+Use `--mic` to include your microphone for spoken transcription. Omit it for
+a recording without microphone audio.
 
 The last line prints the path of `recording.arec`. Give that path to your
 agent. `clipy context import demo.mov --local` does the same for a video file,
@@ -240,7 +243,7 @@ Clipy at a model you run yourself:
 ```bash
 export CLIPY_MODEL_PROVIDER=ollama          # or: lmstudio, custom
 export CLIPY_MODEL=<model you pulled>
-clipy record --local
+clipy record --local --mic
 ```
 
 Hosted providers work the same way (`openrouter`, `openai`, `gemini`, `groq`)
@@ -295,6 +298,24 @@ clipy session stop --local                                 # waits for the app t
 Each command ends by printing the path of the take's `recording.arec`, which
 the agent then reads. `--json` prints the result as JSON instead. The first
 take an agent starts asks for your consent in the app.
+
+## Try the moment planner
+
+`examples/plan-moments.mjs` runs the moment planner on the sample recording in
+`packages/moments/test/fixtures/flare-sample.json`. It uses no model provider,
+so nothing leaves your machine and no key is needed. It prints each moment's
+time, source and caption (the planner calls the caption `reason`).
+
+```bash
+pnpm install
+pnpm build
+node examples/plan-moments.mjs
+```
+
+On the sample you get the hold-Control highlight (`flare`) at 00:20.223 and
+the clicks. The script builds the planner input the same way
+`packages/moments/test/planMoments.test.ts` does, so it is the shortest way to
+see how `planMoments` is called.
 
 ## What is in this repository
 
