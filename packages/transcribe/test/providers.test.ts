@@ -9,6 +9,7 @@ import { transcribeDeepgram } from "../src/providers/deepgram.js";
 import { transcribeElevenLabs } from "../src/providers/elevenlabs.js";
 import { transcribeGemini } from "../src/providers/gemini.js";
 import { ProviderError, requestJson } from "../src/providers/http.js";
+import { transcribeGroq, GROQ_DEFAULT_MODEL } from "../src/providers/groq.js";
 import { transcribeOpenAICompatible } from "../src/providers/openai.js";
 import { audioInput, fakeServer, formData, json, tempDir, wavSeconds, type FakeServer } from "./helpers.js";
 
@@ -118,6 +119,61 @@ describe("openai-compatible", () => {
     const r = await transcribe(media, { kind: "openai-compatible", baseUrl: server.url, apiKey: KEY, model: "whisper-large-v3-turbo" }, { onProgress: (p) => stages.add(p.stage) });
     expect(r).toEqual({ segments: [{ startMs: 0, endMs: 1000, text: "ok" }], engine: "openai-compatible:whisper-large-v3-turbo", language: "en", gaps: [] });
     expect([...stages]).toEqual(["extract", "transcribe"]);
+  });
+});
+
+describe("groq", () => {
+  it("posts to /audio/transcriptions with Bearer auth and returns groq:<model> engine", async () => {
+    server = await fakeServer(async (_req, res) => {
+      json(res, {
+        text: "hello from groq",
+        language: "en",
+        segments: [
+          { id: 0, start: 0.1, end: 0.9, text: " hello from groq" },
+        ],
+      });
+    });
+    const input = await audioInput(2);
+    const r = await transcribeGroq(input, { apiKey: KEY, baseUrl: server.url });
+    expect(r.segments).toEqual([{ startMs: 100, endMs: 900, text: "hello from groq" }]);
+    expect(r.language).toBe("en");
+    expect(r.engine).toBe(`groq:${GROQ_DEFAULT_MODEL}`);
+
+    const [req] = server.requests;
+    expect(req.method).toBe("POST");
+    expect(req.url).toBe("/audio/transcriptions");
+    expect(req.headers.authorization).toBe(`Bearer ${KEY}`);
+    const form = await formData(req);
+    expect(form.get("model")).toBe(GROQ_DEFAULT_MODEL);
+    expect(form.get("response_format")).toBe("verbose_json");
+    const file = form.get("file") as File;
+    expect(file.name).toBe("audio.wav");
+    expect(file.type).toBe("audio/wav");
+  });
+
+  it("uses a custom model when one is supplied", async () => {
+    server = await fakeServer((_req, res) => json(res, { segments: [{ start: 0, end: 1, text: "custom model" }] }));
+    const r = await transcribeGroq(await audioInput(1), { apiKey: KEY, baseUrl: server.url, model: "whisper-large-v3" });
+    expect(r.engine).toBe("groq:whisper-large-v3");
+    const form = await formData(server.requests[0]);
+    expect(form.get("model")).toBe("whisper-large-v3");
+  });
+
+  it("reports HTTP errors without leaking the key or the body", async () => {
+    server = await fakeServer((_req, res) => json(res, { error: { message: `invalid key ${KEY} ${SECRET_TEXT}` } }, 401));
+    await expectSafeError(transcribeGroq(await audioInput(1), { apiKey: KEY, baseUrl: server.url }), "groq", 401);
+  });
+
+  it("works end to end through transcribe() with kind: groq", async () => {
+    server = await fakeServer((_req, res) => json(res, { language: "en", segments: [{ start: 0, end: 1, text: "groq end to end" }] }));
+    const dir = tempDir();
+    const media = join(dir, "tone.m4a");
+    execFileSync("ffmpeg", ["-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "sine=duration=2", "-c:a", "aac", media]);
+    const r = await transcribe(media, { kind: "groq", apiKey: KEY, baseUrl: server.url });
+    expect(r.engine).toBe(`groq:${GROQ_DEFAULT_MODEL}`);
+    expect(r.segments).toEqual([{ startMs: 0, endMs: 1000, text: "groq end to end" }]);
+    expect(r.language).toBe("en");
+    expect(r.gaps).toEqual([]);
   });
 });
 

@@ -18,6 +18,7 @@ import { audioInputFor, type AudioInput, type EngineOutput } from "./providers/c
 import { transcribeDeepgram } from "./providers/deepgram.js";
 import { transcribeElevenLabs } from "./providers/elevenlabs.js";
 import { transcribeGemini } from "./providers/gemini.js";
+import { transcribeGroq } from "./providers/groq.js";
 import { transcribeOpenAICompatible } from "./providers/openai.js";
 import type { TranscribeOptions, TranscribeResult, TranscriptGap, TranscriptionConfig } from "./types.js";
 
@@ -92,6 +93,8 @@ function runEngine(input: AudioInput, config: Exclude<TranscriptionConfig, { kin
       return transcribeElevenLabs(input, config);
     case "gemini":
       return transcribeGemini(input, config);
+    case "groq":
+      return transcribeGroq(input, config);
     default: {
       const kind = (config as { kind?: unknown }).kind;
       throw new Error(`Unknown transcription kind "${String(kind)}"`);
