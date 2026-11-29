@@ -778,7 +778,8 @@
     "hidePreview": "Hide camera preview",
     "hidePreviewHint": "Hide preview; camera keeps recording",
     "turnOff": "Turn camera off",
-    "size": "Camera size"
+    "size": "Camera size",
+    "actionFailed": "Camera control failed. Try again."
   },
   "windowSelect": {
     "select": "Select {app}",
