@@ -217,6 +217,7 @@ function sendLink($: $, id: string, waitToken?: number): Promise<void> {
 }
 
 let nextSubmission = 0
+let latestFailure: { submission: number; error: string; hint: string } | undefined
 
 /** Release the band before queuing the prompt. Only this handoff can report a failure in its idle band. */
 export async function submitOrSay($: $, text: string, where: string, waitToken?: number): Promise<void> {
@@ -230,22 +231,19 @@ export async function submitOrSay($: $, text: string, where: string, waitToken?:
   })
   if (!mine) return
 
-  const notSent = async (why: string) => {
+  const notSent = (why: string) => {
     const error = `The recording is ready but could not be sent to Claude (${why}).`
     const hint = `Paste this into the prompt: ${where}`
-    let shown = false
-    await update($, recording, (st): RecordState => {
-      if (st.submission !== submission) return st
-      shown = true
-      return { ...IDLE, error, hint }
-    })
-    if (!shown) $.ui.log(`${error} ${hint}`)
+    // The log keeps every recovery location, even when another take owns the band.
+    $.ui.log(`${error} ${hint}`)
+    if (!latestFailure || submission > latestFailure.submission) {
+      latestFailure = { submission, error, hint }
+      $.ui.invalidate('ui.render')
+    }
   }
   void $.prompt.submit({ text }).then(
-    async result => {
-      if (result.drop) await notSent(result.drop)
-    },
-    async (e: unknown) => notSent(e instanceof Error ? e.message : String(e)),
+    result => { if (result.drop) notSent(result.drop) },
+    (e: unknown) => notSent(e instanceof Error ? e.message : String(e)),
   )
 }
 
@@ -848,7 +846,10 @@ export const register: Register = (on, options) => {
     const mode: Mode = await modeOf($)
     if (!mode) return next(e)
 
-    const state = await read($, recording)
+    const current = await read($, recording)
+    const state = latestFailure && latestFailure.submission === current.submission
+      ? { ...current, error: latestFailure.error, hint: latestFailure.hint }
+      : current
     // A take in progress always shows, hidden or not.
     if (state.phase === 'idle' && !state.error && (await read($, hidden))) return next(e)
     const elements = $.ui.resolve(e)

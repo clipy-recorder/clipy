@@ -416,6 +416,7 @@ function cloudHost(
 ) {
   const library: Rec[] = [{ id: 'old1', createdAt: '2026-11-27T09:00:00.000Z', stage: 'ready', agentReadiness: 'complete' }]
   const prompts: string[] = []
+  const submissions: Promise<{ drop: string }>[] = []
   const runs: string[][] = []
   const auth: string[] = []
   const clock = mock.clock(on)
@@ -465,7 +466,7 @@ function cloudHost(
   })
   on('prompt.submit', (_, e) => {
     prompts.push(e.text)
-    return { text: e.text }
+    return submissions.shift() ?? { text: e.text }
   })
   const toasts: string[] = []
   on('ui.toast', (_, e) => {
@@ -473,7 +474,7 @@ function cloudHost(
     return { value: undefined }
   })
   const add = (r: Rec) => library.unshift(r)
-  return { library, prompts, runs, auth, clock, add, answers, toasts, login, signinBodies, vars }
+  return { library, prompts, submissions, runs, auth, clock, add, answers, toasts, login, signinBodies, vars }
 }
 
 test('a local session keeps the plain band and the plain Record button', async ($, on) => {
@@ -521,6 +522,30 @@ test('cloud: record on the computer, and Claude gets the new recording once it i
   expect(await ui.find({ key: 'record' })).toBeDefined()
   // A cloud session never runs the Clipy CLI.
   expect(runs).toEqual([])
+  await ui.unmount()
+})
+
+test('a queued share link failure leaves a later cloud wait polling', async ($, on) => {
+  const { prompts, submissions, add, clock } = cloudHost(on)
+  const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  const first = heldSubmission()
+  submissions.push(first.result)
+  await ui.press({ key: 'record' })
+  add({ id: 'first', createdAt: '2026-11-27T10:00:00.000Z', stage: 'ready', agentReadiness: 'complete' })
+  await ui.press({ key: 'send' })
+  expect(prompts.length).toBe(1)
+
+  await clock.advance(1000)
+  await ui.press({ key: 'record' })
+  first.drop('removed from queue')
+  await clock.advance(1000)
+  expect(await ui.find({ key: 'send' })).toBeDefined()
+  expect(await ui.find({ key: 'cancel' })).toBeDefined()
+  add({ id: 'second', createdAt: '2026-11-27T10:01:00.000Z', stage: 'ready', agentReadiness: 'complete' })
+  await clock.advance(5000)
+  expect(prompts.length).toBe(2)
+  expect(prompts[1]).toContain('https://clipy.online/video/second.arec')
+  expect(await ui.find({ key: 'record' })).toBeDefined()
   await ui.unmount()
 })
 
