@@ -554,6 +554,24 @@ describe("gemini", () => {
       }
     });
 
+    it.each([
+      { input: 12, expected: 12, label: "number 12" },
+      { input: "12", expected: 12, label: "string '12'" },
+      { input: "12.5s", expected: 12.5, label: "string with suffix '12.5s'" },
+      { input: "1:02.5", expected: 62.5, label: "MM:SS.ms '1:02.5'" },
+      { input: "01:00:00", expected: 3600, label: "HH:MM:SS '01:00:00'" },
+      { input: " 3 ", expected: 3, label: "padded string ' 3 '" },
+    ])("parses valid timestamp and verifies numeric values: $label ($input -> $expected)", ({ input, expected }) => {
+      const parsed = GeminiTranscript.safeParse({
+        segments: [{ start: input, end: input, text: "ok" }],
+      });
+      expect(parsed.success).toBe(true);
+      if (parsed.success) {
+        expect(parsed.data.segments[0].start).toBe(expected);
+        expect(parsed.data.segments[0].end).toBe(expected);
+      }
+    });
+
     it("rejects a blank time string, matching the Rust port", () => {
       for (const s of ["", " ", "s", " s "]) {
         expect(GeminiTranscript.safeParse(seg(s)).success).toBe(false);
@@ -570,6 +588,30 @@ describe("gemini", () => {
       for (const s of ["1:2:3:4", "1:bad:3", "abc"]) {
         expect(GeminiTranscript.safeParse(seg(s)).success).toBe(false);
       }
+    });
+
+    it.each([
+      { input: "abc", label: "non-numeric string 'abc'" },
+      { input: "1:2:3:4", label: "more than 3 colon segments '1:2:3:4'" },
+      { input: -5, label: "negative number -5" },
+      { input: "-5", label: "negative string '-5'" },
+    ])("rejects invalid timestamp $label ($input)", ({ input }) => {
+      const startInvalid = GeminiTranscript.safeParse({
+        segments: [{ start: input, end: 10, text: "ok" }],
+      });
+      expect(startInvalid.success).toBe(false);
+
+      const endInvalid = GeminiTranscript.safeParse({
+        segments: [{ start: 0, end: input, text: "ok" }],
+      });
+      expect(endInvalid.success).toBe(false);
+    });
+
+    it("specifically rejects '1:2:3:4' exceeding 3 time segments", () => {
+      const parsed = GeminiTranscript.safeParse({
+        segments: [{ start: "1:2:3:4", end: 10, text: "ok" }],
+      });
+      expect(parsed.success).toBe(false);
     });
   });
 });
