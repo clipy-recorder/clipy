@@ -169,6 +169,33 @@ We also use real issues from this repository in our hiring process.
 Candidates work on distinct issues in their own forks, and shortlisted
 candidates open pull requests here like anyone else, under the
 `hiring-cohort` label. Everyone's contribution is reviewed the same way.
+Troubleshooting setup failures
+If you face problems while setting up Clipy, check the following common issues: 
+1. Wrong pnpm version
+
+* Clipy requires the pnpm version specified in the root package.json.
+* If you have a different version, enable Corepack and run corepack enable.
+* Check your version using pnpm --version.
+
+2. Node.js version is too old
+
+* Clipy requires Node.js 20.19 or newer.
+* Check your installed version using node --version.
+* Update Node.js if your version is older than 20.19.
+
+3. FFmpeg is not found
+
+* FFmpeg is required for recording-related tests.
+* Make sure FFmpeg is installed and added to your system PATH.
+* Verify installation using ffmpeg -version.
+
+4. Xvfb is missing on Linux
+
+* Xvfb is required for Linux recording tests.
+* Install it using sudo apt-get install xvfb.
+* Run the tests again after installation.
+
+If the problem continues, check the error message and ensure all required dependencies are installed correctly.
 
 ## Conduct
 
