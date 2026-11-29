@@ -41,7 +41,14 @@
       "recoveryMany": "{count} unfinished recordings are still saved on this computer. Open Clipy to upload or discard them.",
       "clipboardCopiedOnly": "Copied. Clipy couldn't paste it for you, so press {key}.",
       "linkCopied": "Video link ready and copied to your clipboard.",
-      "linkReady": "Your video link is ready."
+      "linkReady": "Your video link is ready.",
+      "talkTitle": "Talk to your agent",
+      "talkStartFailed": "Clipy could not start recording: {reason}",
+      "talkStopFailed": "Clipy could not finish this recording. It is kept in Local recordings.",
+      "talkNoWords": "No speech was heard, so nothing was pasted. The recording is kept in Local recordings.",
+      "talkCopiedOnly": "Copied. Press ⌘V to paste. Turn on Clipy in System Settings, Privacy & Security, Accessibility to paste automatically.",
+      "dictateNoWords": "No speech was heard, so nothing was pasted.",
+      "dictateNotReady": "The transcript was not ready in time, so nothing was pasted. The recording is kept in Local recordings."
     },
     "windowTitles": {
       "whatsNew": "What's new in Clipy",
@@ -81,7 +88,9 @@
       "windowOffscreen": "That window is not on screen any more. Bring it into view, then retry.",
       "micStartFailedWindows": "Clipy could not start your microphone, so this recording has no mic audio. Open Settings > Privacy & security > Microphone and allow desktop apps to use it, or choose another microphone.",
       "micSilentWindows": "No microphone input detected. Check that your mic is not muted and is allowed in Settings > Privacy & security > Microphone, or choose another input.",
-      "micStoppedWindows": "No microphone input detected. Your mic stopped sending audio. Check that it is connected, or choose another input."
+      "micStoppedWindows": "No microphone input detected. Your mic stopped sending audio. Check that it is connected, or choose another input.",
+      "talkKeyUnsupported": "Use one key on its own: Option, Right Option, Control, Fn, Right Shift or F1 to F20. Letter keys would type while held, and Command would stop Control from highlighting.",
+      "talkKeyInUse": "That key is already used by the other kind of take (Option covers Right Option too). Pick another key, or clear it there first."
     }
   },
   "app": {
@@ -128,6 +137,68 @@
       "pitch": "Want share links anyone can watch, AI with no keys to manage and team workspaces? That is the full {fullApp} app, a separate download.",
       "button": "Get {fullApp}"
     },
+    "preferences": {
+      "sections": {
+        "aiAndTranscription": "AI and transcription",
+        "about": "About"
+      },
+      "loading": "Loading settings…",
+      "save": "Save",
+      "saving": "Saving…",
+      "megabytes": "{mb} MB",
+      "providers": {
+        "none": "Rules only",
+        "custom": "Custom URL"
+      },
+      "key": {
+        "saved": "{label} saved",
+        "replace": "Replace",
+        "optional": "{label} (optional)",
+        "keep": "Keep the saved key",
+        "removeHint": "Leave empty and save to remove it."
+      },
+      "model": {
+        "title": "Moment selection",
+        "subtitle": "Rules pick moments from your clicks, Flare and drawing. A model can also pick the moments you point out while talking.",
+        "apiKey": "API key",
+        "modelLabel": "Model",
+        "modelPlaceholder": "Model name",
+        "modelDefaultPlaceholder": "Model (default {model})",
+        "baseUrlLabel": "Base URL",
+        "baseUrlPlaceholder": "Base URL, for example http://127.0.0.1:8080/v1",
+        "baseUrlDefaultPlaceholder": "Base URL (default {url})",
+        "savedRulesOnly": "Saved. Moments come from rules only.",
+        "savedProvider": "Saved. {provider} picks spoken cues from the next recording."
+      },
+      "transcription": {
+        "title": "Transcription",
+        "macSubtitle": "On this Mac with Apple Speech, while you record. The audio never leaves this Mac.",
+        "windowsSubtitle": "A downloaded model transcribes on this PC. A provider key sends the audio to that provider instead.",
+        "apple": "On this Mac (Apple Speech)",
+        "englishFast": "English, fast (download, about 104 MB)",
+        "multilingual": "All languages (download, about 161 MB)",
+        "withKey": "{provider} (your key)",
+        "providerApiKey": "{provider} API key",
+        "modelLabel": "Transcription model",
+        "modelPlaceholder": "Model (optional, the provider's default otherwise)",
+        "saved": "Saved. Used from the next recording."
+      },
+      "download": {
+        "installed": "Downloaded. Transcribes on this {device}.",
+        "verifying": "Checking the download…",
+        "downloading": "Downloading {received} of {total}",
+        "notDownloaded": "Not downloaded yet ({size}).",
+        "button": "Download"
+      },
+      "privacyNoticeMac": "With no model provider and Apple Speech, nothing leaves this {device}. A model provider receives the transcript text, click labels and a bounded sample of pointer and key events. A transcription key sends the audio to that provider.",
+      "privacyNoticeWindows": "With no model provider and a downloaded transcription model, nothing leaves this {device}. A model provider receives the transcript text, click labels and a bounded sample of pointer and key events. A transcription key sends the audio to that provider.",
+      "about": {
+        "versionHint": "Version {version} · source and setup notes",
+        "sourceHint": "Source and setup notes",
+        "releases": "Releases",
+        "releasesHint": "New versions of Clipy Local"
+      }
+    },
     "empty": "No local recordings yet"
   },
   "whatsNewCard": {
@@ -144,7 +215,8 @@
     "tabs": {
       "enhance": "Enhance",
       "video": "Video & audio",
-      "preferences": "Preferences"
+      "preferences": "Preferences",
+      "shortcuts": "Shortcuts"
     },
     "clipboardSubtitle": {
       "off": "Paste anything you copied before. Stays on this {device}.",
@@ -265,6 +337,46 @@
       "title": "Language",
       "subtitle": "Menus, windows and notifications. System default follows your {os} language.",
       "label": "Language"
+    },
+    "talk": {
+      "controlHint": "If macOS dictation is set to \"Press Control Key Twice\", turn that off in System Settings, Keyboard, Dictation.",
+      "fnClash": "macOS also uses the Fn key, so its emoji picker or dictation would open on top. Open System Settings, Keyboard, and set \"Press 🌐 key to\" to Do Nothing, or pick another talk key under Shortcuts."
+    },
+    "transcription": {
+      "title": "Transcription",
+      "intro": "Local recordings are transcribed on this Mac. Use Apple's built-in speech recognition, or download an open-source model that runs here. Your audio never leaves this Mac either way.",
+      "engine": {
+        "title": "Transcribe with",
+        "apple": "Apple (built in)",
+        "appleHint": "Transcribes live while you record.",
+        "modelHint": "Transcribes each recording right after you stop."
+      },
+      "model": {
+        "size": "{size} download",
+        "installed": "Downloaded, {size}",
+        "downloading": "Downloading, {percent}%",
+        "download": "Download",
+        "cancel": "Cancel"
+      },
+      "dictionary": {
+        "title": "Dictionary",
+        "empty": "Add names, products and jargon so local transcripts spell them right.",
+        "count": "{count, plural, one {# word} other {# words}} spelled your way in local transcripts.",
+        "edit": "Edit",
+        "hide": "Done",
+        "intro": "Apple's speech recognition listens for these words while you talk, and every local transcript, whichever engine wrote it, spells them exactly as you typed them. The list stays on this Mac.",
+        "wordLabel": "Word",
+        "wordPlaceholder": "Word, spelled your way (Clipy)",
+        "soundsLikeLabel": "Sounds like",
+        "soundsLikePlaceholder": "Sounds like, optional (clippy, klippy)",
+        "soundsLikeHint": "Misspellings to replace, separated by commas.",
+        "add": "Add",
+        "remove": "Remove",
+        "removeLabel": "Remove {word}",
+        "soundsLikeList": "Replaces {spellings}",
+        "overAppleLimit": "Apple listens for the first {limit} words. Every word still gets the spelling fix.",
+        "full": "The dictionary holds up to {max} words."
+      }
     }
   },
   "ui": {
@@ -362,7 +474,22 @@
     "clearLabel": "Clear shortcut",
     "clear": "Clear",
     "startStop": "Start / stop",
-    "worksAnywhere": "Works anywhere"
+    "worksAnywhere": "Works anywhere",
+    "talk": {
+      "label": "Show",
+      "hint": "Words and recording",
+      "dictateLabel": "Dictate",
+      "dictateHint": "Words only",
+      "howTo": "Hold to talk, or press twice for hands-free. Esc cancels.",
+      "press": "Press one key… (Esc to cancel)",
+      "keys": {
+        "option": "⌥",
+        "right_option": "Right ⌥",
+        "control": "⌃",
+        "fn": "fn",
+        "right_shift": "Right ⇧"
+      }
+    }
   },
   "effects": {
     "title": "Effects",
@@ -763,6 +890,7 @@
     "nextMatch": "Next match",
     "previousMatch": "Previous match",
     "noMatches": "No matches found",
+    "copyTranscript": "Copy transcript",
     "noSpeech": "No speech recognized.",
     "transcribing": "Transcribing…"
   },

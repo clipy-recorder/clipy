@@ -144,7 +144,8 @@
     "tabs": {
       "enhance": "補正",
       "video": "ビデオとオーディオ",
-      "preferences": "環境設定"
+      "preferences": "環境設定",
+      "shortcuts": "ショートカット"
     },
     "clipboardSubtitle": {
       "off": "以前コピーしたものを何でも貼り付けられます。この {device} にだけ保存されます。",
@@ -758,6 +759,7 @@
     "dontOpen": "自動で開かない",
     "keyMoments": "キーモーメント",
     "transcript": "文字起こし",
+    "copyTranscript": "文字起こしをコピー",
     "noSpeech": "音声は認識されませんでした。",
     "transcribing": "文字起こし中…"
   },
