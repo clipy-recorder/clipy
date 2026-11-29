@@ -166,6 +166,13 @@ describe("parseSourceId", () => {
     expect(parseSourceId("Window:0X1A")).toEqual({ kind: "window", id: 0x1a });
   });
 
+  it("rejects source numbers that cannot be represented exactly", () => {
+    for (const source of ["display:9007199254740993", "window:9007199254740993", "window:0x20000000000001", `display:${"9".repeat(400)}`]) {
+      expect(() => parseSourceId(source)).toThrow(/unknown capture source/);
+    }
+    expect(parseSourceId("display:9007199254740991")).toEqual({ kind: "display", index: Number.MAX_SAFE_INTEGER });
+  });
+
   it("rejects anything else", () => {
     expect(() => parseSourceId("screen-1")).toThrow(/unknown capture source/);
     expect(() => parseSourceId("display:")).toThrow(/unknown capture source/);
