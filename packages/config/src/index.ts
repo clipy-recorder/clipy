@@ -27,8 +27,18 @@
  * Telemetry is always off in this edition.
  */
 import { randomBytes } from "node:crypto";
-import { chmodSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import {
+  chmodSync,
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  readlinkSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { dirname, isAbsolute, resolve } from "node:path";
 import { PROVIDER_BASE_URLS, type ModelProvider } from "@clipy/moments";
 import { ConfigError } from "./errors.js";
 import { configPath, envValue } from "./paths.js";
@@ -118,6 +128,33 @@ function readStored(path: string): StoredFile {
     throw new ConfigError(`The config file ${path} has an invalid setting: ${describeIssues(parsed.error)}.`);
   }
   return parsed.data as StoredFile;
+}
+
+function resolveWritePath(path: string): string {
+  try {
+    return realpathSync(path);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  }
+
+  let currentPath = path;
+  for (let links = 0; links <= 40; links++) {
+    let stats;
+    try {
+      stats = lstatSync(currentPath);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return currentPath;
+      throw error;
+    }
+    if (!stats.isSymbolicLink()) return currentPath;
+    if (links === 40) break;
+    const target = readlinkSync(currentPath);
+    currentPath = isAbsolute(target) ? target : resolve(dirname(currentPath), target);
+  }
+
+  const error = new Error("Too many symbolic links") as NodeJS.ErrnoException;
+  error.code = "ELOOP";
+  throw error;
 }
 
 function sameUrl(a: string | undefined, b: string | undefined): boolean {
@@ -275,12 +312,20 @@ export function saveConfig(patch: Partial<StoredConfig>, env: NodeJS.ProcessEnv 
   const parsed = storedConfigSchema.safeParse(next);
   if (!parsed.success) throw new ConfigError(`Cannot save settings: ${describeIssues(parsed.error)}.`);
 
-  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-  const temp = `${path}.${randomBytes(6).toString("hex")}.tmp`;
+  let writePath: string;
+  try {
+    writePath = resolveWritePath(path);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    throw new ConfigError(`Cannot write the config file ${path} (${code ?? "unknown error"}).`);
+  }
+
+  mkdirSync(dirname(writePath), { recursive: true, mode: 0o700 });
+  const temp = `${writePath}.${randomBytes(6).toString("hex")}.tmp`;
   try {
     writeFileSync(temp, `${JSON.stringify(parsed.data, null, 2)}\n`, { mode: 0o600 });
     chmodSync(temp, 0o600);
-    renameSync(temp, path);
+    renameSync(temp, writePath);
   } catch (error) {
     rmSync(temp, { force: true });
     const code = (error as NodeJS.ErrnoException).code;

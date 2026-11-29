@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -240,6 +240,56 @@ describe("transcription presets", () => {
 });
 
 describe("saveConfig", () => {
+  it("writes to a normal path", () => {
+    saveConfig({ transcription: { kind: "none" } }, env);
+    expect(JSON.parse(readFileSync(file, "utf8"))).toMatchObject({
+      version: 1,
+      transcription: { kind: "none" },
+    });
+  });
+
+  it("writes through a symlink without replacing it", ({ skip }) => {
+    const target = join(dir, "target.json");
+    writeFileSync(target, '{"version":1}');
+    mkdirSync(join(dir, "nested"), { recursive: true });
+    try {
+      symlinkSync(target, file);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (process.platform === "win32" && (code === "EPERM" || code === "EACCES")) skip();
+      throw error;
+    }
+
+    saveConfig({ transcription: { kind: "none" } }, env);
+
+    expect(lstatSync(file).isSymbolicLink()).toBe(true);
+    expect(JSON.parse(readFileSync(target, "utf8"))).toMatchObject({
+      version: 1,
+      transcription: { kind: "none" },
+    });
+  });
+
+  it("saves when the config path is a dangling symlink", ({ skip }) => {
+    const target = join(dir, "target-dir", "missing-target.json");
+    const relativeTarget = join("..", "target-dir", "missing-target.json");
+    mkdirSync(join(dir, "nested"), { recursive: true });
+    try {
+      symlinkSync(relativeTarget, file);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (process.platform === "win32" && (code === "EPERM" || code === "EACCES")) skip();
+      throw error;
+    }
+
+    saveConfig({ transcription: { kind: "none" } }, env);
+
+    expect(lstatSync(file).isSymbolicLink()).toBe(true);
+    expect(JSON.parse(readFileSync(target, "utf8"))).toMatchObject({
+      version: 1,
+      transcription: { kind: "none" },
+    });
+  });
+
   it.skipIf(process.platform === "win32")("writes the file with mode 0600", () => {
     saveConfig({ model: { preset: "openrouter", apiKey: "sk-or" } }, env);
     expect(statSync(file).mode & 0o777).toBe(0o600);
