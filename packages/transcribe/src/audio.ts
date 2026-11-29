@@ -17,6 +17,13 @@ interface RunResult {
   stderr: string;
 }
 
+export class FfmpegError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "FfmpegError";
+  }
+}
+
 function abortError(): Error {
   const err = new Error("Transcription was cancelled");
   err.name = "AbortError";
@@ -45,22 +52,19 @@ function runFfmpeg(args: string[], signal?: AbortSignal, keepStderr = 64 * 1024)
       fn();
     };
     signal?.addEventListener("abort", onAbort, { once: true });
+    if (signal?.aborted) onAbort();
     proc.stderr.setEncoding("utf8");
     proc.stderr.on("data", (d: string) => {
       stderr += d;
       if (stderr.length > keepStderr * 2) stderr = stderr.slice(-keepStderr);
     });
     proc.on("error", (err: NodeJS.ErrnoException) => {
-      finish(() =>
-        reject(
-          err.code === "ENOENT"
-            ? new Error(
-                "ffmpeg was not found. Install ffmpeg (https://ffmpeg.org/download.html) " +
-                  "and make sure it is on your PATH, or set CLIPY_FFMPEG to its full path.",
-              )
-            : new Error(`ffmpeg could not start: ${err.code ?? err.message}`),
-        ),
-      );
+      const message =
+        err.code === "ENOENT"
+          ? "ffmpeg was not found. Install ffmpeg (https://ffmpeg.org/download.html) " +
+            "and make sure it is on your PATH, or set CLIPY_FFMPEG to its full path."
+          : `ffmpeg could not start: ${err.code ?? err.message}`;
+      finish(() => reject(new FfmpegError(message)));
     });
     proc.on("close", (code) => finish(() => resolve({ code, stderr })));
   });
@@ -226,7 +230,7 @@ export async function readWavSlice(path: string, info: WavInfo, startSec: number
   return wavFromPcm(pcm, info.sampleRate);
 }
 
-/** ffmpeg silencedetect over the WAV. Best effort: any failure means "no silences found". */
+/** ffmpeg silencedetect over the WAV. An empty list means no silence was found. */
 export async function detectSilences(
   wavPath: string,
   signal?: AbortSignal,
@@ -234,37 +238,37 @@ export async function detectSilences(
   noiseDb = -30,
   minSilenceSec = 0.4,
 ): Promise<SilenceSpan[]> {
-  try {
-    const { code, stderr } = await runFfmpeg(
-      ["-hide_banner", "-nostats", "-nostdin", "-i", ffmpegInput(wavPath), "-af", `silencedetect=noise=${noiseDb}dB:d=${minSilenceSec}`, "-f", "null", "-"],
-      signal,
-      16 * 1024 * 1024,
-    );
-    if (code !== 0) return [];
-    return parseSilencedetectOutput(stderr, totalSec);
-  } catch (err) {
-    if ((err as Error).name === "AbortError") throw err;
-    return [];
+  const { code, stderr } = await runFfmpeg(
+    ["-hide_banner", "-nostats", "-nostdin", "-i", ffmpegInput(wavPath), "-af", `silencedetect=noise=${noiseDb}dB:d=${minSilenceSec}`, "-f", "null", "-"],
+    signal,
+    16 * 1024 * 1024,
+  );
+  if (code !== 0) {
+    const detail = stderr.trim();
+    throw new FfmpegError(`ffmpeg silence detection failed (exit ${code ?? "unknown"})${detail ? `:\n${detail}` : ""}`);
   }
+  return parseSilencedetectOutput(stderr, totalSec);
 }
 
-/** Mean volume of the WAV in dBFS (ffmpeg volumedetect), or null when it cannot be measured. */
+/**
+ * Returns the mean volume of the WAV in dBFS (ffmpeg volumedetect), or null
+ * when successful FFmpeg output does not contain a valid mean-volume result.
+ * FFmpeg operational failures throw FfmpegError; abort errors are propagated.
+ */
 export async function measureMeanVolume(wavPath: string, signal?: AbortSignal): Promise<number | null> {
-  try {
-    const { code, stderr } = await runFfmpeg(
-      ["-hide_banner", "-nostats", "-nostdin", "-i", ffmpegInput(wavPath), "-af", "volumedetect", "-f", "null", "-"],
-      signal,
-      64 * 1024,
-    );
-    if (code !== 0) return null;
-    const m = /mean_volume:\s*(-?[0-9.]+|-inf) dB/.exec(stderr);
-    if (!m || m[1] === "-inf") return null;
-    const db = Number(m[1]);
-    return Number.isFinite(db) ? db : null;
-  } catch (err) {
-    if ((err as Error).name === "AbortError") throw err;
-    return null;
+  const { code, stderr } = await runFfmpeg(
+    ["-hide_banner", "-nostats", "-nostdin", "-i", ffmpegInput(wavPath), "-af", "volumedetect", "-f", "null", "-"],
+    signal,
+    64 * 1024,
+  );
+  if (code !== 0) {
+    const detail = stderr.trim();
+    throw new FfmpegError(`ffmpeg volume measurement failed (exit ${code ?? "unknown"})${detail ? `:\n${detail}` : ""}`);
   }
+  const m = /mean_volume:\s*(-?[0-9.]+|-inf) dB/.exec(stderr);
+  if (!m || m[1] === "-inf") return null;
+  const db = Number(m[1]);
+  return Number.isFinite(db) ? db : null;
 }
 
 /** A recording whose mean volume is under this is quiet: its silence thresholds follow it down. */

@@ -1,5 +1,5 @@
 import { readFile } from "node:fs/promises";
-import { BYTES_PER_SECOND, detectSilences, measureMeanVolume, readWavSlice, silenceThresholds, throwIfAborted, type WavInfo } from "../audio.js";
+import { BYTES_PER_SECOND, detectSilences, FfmpegError, measureMeanVolume, readWavSlice, silenceThresholds, throwIfAborted, type WavInfo } from "../audio.js";
 import { mergePieces, planChunks, speechSecIn, trimToSpeech, type ChunkPlan, type RelativeSegment, type SilenceSpan } from "../chunking.js";
 import type { TranscriptGap, TranscriptSegment } from "../types.js";
 
@@ -30,12 +30,27 @@ export interface AudioInput {
 export function audioInputFor(wavPath: string, info: WavInfo, signal?: AbortSignal, onProgress?: (fraction: number) => void): AudioInput {
   type Levels = ReturnType<typeof silenceThresholds>;
   let levels: Promise<Levels> | null = null;
-  const thresholds = () => (levels ??= measureMeanVolume(wavPath, signal).then(silenceThresholds));
+  const thresholds = () =>
+    (levels ??= measureMeanVolume(wavPath, signal)
+      .catch((error: unknown) => {
+        throwIfAborted(signal);
+        if (!(error instanceof FfmpegError)) throw error;
+        console.warn("ffmpeg volume measurement failed; using default silence thresholds.");
+        return null;
+      })
+      .then(silenceThresholds));
   const at = (pick: (t: Levels) => number) => {
     let spans: Promise<SilenceSpan[]> | null = null;
     return () =>
       (spans ??= thresholds()
-        .then((t) => detectSilences(wavPath, signal, info.durationSec, pick(t)))
+        .then((t) =>
+          detectSilences(wavPath, signal, info.durationSec, pick(t)).catch((error: unknown) => {
+            throwIfAborted(signal);
+            if (!(error instanceof FfmpegError)) throw error;
+            console.warn("ffmpeg silence detection failed; continuing without silence spans.");
+            return [];
+          }),
+        )
         .then((list) => list.map((x) => ({ startSec: x.startSec, endSec: Math.min(x.endSec, info.durationSec) }))));
   };
   return {
