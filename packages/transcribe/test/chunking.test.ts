@@ -292,6 +292,27 @@ describe("mergePieces", () => {
     ]);
     expect(merged).toEqual([{ startMs: 2000, endMs: 3000, text: "inside" }]);
   });
+
+  it("drops zero-length segments that lie outside the audio window but keeps those on boundaries or inside", () => {
+    const plan = planChunks([], 10, LOCAL_CHUNKING["english-fast"]);
+    const merged = mergePieces([
+      {
+        plan: plan[0],
+        segments: [
+          { start: -2, end: -2, text: "zero before" },
+          { start: 0, end: 0, text: "zero start boundary" },
+          { start: 5, end: 5, text: "zero inside" },
+          { start: 10, end: 10, text: "zero end boundary" },
+          { start: 15, end: 15, text: "zero after" },
+        ],
+      },
+    ]);
+    expect(merged).toEqual([
+      { startMs: 0, endMs: 0, text: "zero start boundary" },
+      { startMs: 5000, endMs: 5000, text: "zero inside" },
+      { startMs: 10000, endMs: 10000, text: "zero end boundary" },
+    ]);
+  });
 });
 
 describe("toTimeline", () => {
@@ -310,6 +331,13 @@ describe("toTimeline", () => {
       [4000, 5500],
       [6000, 7000],
     ]);
+  });
+
+  it("drops zero-length segment that lies outside audio duration", () => {
+    const segs = [
+      { start: 30, end: 30, text: "Thank you." },
+    ];
+    expect(toTimeline(segs, 4)).toEqual([]);
   });
 });
 
