@@ -109,7 +109,7 @@ jobs:
           (cd src-tauri/crates/clipy-local-stt && cargo test --locked --no-default-features)
 
       - name: Packaging tests
-        run: node --test scripts/desktop-packaging.test.mjs scripts/speech-permissions.test.mjs
+        run: node --test scripts/desktop-packaging.test.mjs scripts/speech-permissions.test.mjs scripts/hotkey.test.mjs
 
   desktop-windows:
     name: Clipy Local (Windows compile)

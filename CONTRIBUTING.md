@@ -103,7 +103,7 @@ pnpm tauri:icon
 pnpm setup:native-deps            # macOS: downloads the FFmpeg framework
 pnpm exec tsc --noEmit
 bash scripts/test-rust.sh --locked --lib  # macOS
-node --test scripts/desktop-packaging.test.mjs scripts/speech-permissions.test.mjs
+node --test scripts/desktop-packaging.test.mjs scripts/speech-permissions.test.mjs scripts/hotkey.test.mjs
 pnpm tauri:dev                    # run the desktop app
 pnpm tauri:build                  # build the app bundle or installer
 ```
