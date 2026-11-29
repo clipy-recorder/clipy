@@ -39,6 +39,15 @@
 	<a href="https://www.facebook.com/people/Clipy/61571411081419/">Facebook</a>
 </p>
 
+<p align="center">
+	<a href="https://chromewebstore.google.com/detail/clipy-screen-recorder-for/kpoeghpnpjdaglohmnemgkljahinendl"><img src=".github/assets/add-to-chrome.svg" width="400" alt="Add Clipy to Chrome, free to start"></a>
+</p>
+
+<p align="center">
+	<b>Highly recommended: start with the Chrome extension.</b><br>
+	It is the quickest way to get a feel for Clipy. Record a bug, share the link, and see how your team and your AI agent act on it. Free to start.
+</p>
+
 ## Give your AI agent eyes in 30 seconds
 
 In Claude Code:
@@ -218,8 +227,11 @@ The fastest way to run it is the CLI with `--local`:
 npm i -g @clipy/cli
 clipy models download english-fast          # on-device speech, one-time download
 clipy speech install                        # the engine that runs it (about 35 MB)
-clipy record --local --max 120              # press Enter or Ctrl-C to stop
+clipy record --local --mic --max 120        # press Enter or Ctrl-C to stop
 ```
+
+Use `--mic` to include your microphone for spoken transcription. Omit it for
+a recording without microphone audio.
 
 The last line prints the path of `recording.arec`. Give that path to your
 agent. `clipy context import demo.mov --local` does the same for a video file,
@@ -231,7 +243,7 @@ Clipy at a model you run yourself:
 ```bash
 export CLIPY_MODEL_PROVIDER=ollama          # or: lmstudio, custom
 export CLIPY_MODEL=<model you pulled>
-clipy record --local
+clipy record --local --mic
 ```
 
 Hosted providers work the same way (`openrouter`, `openai`, `gemini`, `groq`)
@@ -287,6 +299,24 @@ Each command ends by printing the path of the take's `recording.arec`, which
 the agent then reads. `--json` prints the result as JSON instead. The first
 take an agent starts asks for your consent in the app.
 
+## Try the moment planner
+
+`examples/plan-moments.mjs` runs the moment planner on the sample recording in
+`packages/moments/test/fixtures/flare-sample.json`. It uses no model provider,
+so nothing leaves your machine and no key is needed. It prints each moment's
+time, source and caption (the planner calls the caption `reason`).
+
+```bash
+pnpm install
+pnpm build
+node examples/plan-moments.mjs
+```
+
+On the sample you get the hold-Control highlight (`flare`) at 00:20.223 and
+the clicks. The script builds the planner input the same way
+`packages/moments/test/planMoments.test.ts` does, so it is the shortest way to
+see how `planMoments` is called.
+
 ## What is in this repository
 
 | Path | What it does |
@@ -295,7 +325,7 @@ take an agent starts asks for your consent in the app.
 | `packages/moments` | Picks the moments worth a screenshot. Rules on your machine find highlights, drawings, clicks and pauses; with a model it also finds what you pointed at while talking. |
 | `packages/config` | Settings: which model picks spoken moments and how recordings are transcribed, from a config file and env vars. |
 | `packages/capture` | Records the screen with ffmpeg on macOS, Windows and Linux, with a pointer and click sidecar where the OS allows it. |
-| `packages/transcribe` | Turns speech into timestamped segments: downloadable on-device models, or your own key for OpenAI, Groq, Deepgram, AssemblyAI, ElevenLabs or Gemini. |
+| `packages/transcribe` | Turns speech into timestamped segments: downloadable on-device models, or your own key for OpenAI, Groq, Deepgram, AssemblyAI, ElevenLabs, Gemini or Rev.ai. |
 | `plugins/watch` | The Claude Code plugin that lets an agent watch any video. |
 | `plugins/record` | The Claude Code plugin that records your Mac or Windows screen so you can show an agent what you mean. |
 | `plugins/clipy-record` | The Record with Clipy button above the prompt in Claude Code. |
@@ -312,9 +342,18 @@ running on your machine with Ollama or LM Studio.
 | Ollama or LM Studio | Nothing: the model runs on your machine. |
 | A model provider (OpenRouter, OpenAI, Gemini, Groq or a custom URL) | The transcript text, the labels of what you clicked, and a bounded sample of pointer and key events go to that provider, under its terms. Video and screenshots do not. With OpenRouter, requests also name the app (`HTTP-Referer: https://clipy.online`, `X-Title: Clipy`), as OpenRouter asks apps to. |
 | On-device transcription | Nothing: the audio stays on your machine. |
-| A transcription key (OpenAI, Groq, Deepgram, AssemblyAI, ElevenLabs or Gemini) | The audio goes to that provider, under its terms. |
+| A transcription key (OpenAI, Groq, Deepgram, AssemblyAI, ElevenLabs, Gemini or Rev.ai) | The audio goes to that provider, under its terms. |
 
 ## Contribute
+
+<p align="center">
+	<a href="https://chromewebstore.google.com/detail/clipy-screen-recorder-for/kpoeghpnpjdaglohmnemgkljahinendl"><img src=".github/assets/add-to-chrome.svg" width="400" alt="Add Clipy to Chrome, free to start"></a>
+</p>
+
+<p align="center">
+	<b>Before you pick an issue, install the Chrome extension.</b><br>
+	Record a few things with it and share a link. Ten minutes of using Clipy is the fastest way to understand what you are about to change.
+</p>
 
 Clipy grows with the people who use it. Every issue and pull request gets a
 first response within a working day. [CONTRIBUTING.md](CONTRIBUTING.md) gets you

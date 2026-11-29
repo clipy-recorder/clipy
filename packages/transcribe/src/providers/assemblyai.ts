@@ -3,18 +3,19 @@ import { z } from "zod";
 import { readFile } from "node:fs/promises";
 import { joinUrl, ProviderError, requestJson, sleep } from "./http.js";
 import { groupWordsIntoSegments, toTimeline } from "../chunking.js";
-import type { AudioInput, EngineOutput } from "./common.js";
+import { speakerField, uploadProgress, type AudioInput, type EngineOutput } from "./common.js";
 
 export const ASSEMBLYAI_BASE_URL = "https://api.assemblyai.com";
 
+const SpeakerId = z.union([z.string(), z.number()]).nullish();
 const Upload = z.object({ upload_url: z.string() });
 const Job = z
   .object({
     id: z.string(),
     status: z.string(),
     language_code: z.string().nullish(),
-    words: z.array(z.object({ text: z.string(), start: z.number(), end: z.number() }).passthrough()).nullish(),
-    utterances: z.array(z.object({ text: z.string(), start: z.number(), end: z.number() }).passthrough()).nullish(),
+    words: z.array(z.object({ text: z.string(), start: z.number(), end: z.number(), speaker: SpeakerId }).passthrough()).nullish(),
+    utterances: z.array(z.object({ text: z.string(), start: z.number(), end: z.number(), speaker: SpeakerId }).passthrough()).nullish(),
   })
   .passthrough();
 
@@ -26,7 +27,7 @@ export interface AssemblyAILimits {
 
 export async function transcribeAssemblyAI(
   input: AudioInput,
-  config: { apiKey: string; model?: string; baseUrl?: string },
+  config: { apiKey: string; model?: string; baseUrl?: string; diarize?: boolean },
   limits: AssemblyAILimits = {},
 ): Promise<EngineOutput> {
   const provider = "assemblyai";
@@ -34,6 +35,13 @@ export async function transcribeAssemblyAI(
   const auth = { authorization: config.apiKey };
   const pollMs = limits.pollIntervalMs ?? 3000;
   const timeoutMs = limits.timeoutMs ?? 60 * 60 * 1000;
+  let reported = 0;
+  const report = (fraction: number) => {
+    if (fraction > reported) {
+      reported = fraction;
+      input.onProgress?.(fraction);
+    }
+  };
 
   const audio = await readFile(input.wavPath);
   const up = Upload.safeParse(
@@ -42,13 +50,16 @@ export async function transcribeAssemblyAI(
       joinUrl(base, "v2/upload"),
       { method: "POST", headers: { ...auth, "Content-Type": "application/octet-stream" }, body: new Uint8Array(audio) },
       input.signal,
+      undefined,
+      { onUploadProgress: uploadProgress(input.onProgress ? report : undefined, 0.2) },
     ),
   );
   if (!up.success) throw new ProviderError(provider, 200, "upload answer had no upload_url");
-  input.onProgress?.(0.2);
+  report(0.2);
 
   const body: Record<string, unknown> = { audio_url: up.data.upload_url, language_detection: true };
   if (config.model) body.speech_models = [config.model];
+  if (config.diarize) body.speaker_labels = true;
   const created = Job.safeParse(
     await requestJson(
       provider,
@@ -61,26 +72,38 @@ export async function transcribeAssemblyAI(
 
   const started = Date.now();
   let job = created.data;
-  while (job.status !== "completed") {
-    if (job.status === "error") throw new ProviderError(provider, undefined, "the provider reported an error for this audio");
-    if (Date.now() - started > timeoutMs) throw new ProviderError(provider, undefined, "timed out waiting for the transcript");
-    await sleep(pollMs, input.signal);
-    const next = Job.safeParse(
-      await requestJson(provider, joinUrl(base, `v2/transcript/${encodeURIComponent(job.id)}`), { headers: auth }, input.signal),
-    );
-    if (!next.success) throw new ProviderError(provider, 200, "unexpected answer shape");
-    job = next.data;
-    input.onProgress?.(Math.min(0.95, 0.2 + (Date.now() - started) / Math.max(60_000, input.info.durationSec * 300)));
+  const deadline = new AbortController();
+  const timeoutError = new ProviderError(provider, undefined, "timed out waiting for the transcript");
+  const pollSignal = input.signal ? AbortSignal.any([input.signal, deadline.signal]) : deadline.signal;
+  const timer = setTimeout(() => deadline.abort(timeoutError), timeoutMs);
+  try {
+    while (job.status !== "completed") {
+      if (job.status === "error") throw new ProviderError(provider, undefined, "the provider reported an error for this audio");
+      await sleep(pollMs, pollSignal);
+      const next = Job.safeParse(
+        await requestJson(provider, joinUrl(base, `v2/transcript/${encodeURIComponent(job.id)}`), { headers: auth }, pollSignal),
+      );
+      if (!next.success) throw new ProviderError(provider, 200, "unexpected answer shape");
+      job = next.data;
+      report(Math.min(0.95, 0.2 + (Date.now() - started) / Math.max(60_000, input.info.durationSec * 300)));
+    }
+  } catch (err) {
+    if (pollSignal.reason === timeoutError) throw timeoutError;
+    throw err;
+  } finally {
+    clearTimeout(timer);
   }
 
   // Times are milliseconds.
   const segments =
     job.utterances && job.utterances.length > 0
-      ? job.utterances.map((u) => ({ start: u.start / 1000, end: u.end / 1000, text: u.text }))
-      : groupWordsIntoSegments((job.words ?? []).map((w) => ({ start: w.start / 1000, end: w.end / 1000, text: w.text })));
-  input.onProgress?.(1);
+      ? job.utterances.map((u) => ({ start: u.start / 1000, end: u.end / 1000, text: u.text, ...speakerField(u.speaker, config.diarize) }))
+      : groupWordsIntoSegments(
+          (job.words ?? []).map((w) => ({ start: w.start / 1000, end: w.end / 1000, text: w.text, ...speakerField(w.speaker, config.diarize) })),
+        );
+  report(1);
   return {
-    segments: toTimeline(segments),
+    segments: toTimeline(segments, input.info.durationSec),
     language: job.language_code ?? undefined,
     engine: `assemblyai${config.model ? `:${config.model}` : ""}`,
     gaps: [],
