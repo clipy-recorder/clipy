@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -266,6 +266,23 @@ describe("saveConfig", () => {
     const error = errorOf(() => saveConfig({ model: { preset: "nope" as ModelPreset } }, env));
     expect(error.message).toMatch(/"model.preset"/);
     expect(readFileSync(file, "utf8")).toBe(before);
+  });
+  it("preserves a symlink and writes through to its target", () => {
+    const target = join(dir, "target.json");
+    const link = join(dir, "config.json");
+
+    writeFileSync(target, JSON.stringify({ version: 1 }));
+    symlinkSync(target, link);
+
+    const symlinkEnv = { CLIPY_LOCAL_CONFIG: link };
+
+    saveConfig({ transcription: { kind: "none" } }, symlinkEnv);
+
+    expect(lstatSync(link).isSymbolicLink()).toBe(true);
+    expect(JSON.parse(readFileSync(target, "utf8"))).toEqual({
+      version: 1,
+      transcription: { kind: "none" },
+    });
   });
 });
 
