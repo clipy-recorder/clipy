@@ -78,7 +78,10 @@ pnpm test
 The capture package's real-recording tests run only on Linux with Xvfb and an
 ffmpeg that has x11grab and libx264 (`sudo apt-get install ffmpeg xvfb xauth
 libxtst6`); elsewhere they are skipped and the rest of the suite still runs.
-The other packages run anywhere.
+The transcription tests that generate or process media also need ffmpeg. They
+skip when it is unavailable; pure and stub-server tests still run. Set
+`CLIPY_FFMPEG` to the full path of a custom ffmpeg executable to use it for
+both test fixtures and transcription. The other package tests run anywhere.
 
 `packages/moments/src/generated/` is generated from the code the hosted
 Clipy uses, so both pick moments the same way. Propose changes to it in a
@@ -88,9 +91,10 @@ next sync keeps it.
 ## Desktop app
 
 You need Rust 1.88 or newer, Node.js 20.19 or newer and pnpm. On macOS, Xcode or
-the Command Line Tools. On Windows, Visual Studio Build Tools with the C++
-workload and a shared FFmpeg 7 build with `FFMPEG_DIR` pointing at it. Full
-build notes are in [desktop/README.md](desktop/README.md).
+the Command Line Tools. On Windows, use Visual Studio Build Tools 2022 with the
+Desktop development with C++ workload, LLVM 18.1.8 and the pinned shared
+FFmpeg 7 build with `FFMPEG_DIR` pointing at it. The exact PowerShell setup and
+troubleshooting notes are in [desktop/README.md](desktop/README.md).
 
 ```bash
 cd desktop
@@ -98,12 +102,44 @@ pnpm install --frozen-lockfile
 pnpm tauri:icon
 pnpm setup:native-deps            # macOS: downloads the FFmpeg framework
 pnpm exec tsc --noEmit
-bash scripts/test-rust.sh --locked --lib
+bash scripts/test-rust.sh --locked --lib  # macOS
 node --test scripts/desktop-packaging.test.mjs scripts/speech-permissions.test.mjs
 pnpm tauri:dev                    # run the desktop app
+pnpm tauri:build                  # build the app bundle or installer
 ```
 
 The crates in `desktop/src-tauri/crates/` have their own `cargo test`.
+
+## Plugins
+
+Node.js 20.19 or newer and pnpm, same as the packages above, plus a copy of
+[Claude Code](https://claude.com/claude-code) 2.1.328 or newer to try a
+plugin locally.
+
+Load a plugin straight from your clone, with no publishing step:
+
+```bash
+claude --plugin-dir plugins/watch      # or plugins/record, plugins/clipy-record
+```
+
+Run the plugin checks: the shared test that every `npx @clipy/cli` pin in
+`plugins/` is the same exact version (`scripts/plugin-pins.test.mjs`), plus
+any tests a plugin ships of its own, such as `clipy-record`'s
+[hooks/register.test.tsx](plugins/clipy-record/hooks/register.test.tsx):
+
+```bash
+pnpm test:plugins
+claude plugin test plugins/clipy-record
+```
+
+When a new `@clipy/cli` is released, bump every `npx @clipy/cli@<version>`
+pin across `plugins/` together, then rerun `pnpm test:plugins` to confirm
+they all still match — a skill pinned to an older CLI than the Record button
+would behave differently in the same session.
+
+Bump the `version` field in a plugin's `.claude-plugin/plugin.json` whenever
+that pull request changes the plugin's behaviour, its documented usage, or
+its CLI pin. A wording-only README fix does not need a version bump.
 
 ## Pull requests
 

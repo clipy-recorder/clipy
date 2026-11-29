@@ -75,6 +75,11 @@ static ClipySttSink *gSink = nil;
 static double gBaseSeconds = 0;
 static double gSessionSeconds = 0;
 static BOOL gOpen = NO;
+// The transcription dictionary's words (Settings → Transcription). Set by
+// `clipy_stt_set_context` before a session opens; every task started after
+// that, rotations included, prefers them. Guarded by its own lock so setting
+// it never waits on a session.
+static NSArray<NSString *> *gContextualStrings = nil;
 
 static char *Copy(NSString *value) { return strdup(value.UTF8String); }
 
@@ -92,6 +97,9 @@ static BOOL StartTask(NSError **error) {
     // is also how the caller can tell streaming is actually live. Only the
     // delegate's final results are kept.
     gRequest.shouldReportPartialResults = YES;
+    NSArray<NSString *> *contextual = nil;
+    @synchronized ([ClipySttSink class]) { contextual = gContextualStrings; }
+    if (contextual.count) gRequest.contextualStrings = contextual;
     gSink = [[ClipySttSink alloc] init];
     gSessionSeconds = 0;
     gTask = [gRecognizer recognitionTaskWithRequest:gRequest delegate:gSink];
@@ -285,6 +293,22 @@ void clipy_stt_close(void) {
         gTask = nil; gRequest = nil; gSink = nil;
         gRecognizer = nil; gFormat = nil; gOpen = NO; gBaseSeconds = 0; gSessionSeconds = 0;
         [gLock unlock];
+    }
+}
+
+/// Replaces the dictionary words for sessions opened afterwards. `json` is a
+/// JSON array of strings; anything else clears the list. Copies the input.
+void clipy_stt_set_context(const char *json) {
+    @autoreleasepool {
+        NSMutableArray<NSString *> *words = [NSMutableArray array];
+        NSData *data = json ? [NSData dataWithBytes:json length:strlen(json)] : nil;
+        id parsed = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
+        if ([parsed isKindOfClass:NSArray.class]) {
+            for (id value in (NSArray *)parsed) {
+                if ([value isKindOfClass:NSString.class] && [(NSString *)value length]) [words addObject:value];
+            }
+        }
+        @synchronized ([ClipySttSink class]) { gContextualStrings = [words copy]; }
     }
 }
 

@@ -6,6 +6,7 @@ import {
   parseSilencedetectOutput,
   planChunks,
   speechSecIn,
+  toTimeline,
   tokensInCore,
   trimToSpeech,
   type ChunkPlan,
@@ -180,7 +181,120 @@ describe("mergePieces", () => {
     const merged = mergePieces([{ plan: plan[0], segments: [{ start: 1, end: 3, text: "a" }, { start: 2.5, end: 4, text: "b" }] }]);
     expect(merged[1]).toEqual({ startMs: 3000, endMs: 4000, text: "b" });
   });
+
+  it("preserves optional speaker labels when present", () => {
+    const plan = planChunks([], 10, LOCAL_CHUNKING["english-fast"]);
+    const merged = mergePieces([
+      {
+        plan: plan[0],
+        segments: [
+          { start: 0, end: 1, text: "hi", speaker: "0" },
+          { start: 1, end: 2, text: "plain" },
+        ],
+      },
+    ]);
+    expect(merged).toEqual([
+      { startMs: 0, endMs: 1000, text: "hi", speaker: "0" },
+      { startMs: 1000, endMs: 2000, text: "plain" },
+    ]);
+    expect("speaker" in merged[1]).toBe(false);
+  });
+
+  it("stays sorted, never overlaps and stays inside the recording for random layouts", () => {
+    for (let seed = 1; seed <= 300; seed++) {
+      const rnd = seededRandom(seed);
+      const total = 1 + rnd() * 1500;
+      const silences: SilenceSpan[] = [];
+      for (let t = rnd() * 50; t < total; t += 2 + rnd() * 120) silences.push({ startSec: t, endSec: t + 0.2 + rnd() * 3 });
+      for (const [model, opts] of Object.entries(LOCAL_CHUNKING)) {
+        const pieces = planChunks(silences, total, opts).map((plan) => ({ plan, segments: madeUpSegments(rnd, plan.extractDurSec) }));
+        const problem = timelineProblem(mergePieces(pieces), Math.round(total * 1000));
+        expect(problem, `seed ${seed}, ${model}`).toBeNull();
+      }
+    }
+  });
+
+  it("clamps segments to the audio each piece was given", () => {
+    const plan = planChunks([{ startSec: 129, endSec: 131 }], 250, LOCAL_CHUNKING["english-fast"]);
+    const [a, b] = plan;
+    const merged = mergePieces([
+      { plan: a, segments: [{ start: -0.4, end: 1, text: "before zero" }] },
+      { plan: b, segments: [{ start: b.extractDurSec - 1, end: b.extractDurSec + 2, text: "past the end" }] },
+    ]);
+    expect(merged).toEqual([
+      { startMs: 0, endMs: 1000, text: "before zero" },
+      { startMs: Math.round((b.extractStartSec + b.extractDurSec - 1) * 1000), endMs: 250000, text: "past the end" },
+    ]);
+  });
+
+  it("drops a segment that lies wholly outside its piece's audio", () => {
+    const plan = planChunks([], 10, LOCAL_CHUNKING["english-fast"]);
+    const merged = mergePieces([
+      {
+        plan: plan[0],
+        segments: [
+          { start: -3, end: -1, text: "before" },
+          { start: 2, end: 3, text: "inside" },
+          { start: 11, end: 12, text: "after" },
+        ],
+      },
+    ]);
+    expect(merged).toEqual([{ startMs: 2000, endMs: 3000, text: "inside" }]);
+  });
 });
+
+describe("toTimeline", () => {
+  it("clamps to the start of the recording and, when given, its length", () => {
+    const segs = [
+      { start: -0.25, end: 1, text: "a" },
+      { start: 4, end: 5.5, text: "b" },
+      { start: 6, end: 7, text: "c" },
+    ];
+    expect(toTimeline(segs, 5)).toEqual([
+      { startMs: 0, endMs: 1000, text: "a" },
+      { startMs: 4000, endMs: 5000, text: "b" },
+    ]);
+    expect(toTimeline(segs).map((s) => [s.startMs, s.endMs])).toEqual([
+      [0, 1000],
+      [4000, 5500],
+      [6000, 7000],
+    ]);
+  });
+});
+
+/** A small deterministic generator, so a failing seed can be replayed. */
+function seededRandom(seed: number): () => number {
+  let s = seed;
+  return () => (s = (s * 1103515245 + 12345) % 2 ** 31) / 2 ** 31;
+}
+
+/**
+ * Segments relative to one piece's audio, all inside it. A segment often
+ * starts before the previous one ends, as engine output can.
+ */
+function madeUpSegments(rnd: () => number, durSec: number): Array<{ start: number; end: number; text: string }> {
+  const segs: Array<{ start: number; end: number; text: string }> = [];
+  let start = rnd() * 2;
+  while (start < durSec) {
+    const len = 0.1 + rnd() * 6;
+    segs.push({ start, end: Math.min(durSec, start + len), text: `w${segs.length}` });
+    start += rnd() * len * 1.5;
+  }
+  return segs;
+}
+
+/** The first way the merged timeline breaks its promise, or null. */
+function timelineProblem(segs: Array<{ startMs: number; endMs: number }>, totalMs: number): string | null {
+  for (let i = 0; i < segs.length; i++) {
+    const { startMs, endMs } = segs[i];
+    if (startMs < 0) return `segment ${i} starts at ${startMs} ms`;
+    if (endMs < startMs) return `segment ${i} ends at ${endMs} ms, before its start ${startMs} ms`;
+    if (endMs > totalMs) return `segment ${i} ends at ${endMs} ms, after the recording (${totalMs} ms)`;
+    // Not before the previous end also means sorted by start.
+    if (i > 0 && startMs < segs[i - 1].endMs) return `segment ${i} starts at ${startMs} ms, before segment ${i - 1} ends at ${segs[i - 1].endMs} ms`;
+  }
+  return null;
+}
 
 describe("grouping", () => {
   it("groups tokens at pauses", () => {
@@ -233,5 +347,43 @@ describe("grouping", () => {
       { start: 3.3, end: 4, text: "Then more" },
       { start: 6, end: 7, text: "after pause" },
     ]);
+  });
+
+  it("splits segments on speaker changes and preserves speaker labels", () => {
+    const words = [
+      { start: 0, end: 0.4, text: "Hello", speaker: "A" },
+      { start: 0.45, end: 0.8, text: "team.", speaker: "A" },
+      { start: 0.85, end: 1.2, text: "Hi", speaker: "B" },
+      { start: 1.25, end: 1.6, text: "Alex.", speaker: "B" },
+    ];
+    expect(groupWordsIntoSegments(words)).toEqual([
+      { start: 0, end: 0.8, text: "Hello team.", speaker: "A" },
+      { start: 0.85, end: 1.6, text: "Hi Alex.", speaker: "B" },
+    ]);
+  });
+
+  it.each([
+    "done.",
+    "done!",
+    "done?",
+    "終わり。",
+    "終わり！",
+    "終わり？",
+    "wait…",
+    'done.”',
+    "done.’",
+    'done."',
+    "done.)",
+    "done.]",
+    "done.}",
+    "「終わり。」",
+    "『終わり。』",
+    "（終わり。）",
+  ])("breaks after viewer-supported sentence ending %s", (text) => {
+    const words = [
+      { start: 0, end: 3, text },
+      { start: 3.1, end: 3.5, text: "Next" },
+    ];
+    expect(groupWordsIntoSegments(words).map((segment) => segment.text)).toEqual([text, "Next"]);
   });
 });

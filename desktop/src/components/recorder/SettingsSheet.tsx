@@ -32,10 +32,12 @@ import { LocalPreferences } from "../../edition-local/LocalPreferences";
 import { CameraLookRows } from "./CameraLookRows";
 import { CameraViewRows } from "./CameraViewRows";
 import { ShortcutsEditor } from "./ShortcutsEditor";
+import { TranscriptionDictionary } from "./TranscriptionDictionary";
+import { TranscriptionSettings } from "./TranscriptionSettings";
 import { WindowCaptureChoice } from "./WindowCaptureChoice";
 import { Icon, InlineSelect, PrimaryButton, ScreenHeader, SectionTitle, SettingRow, Switch, Tabs } from "./ui";
 
-type SettingsTab = "enhance" | "video" | "preferences";
+export type SettingsTab = "enhance" | "video" | "preferences" | "shortcuts";
 
 export interface SettingsSheetProps {
   onBack: () => void;
@@ -98,7 +100,7 @@ export interface SettingsSheetProps {
 }
 
 /**
- * Settings in three tabs. Everything here already existed in the
+ * Settings in four tabs. Everything here already existed in the
  * app; the sheet is the reorganisation, plus the shortcut editor and the
  * local-recordings home.
  */
@@ -197,6 +199,7 @@ export function SettingsSheet(p: SettingsSheetProps) {
           { value: "enhance", label: t("tabs.enhance") },
           { value: "video", label: t("tabs.video") },
           { value: "preferences", label: t("tabs.preferences") },
+          { value: "shortcuts", label: t("tabs.shortcuts") },
         ]}
         value={tab}
         onChange={setTab}
@@ -367,6 +370,13 @@ export function SettingsSheet(p: SettingsSheetProps) {
           </div>
         )}
 
+        {tab === "shortcuts" && (
+          <div key="shortcuts" className="clipy-fade-in pb-4">
+            <p className="px-5 pb-1 pt-4 text-[12px] leading-snug text-ink-secondary">{t("shortcutsHint")}</p>
+            <ShortcutsEditor stopHotkey={p.hotkey} onStopHotkeyChange={p.onHotkeyChange} onChange={onShortcutsChange} />
+          </div>
+        )}
+
         {tab === "preferences" && (
           <div key="preferences" className="clipy-fade-in pb-4">
             {!LOCAL_EDITION && <div className="flex items-center gap-4 px-5 pt-5">
@@ -498,9 +508,8 @@ export function SettingsSheet(p: SettingsSheetProps) {
             )}
             {clipboardError && <p className="px-5 pt-2 text-[12px] text-flash-600">{clipboardError}</p>}
 
-            <SectionTitle>{t("sections.shortcuts")}</SectionTitle>
-            <p className="px-5 pb-1 text-[12px] leading-snug text-ink-secondary">{t("shortcutsHint")}</p>
-            <ShortcutsEditor stopHotkey={p.hotkey} onStopHotkeyChange={p.onHotkeyChange} onChange={onShortcutsChange} />
+            {!LOCAL_EDITION && <TranscriptionSettings />}
+            {!LOCAL_EDITION && <TranscriptionDictionary />}
 
             <SectionTitle>{t("sections.recordingsOnDevice", { device: deviceName })}</SectionTitle>
             <div className="flex gap-3 px-5 pb-2">
