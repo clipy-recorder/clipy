@@ -22,11 +22,22 @@ file on your own machine, and the Clipy desktop app built from them.
 
 Security problems go through [SECURITY.md](SECURITY.md), not public issues.
 
+
 ## Your first contribution in about 15 minutes
 
 1. Fork the repository and clone your fork.
+
+   Clone your fork using the following commands:
+
+   ```bash
+   git clone https://github.com/YOUR-USERNAME/clipy.git
+   cd clipy
+   ```
+
+   Replace `YOUR-USERNAME` with your GitHub username.
+
 2. `pnpm install --frozen-lockfile && pnpm test` (Node.js 20.19 or newer).
-   The package suites run on macOS, Windows and Linux.
+
 3. Pick an issue labelled
    [`good first issue`](https://github.com/clipy-recorder/clipy/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22)
    and comment "I'd like to take this". If nobody else has claimed it, it is
