@@ -595,6 +595,9 @@ export async function startCapture(options: CaptureOptions, internal: StartOptio
     markEnded();
     const { samples, warnings: sidecarWarnings } = await sampler.stop();
     warnings.push(...sidecarWarnings);
+    // Until the output file is in place, the segments are the only copy of the
+    // recording: a failed join must not delete them.
+    let segmentsHoldRecording = false;
     try {
       const noVideo = () => {
         const stderr = segments.at(-1)?.stderr ?? "";
@@ -602,6 +605,7 @@ export async function startCapture(options: CaptureOptions, internal: StartOptio
       };
       const kept = segments.filter((s) => (statOrNull(s.path)?.size ?? 0) > 0);
       if (kept.length === 0) throw noVideo();
+      segmentsHoldRecording = kept.some((s) => s.path !== outPath);
 
       // Each segment's real video length places the next one on the timeline.
       const infos = await Promise.all(kept.map((s) => probe(s.path, realRunner, env)));
@@ -615,6 +619,7 @@ export async function startCapture(options: CaptureOptions, internal: StartOptio
         await concatSegments(ffmpeg, kept.map((s) => s.path), outPath, segmentDir(), env);
       }
       if ((statOrNull(outPath)?.size ?? 0) === 0) throw noVideo();
+      segmentsHoldRecording = false;
 
       const recordedMs = kept.reduce((n, s) => n + Math.max(0, s.endedAt - s.startedAt), 0);
       // Only the segment that was recording at stop() can have ended early or
@@ -657,8 +662,14 @@ export async function startCapture(options: CaptureOptions, internal: StartOptio
         geometry.output_height = info.height;
       }
       return { path: outPath, durationMs, interactions, geometry, warnings };
+    } catch (err) {
+      if (segmentsHoldRecording && segDir) {
+        const detail = err instanceof Error ? err.message : String(err);
+        throw new Error(`${detail}\nThe recorded segments were kept in ${segDir}`, { cause: err });
+      }
+      throw err;
     } finally {
-      if (segDir) rmSync(segDir, { recursive: true, force: true });
+      if (segDir && !segmentsHoldRecording) rmSync(segDir, { recursive: true, force: true });
     }
   };
 

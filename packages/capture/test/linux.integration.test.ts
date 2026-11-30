@@ -3,7 +3,7 @@
  * an ffmpeg that has x11grab and libx264; skipped elsewhere.
  */
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -207,6 +207,34 @@ describe.skipIf(!enabled)("Linux capture on a virtual display", () => {
     await session.abort();
     expect(existsSync(out)).toBe(false);
     expect(readdirSync(dir).filter((f) => f.startsWith(".clipy-seg-"))).toEqual([]);
+  }, 30000);
+
+  it("keeps the recorded segments when joining them fails at stop()", async () => {
+    // A full disk, say: the real ffmpeg records, but the join after a pause fails.
+    const own = mkdtempSync(join(tmpdir(), "clipy-capture-join-"));
+    const wrapper = join(own, "ffmpeg");
+    writeFileSync(
+      wrapper,
+      `#!/bin/sh\nfor a in "$@"; do [ "$a" = concat ] && { echo "No space left on device" >&2; exit 1; }; done\nexec ffmpeg "$@"\n`,
+    );
+    chmodSync(wrapper, 0o755);
+    const out = join(own, "join-fails.mp4");
+    const session = await startCapture({ outPath: out, xDisplay: display.display, fps: 30 }, { env: { ...process.env, CLIPY_FFMPEG: wrapper } });
+    await new Promise((r) => setTimeout(r, 1000));
+    await session.pause();
+    await session.resume();
+    await new Promise((r) => setTimeout(r, 1000));
+
+    const error: unknown = await session.stop().then(() => null, (e: unknown) => e);
+    expect(String(error)).toMatch(/could not join the recording's segments/);
+    // Nothing was joined, so the segments are the recording: they must still be there, and say where.
+    const segDirs = readdirSync(own).filter((f) => f.startsWith(".clipy-seg-"));
+    expect(segDirs).toHaveLength(1);
+    const kept = readdirSync(join(own, segDirs[0])).filter((f) => f.endsWith(".mp4")).sort();
+    expect(kept).toEqual(["seg-0.mp4", "seg-1.mp4"]);
+    for (const f of kept) expect(decodes(join(own, segDirs[0], f))).toBe(true);
+    expect(String(error)).toContain(join(own, segDirs[0]));
+    rmSync(own, { recursive: true, force: true });
   }, 30000);
 
   it("stops by itself at maxSeconds", async () => {
