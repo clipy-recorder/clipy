@@ -155,6 +155,25 @@ static MULTILINGUAL: LocalModel = LocalModel {
 
 const MARKER: &str = ".installed.json";
 
+pub(crate) const SILERO_FILE: &str = "silero_vad.onnx";
+
+static SILERO: LocalModel = LocalModel {
+    id: "silero-vad",
+    label: "Silero voice activity detection",
+    license: "MIT",
+    attribution:
+        "Silero VAD (https://github.com/snakers4/silero-vad), MIT, exported to ONNX by k2-fsa",
+    version: "silero-vad-k2fsa-1",
+    size_bytes: 643_854,
+    files: &[ModelFile {
+        url: "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx",
+        sha256: "9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6",
+        path: SILERO_FILE,
+        bytes: 643_854,
+        archive: None,
+    }],
+};
+
 /// Platform cache folder for models, the same one the CLI uses:
 /// `~/.cache/clipy-local/models` on Linux (or `$XDG_CACHE_HOME`),
 /// `~/Library/Caches/clipy-local/models` on macOS,
@@ -199,6 +218,51 @@ pub struct ModelStatus {
 /// Whether `model` is installed under `root` (the default model dir when `None`).
 pub fn model_status(model: LocalModelId, root: Option<&Path>) -> ModelStatus {
     spec_status(model.spec(), root)
+}
+
+/// Whether the optional Silero VAD model is installed under this models root.
+pub fn vad_model_status(root: Option<&Path>) -> ModelStatus {
+    spec_status(&SILERO, root)
+}
+
+/// Download and install the optional Silero VAD model (about 640 KB). Local
+/// Whisper transcription uses it from the same models root when it is there;
+/// transcription never downloads it.
+pub fn download_vad_model(
+    root: Option<&Path>,
+    progress: &mut dyn FnMut(f64),
+    cancel: &CancelToken,
+) -> Result<PathBuf> {
+    download_spec(&SILERO, root, progress, cancel)
+}
+
+/// Set while [`fetch_vad_model_in_background`] has a download running.
+static VAD_FETCHING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// When the multilingual (Whisper) model is installed under the default root
+/// and the Silero VAD model is not, start downloading it on a background
+/// thread. Returns at once. A failed download is dropped (transcription works
+/// without the model), and the next call tries again. The app calls this after
+/// a model download and when it reads the models' status, so recordings made
+/// before an upgrade get the detector too.
+pub fn fetch_vad_model_in_background() {
+    use std::sync::atomic::Ordering;
+    if !model_status(LocalModelId::Multilingual, None).installed || vad_model_status(None).installed
+    {
+        return;
+    }
+    if VAD_FETCHING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let spawned = thread::Builder::new()
+        .name("clipy-vad-download".into())
+        .spawn(|| {
+            let _ = download_vad_model(None, &mut |_| {}, &CancelToken::new());
+            VAD_FETCHING.store(false, Ordering::SeqCst);
+        });
+    if spawned.is_err() {
+        VAD_FETCHING.store(false, Ordering::SeqCst);
+    }
 }
 
 fn spec_status(spec: &LocalModel, root: Option<&Path>) -> ModelStatus {

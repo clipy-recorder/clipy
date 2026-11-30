@@ -15,14 +15,18 @@ use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
-use crate::audio::{detect_silences, duration_sec, slice_secs, SILENCE_MIN_SEC, SILENCE_NOISE_DB};
+use crate::audio::{
+    duration_sec, pieces_without_speech, slice_secs, EngineKind, Silences, MIN_SPEECH_SEC,
+    NO_SPEECH_GAP_REASON,
+};
 use crate::chunking::{
     group_tokens_into_segments, plan_chunks, speech_sec_in, to_timeline, tokens_in_core,
-    trim_to_speech, ChunkPlan, ChunkPlanOptions, RelativeSegment,
+    trim_to_speech, ChunkPlan, ChunkPlanOptions, RelativeSegment, SilenceSpan,
 };
 use crate::engine::{PieceAnswer, Recognizer};
 use crate::error::{Result, SttError};
 use crate::models::{model_status, LocalModelId};
+use crate::vad::{load_vad, silences_outside_speech, VoiceActivityDetector};
 use crate::{CancelToken, Gap, Transcript};
 
 /// Whether this build carries the sherpa-onnx engine (the `local` feature).
@@ -50,8 +54,45 @@ pub fn chunking_for(model: LocalModelId) -> ChunkPlanOptions {
     }
 }
 
-/// Pieces with less speech than this are skipped (Whisper invents words in silence).
-const MIN_SPEECH_SEC: f64 = 0.3;
+/// How each model behaves on audio with no speech in it.
+fn engine_kind(model: LocalModelId) -> EngineKind {
+    match model {
+        LocalModelId::EnglishFast => EngineKind::Strict,
+        LocalModelId::Multilingual => EngineKind::Invents,
+    }
+}
+
+/// Speech kept on each side of a trimmed piece.
+const TRIM_PAD_SEC: f64 = 0.5;
+
+/// The piece with dead silence cut off both ends of the audio sent; the core
+/// it owns is unchanged. A port of `trimPieceToSpeech` in `packages/transcribe/src/local.ts`.
+fn trim_piece_to_speech(p: &ChunkPlan, no_speech: &[SilenceSpan]) -> ChunkPlan {
+    let end = p.extract_start_sec + p.extract_dur_sec;
+    let (a, b) = trim_to_speech(no_speech, p.extract_start_sec, end);
+    if b <= a {
+        return *p;
+    }
+    let start = p.extract_start_sec.max(a - TRIM_PAD_SEC);
+    let stop = end.min(b + TRIM_PAD_SEC);
+    ChunkPlan {
+        extract_start_sec: start,
+        extract_dur_sec: stop - start,
+        ..*p
+    }
+}
+
+/// The part of the timeline a piece owns, as a gap.
+fn piece_gap(p: &ChunkPlan, reason: &str) -> Gap {
+    let start = p.keep_start_sec.max(p.extract_start_sec);
+    let end = p.keep_end_sec.min(p.extract_start_sec + p.extract_dur_sec);
+    Gap {
+        start_ms: (start * 1000.0).round() as u64,
+        end_ms: (end * 1000.0).round() as u64,
+        reason: reason.into(),
+    }
+}
+
 /// Workers that die in a row before the rest of the recording is given up as gaps.
 const MAX_CONSECUTIVE_DEATHS: usize = 3;
 const POLL: Duration = Duration::from_millis(50);
@@ -91,7 +132,15 @@ pub fn transcribe_local(
         Recognizer::new(model, &dir, threads)
             .map(|r| Box::new(RecognizerDecoder(r)) as Box<dyn Decoder>)
     });
-    transcribe_pieces(pcm, model, factory, progress, cancel)
+    // Only Whisper needs the detector: Parakeet says nothing over noise.
+    let mut vad = match engine_kind(model) {
+        EngineKind::Invents => load_vad(model_dir),
+        EngineKind::Strict => None,
+    };
+    let vad = vad
+        .as_mut()
+        .map(|vad| &mut **vad as &mut dyn VoiceActivityDetector);
+    transcribe_pieces(pcm, model, factory, vad, progress, cancel)
 }
 
 pub(crate) trait Decoder {
@@ -196,29 +245,70 @@ pub(crate) fn transcribe_pieces(
     pcm: &[f32],
     model: LocalModelId,
     factory: Factory,
+    vad: Option<&mut dyn VoiceActivityDetector>,
     progress: &mut dyn FnMut(f64),
     cancel: &CancelToken,
 ) -> Result<Transcript> {
     let total = duration_sec(pcm);
-    let silences = detect_silences(pcm, SILENCE_NOISE_DB, SILENCE_MIN_SEC);
-    let plan = plan_chunks(&silences, total, &chunking_for(model));
-    let with_speech: Vec<ChunkPlan> = plan
-        .iter()
-        .copied()
-        .filter(|p| {
-            speech_sec_in(
-                &silences,
-                p.extract_start_sec,
-                p.extract_start_sec + p.extract_dur_sec,
-            ) >= MIN_SPEECH_SEC
-        })
-        .collect();
-    let skipped = plan.len() - with_speech.len();
+    let levels = Silences::measure(pcm);
+    let silences = &levels.split;
+    let plan = plan_chunks(silences, total, &chunking_for(model));
+    // Whisper is checked by the detector when there is one; Parakeet says nothing over noise.
+    let vad = vad.filter(|_| engine_kind(model) == EngineKind::Invents);
+    // A piece with no speech is not run (Whisper invents words in silence), and says so as a gap.
+    // With the detector, the levels skip only dead silence and the detector decides the rest:
+    // a quiet speaker after a loud one sits under the level thresholds but is speech.
+    let kind = match vad {
+        Some(_) => EngineKind::Strict,
+        None => engine_kind(model),
+    };
+    let no_speech = pieces_without_speech(&plan, &levels, kind);
+    let mut gaps: Vec<Gap> = Vec::new();
+    let mut with_speech: Vec<ChunkPlan> = Vec::new();
+    for (p, skip) in plan.iter().zip(&no_speech) {
+        if *skip {
+            gaps.push(piece_gap(p, NO_SPEECH_GAP_REASON));
+        } else {
+            // Parakeet loses speech in a piece that is mostly dead silence (it
+            // normalises over the whole piece), so each piece is trimmed to its speech.
+            with_speech.push(trim_piece_to_speech(p, &levels.no_speech));
+        }
+    }
     progress(0.0);
+
+    let mut worker: Option<Worker> = None;
+    if let Some(vad) = vad {
+        if !with_speech.is_empty() {
+            // The recognizer loads on its own thread while the detector runs.
+            worker = Some(Worker::spawn(factory.clone())?);
+            let ranges: Vec<(f64, f64)> = with_speech
+                .iter()
+                .map(|p| (p.extract_start_sec, p.extract_start_sec + p.extract_dur_sec))
+                .collect();
+            let heard = silences_outside_speech(pcm, &ranges, &levels.no_speech, vad, cancel)?;
+            // Pieces the level thresholds let through but with no speech in
+            // their core are not sent; the rest are cut down to their speech.
+            // A recording that is one piece is always sent, as without the detector.
+            if plan.len() > 1 {
+                with_speech.retain(|p| {
+                    let start = p.keep_start_sec.max(p.extract_start_sec);
+                    let end = p.keep_end_sec.min(p.extract_start_sec + p.extract_dur_sec);
+                    let keep = speech_sec_in(&heard, start, end) >= MIN_SPEECH_SEC;
+                    if !keep {
+                        gaps.push(piece_gap(&plan[p.index], NO_SPEECH_GAP_REASON));
+                    }
+                    keep
+                });
+            }
+            for p in &mut with_speech {
+                *p = trim_piece_to_speech(p, &heard);
+            }
+        }
+    }
+    let skipped = plan.len() - with_speech.len();
 
     let mut answers: HashMap<usize, Option<PieceAnswer>> = HashMap::new();
     let mut queue: VecDeque<ChunkPlan> = with_speech.iter().copied().collect();
-    let mut worker: Option<Worker> = None;
     let mut deaths_in_a_row = 0usize;
     let report = |answers: &HashMap<usize, Option<PieceAnswer>>, progress: &mut dyn FnMut(f64)| {
         progress((answers.len() + skipped) as f64 / plan.len().max(1) as f64);
@@ -297,18 +387,14 @@ pub(crate) fn transcribe_pieces(
     // running across a cut is kept once; one segment per piece otherwise (Whisper).
     let mut timed: Vec<(String, f64)> = Vec::new();
     let mut whole_pieces: Vec<RelativeSegment> = Vec::new();
-    let mut gaps: Vec<Gap> = Vec::new();
     let mut langs: HashMap<String, usize> = HashMap::new();
     let mut succeeded = 0usize;
     for p in &with_speech {
         let Some(Some(a)) = answers.get(&p.index) else {
-            let start = p.keep_start_sec.max(p.extract_start_sec);
-            let end = p.keep_end_sec.min(p.extract_start_sec + p.extract_dur_sec);
-            gaps.push(Gap {
-                start_ms: (start * 1000.0).round() as u64,
-                end_ms: (end * 1000.0).round() as u64,
-                reason: "the local model could not transcribe this part".into(),
-            });
+            gaps.push(piece_gap(
+                p,
+                "the local model could not transcribe this part",
+            ));
             continue;
         };
         succeeded += 1;
@@ -320,7 +406,7 @@ pub(crate) fn transcribe_pieces(
         } else {
             let text = a.text.trim();
             let (s, e) = trim_to_speech(
-                &silences,
+                silences,
                 p.extract_start_sec,
                 p.extract_start_sec + p.extract_dur_sec,
             );
@@ -382,6 +468,12 @@ mod tests {
 
     /// Speech-like noise (loud) with quiet gaps at the given seconds.
     fn recording(total_sec: f64, quiet: &[(f64, f64)]) -> Vec<f32> {
+        recording_at(0.4, total_sec, quiet)
+    }
+
+    /// `recording` with the "speech" at amplitude `amp`. 0.004 is about
+    /// -48 dBFS: speech from a microphone with its gain turned down.
+    fn recording_at(amp: f32, total_sec: f64, quiet: &[(f64, f64)]) -> Vec<f32> {
         let n = (total_sec * SAMPLE_RATE as f64) as usize;
         (0..n)
             .map(|i| {
@@ -389,12 +481,161 @@ mod tests {
                 if quiet.iter().any(|(a, b)| t >= *a && t < *b) {
                     0.0
                 } else if i % 2 == 0 {
-                    0.4
+                    amp
                 } else {
-                    -0.4
+                    -amp
                 }
             })
             .collect()
+    }
+
+    /// Counts decodes; answers with one word, no token times (like Whisper).
+    struct Counting(Arc<AtomicUsize>);
+    impl Decoder for Counting {
+        fn decode(&mut self, _: &[f32]) -> std::result::Result<PieceAnswer, String> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Ok(PieceAnswer {
+                text: "words".into(),
+                ..PieceAnswer::default()
+            })
+        }
+    }
+
+    fn counting() -> (Factory, Arc<AtomicUsize>) {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let c = calls.clone();
+        let f: Factory = Arc::new(move || Ok(Box::new(Counting(c.clone())) as Box<dyn Decoder>));
+        (f, calls)
+    }
+
+    fn run(pcm: &[f32], model: LocalModelId, f: Factory) -> Transcript {
+        transcribe_pieces(pcm, model, f, None, &mut |_| {}, &CancelToken::new()).unwrap()
+    }
+
+    fn planned(pcm: &[f32], model: LocalModelId) -> usize {
+        plan_chunks(
+            &Silences::measure(pcm).split,
+            duration_sec(pcm),
+            &chunking_for(model),
+        )
+        .len()
+    }
+
+    #[test]
+    fn quiet_speech_is_transcribed_by_both_models() {
+        // At a fixed -30 dB every sample here was "silence" and nothing was decoded.
+        let pcm = recording_at(0.004, 400.0, &[(128.0, 130.0), (262.0, 264.0)]);
+        let (f, calls) = factory(Some(180.0), None);
+        let t = run(&pcm, LocalModelId::EnglishFast, f);
+        assert_eq!(calls.load(Ordering::SeqCst), 3);
+        assert!(!t.segments.is_empty() && t.gaps.is_empty());
+
+        let pcm = recording_at(0.004, 100.0, &[]);
+        let (f, calls) = counting();
+        let t = run(&pcm, LocalModelId::Multilingual, f);
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            planned(&pcm, LocalModelId::Multilingual)
+        );
+        assert!(!t.segments.is_empty() && t.gaps.is_empty());
+    }
+
+    #[test]
+    fn one_loud_moment_does_not_hide_quiet_speech_from_whisper() {
+        // A notification at -6 dBFS lifts this recording's plain mean to about
+        // -27 dB, which would have read it as one at a normal level.
+        let mut pcm = recording_at(0.004, 120.0, &[]);
+        let ding = 10 * SAMPLE_RATE as usize;
+        for (i, s) in pcm[ding..ding + SAMPLE_RATE as usize]
+            .iter_mut()
+            .enumerate()
+        {
+            *s = if i % 2 == 0 { 0.5 } else { -0.5 };
+        }
+        let (f, calls) = counting();
+        let t = run(&pcm, LocalModelId::Multilingual, f);
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            planned(&pcm, LocalModelId::Multilingual)
+        );
+        assert!(t.gaps.is_empty(), "{:?}", t.gaps);
+    }
+
+    #[test]
+    fn steady_noise_at_a_normal_level_is_still_kept_from_whisper() {
+        // Loud speech, then 50 s of a fan at about -46 dBFS: Whisper turns such
+        // noise into "Thank you.", so those pieces are skipped and reported.
+        let speech = recording(100.0, &[]);
+        let fan = recording_at(0.005, 100.0, &[]);
+        let pcm: Vec<f32> = (0..speech.len())
+            .map(|i| {
+                let t = i as f64 / SAMPLE_RATE as f64;
+                if (25.0..75.0).contains(&t) {
+                    fan[i]
+                } else {
+                    speech[i]
+                }
+            })
+            .collect();
+        let (f, calls) = counting();
+        let t = run(&pcm, LocalModelId::Multilingual, f);
+        let sent = calls.load(Ordering::SeqCst);
+        assert!(sent > 0 && sent < planned(&pcm, LocalModelId::Multilingual));
+        assert!(!t.gaps.is_empty());
+        for g in &t.gaps {
+            assert_eq!(g.reason, NO_SPEECH_GAP_REASON);
+            assert!(g.start_ms >= 24_000 && g.end_ms <= 76_000, "{g:?}");
+        }
+        // Parakeet says nothing over noise, so every piece with sound goes to it.
+        let (f, calls) = counting();
+        let t = run(&pcm, LocalModelId::EnglishFast, f);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert!(t.gaps.is_empty());
+    }
+
+    #[test]
+    fn a_recording_that_is_one_piece_is_always_decoded() {
+        let (f, calls) = counting();
+        let t = run(&[0.0; 16_000 * 20], LocalModelId::EnglishFast, f);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert!(t.gaps.is_empty());
+    }
+
+    #[test]
+    fn pieces_are_trimmed_to_their_speech_and_keep_their_timeline() {
+        // 30 s of speech in a 150 s piece that is otherwise dead silence: the
+        // model is handed the speech (plus a little padding), not 2.5 minutes
+        // it would normalise the quiet words away against.
+        let pcm = recording_at(0.004, 150.0, &[(0.0, 60.0), (90.0, 150.0)]);
+        struct Lengths(Arc<std::sync::Mutex<Vec<f64>>>);
+        impl Decoder for Lengths {
+            fn decode(&mut self, s: &[f32]) -> std::result::Result<PieceAnswer, String> {
+                self.0
+                    .lock()
+                    .unwrap()
+                    .push(s.len() as f64 / SAMPLE_RATE as f64);
+                Ok(PieceAnswer {
+                    text: "w".into(),
+                    tokens: vec![" w".into()],
+                    timestamps: vec![1.0],
+                    lang: None,
+                })
+            }
+        }
+        let lens = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let l = lens.clone();
+        let f: Factory = Arc::new(move || Ok(Box::new(Lengths(l.clone())) as Box<dyn Decoder>));
+        let t = run(&pcm, LocalModelId::EnglishFast, f);
+        let lens = lens.lock().unwrap();
+        assert_eq!(lens.len(), 1);
+        assert!((lens[0] - 31.0).abs() < 0.05, "{lens:?}");
+        // The token 1 s into the trimmed audio is 1 s after its start (59.5 s).
+        assert_eq!(t.segments.len(), 1);
+        assert!(
+            (t.segments[0].start_ms as i64 - 60_500).abs() <= 1,
+            "{:?}",
+            t.segments
+        );
     }
 
     /// Answers each piece with one word per 2 s of its audio.
@@ -449,6 +690,7 @@ mod tests {
             &pcm,
             LocalModelId::EnglishFast,
             f,
+            None,
             &mut |p| prog.push(p),
             &CancelToken::new(),
         )
@@ -472,6 +714,7 @@ mod tests {
             &pcm,
             LocalModelId::EnglishFast,
             f,
+            None,
             &mut |_| {},
             &CancelToken::new(),
         )
@@ -494,6 +737,7 @@ mod tests {
             &pcm,
             LocalModelId::EnglishFast,
             f,
+            None,
             &mut |_| {},
             &CancelToken::new(),
         )
@@ -504,6 +748,7 @@ mod tests {
             &pcm,
             LocalModelId::EnglishFast,
             f,
+            None,
             &mut |_| {},
             &CancelToken::new(),
         )
@@ -521,12 +766,17 @@ mod tests {
             &vec![0.0; 16_000 * 60],
             LocalModelId::Multilingual,
             f,
+            None,
             &mut |_| {},
             &CancelToken::new(),
         )
         .unwrap();
-        assert!(t.segments.is_empty() && t.gaps.is_empty());
+        assert!(t.segments.is_empty());
         assert_eq!(calls.load(Ordering::SeqCst), 0);
+        // Every skipped piece says why, and together they cover the recording.
+        assert!(t.gaps.iter().all(|g| g.reason == NO_SPEECH_GAP_REASON));
+        assert_eq!(t.gaps.first().map(|g| g.start_ms), Some(0));
+        assert_eq!(t.gaps.last().map(|g| g.end_ms), Some(60_000));
         // 100 s with the middle 50 s silent: Whisper pieces over pure silence are not sent.
         struct TextOnly(Arc<AtomicUsize>);
         impl Decoder for TextOnly {
@@ -548,6 +798,7 @@ mod tests {
             &pcm,
             LocalModelId::Multilingual,
             f,
+            None,
             &mut |_| {},
             &CancelToken::new(),
         )
@@ -555,18 +806,87 @@ mod tests {
         assert_eq!(t.language.as_deref(), Some("de"));
         assert!(!t.segments.is_empty());
         let sent = calls.load(Ordering::SeqCst);
-        let planned = plan_chunks(
-            &detect_silences(&pcm, -30.0, 0.4),
-            100.0,
-            &chunking_for(LocalModelId::Multilingual),
-        )
-        .len();
+        let planned = planned(&pcm, LocalModelId::Multilingual);
         assert!(sent < planned, "{sent} of {planned}");
         // Whisper answers carry no token times here, so each piece is one segment trimmed to speech.
         assert!(t
             .segments
             .iter()
             .all(|s| s.end_ms <= 25_000 || s.start_ms >= 75_000));
+    }
+
+    /// Counts the seconds of audio it is sent.
+    fn timing_factory() -> (Factory, Arc<std::sync::Mutex<Vec<f64>>>) {
+        struct Timed(Arc<std::sync::Mutex<Vec<f64>>>);
+        impl Decoder for Timed {
+            fn decode(&mut self, s: &[f32]) -> std::result::Result<PieceAnswer, String> {
+                self.0
+                    .lock()
+                    .unwrap()
+                    .push(s.len() as f64 / SAMPLE_RATE as f64);
+                Ok(PieceAnswer {
+                    text: "words".into(),
+                    ..Default::default()
+                })
+            }
+        }
+        let sent = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let s = sent.clone();
+        let f: Factory = Arc::new(move || Ok(Box::new(Timed(s.clone())) as Box<dyn Decoder>));
+        (f, sent)
+    }
+
+    #[test]
+    fn detector_keeps_whisper_off_noise_the_levels_let_through() {
+        // Two minutes of steady noise at about -50 dB, with 3 s of speech at
+        // 60 s. The levels cannot tell them apart, so every piece goes out.
+        let pcm = recording_at(0.003, 120.0, &[]);
+        let speech = [(SAMPLE_RATE as usize * 60, SAMPLE_RATE as usize * 63)];
+
+        let (f, sent) = timing_factory();
+        transcribe_pieces(
+            &pcm,
+            LocalModelId::Multilingual,
+            f,
+            None,
+            &mut |_| {},
+            &CancelToken::new(),
+        )
+        .unwrap();
+        assert!(sent.lock().unwrap().iter().sum::<f64>() > 100.0);
+
+        // With the detector, one piece of about 4 s (speech plus padding) goes out.
+        let (f, sent) = timing_factory();
+        let mut vad = crate::vad::FakeVad::new(&pcm, &speech);
+        let t = transcribe_pieces(
+            &pcm,
+            LocalModelId::Multilingual,
+            f,
+            Some(&mut vad),
+            &mut |_| {},
+            &CancelToken::new(),
+        )
+        .unwrap();
+        let sent = sent.lock().unwrap().clone();
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        assert!((sent[0] - 4.0).abs() < 0.01, "{sent:?}");
+        assert_eq!(t.segments.len(), 1);
+        assert!(t.gaps.iter().all(|g| g.reason == NO_SPEECH_GAP_REASON));
+
+        // Parakeet says nothing over noise: the detector is not used for it.
+        let (f, calls) = factory(None, None);
+        let mut vad = crate::vad::FakeVad::new(&pcm, &speech);
+        transcribe_pieces(
+            &pcm,
+            LocalModelId::EnglishFast,
+            f,
+            Some(&mut vad),
+            &mut |_| {},
+            &CancelToken::new(),
+        )
+        .unwrap();
+        assert!(vad.asked.is_empty());
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
     }
 
     #[test]
@@ -587,6 +907,7 @@ mod tests {
             &pcm,
             LocalModelId::EnglishFast,
             f,
+            None,
             &mut |p| {
                 if p > 0.0 {
                     c.cancel()
