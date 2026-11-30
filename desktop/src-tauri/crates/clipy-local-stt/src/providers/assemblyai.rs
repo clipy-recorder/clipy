@@ -55,6 +55,10 @@ fn shape_error() -> ProviderError {
     ProviderError::new(PROVIDER, Some(200), Some("unexpected answer shape"))
 }
 
+fn timeout_error() -> ProviderError {
+    ProviderError::new(PROVIDER, None, Some("timed out waiting for the transcript"))
+}
+
 pub(crate) fn transcribe(
     input: &AudioInput,
     api_key: &str,
@@ -97,21 +101,26 @@ pub(crate) fn transcribe(
             )
             .into());
         }
-        if started.elapsed() > limits.timeout {
-            return Err(ProviderError::new(
-                PROVIDER,
-                None,
-                Some("timed out waiting for the transcript"),
-            )
-            .into());
+        let remaining = limits.timeout.saturating_sub(started.elapsed());
+        if remaining.is_zero() {
+            return Err(timeout_error().into());
         }
-        sleep(limits.poll_interval, input.cancel)?;
+        sleep(limits.poll_interval.min(remaining), input.cancel)?;
+        let remaining = limits.timeout.saturating_sub(started.elapsed());
+        if remaining.is_zero() {
+            return Err(timeout_error().into());
+        }
         let path = format!("v2/transcript/{}", urlencode(&job.id));
         let req = http
             .get(join_url(base, &path))
-            .header("authorization", api_key);
-        job = serde_json::from_value(request_json(PROVIDER, req, input.cancel)?)
-            .map_err(|_| shape_error())?;
+            .header("authorization", api_key)
+            .timeout(remaining);
+        let response = request_json(PROVIDER, req, input.cancel);
+        if started.elapsed() >= limits.timeout {
+            input.cancel.check()?;
+            return Err(timeout_error().into());
+        }
+        job = serde_json::from_value(response?).map_err(|_| shape_error())?;
     }
 
     let segments: Vec<RelativeSegment> = match job.utterances {

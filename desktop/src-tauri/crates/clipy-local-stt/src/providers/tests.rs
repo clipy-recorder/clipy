@@ -356,6 +356,42 @@ fn assemblyai_reports_a_failed_job() {
 }
 
 #[test]
+fn assemblyai_deadline_holds_while_a_poll_is_pending() {
+    let server = TestServer::start(|r| match (r.method.as_str(), r.url.as_str()) {
+        ("POST", "/v2/upload") => Reply::json(200, json!({ "upload_url": "u" })),
+        ("POST", "/v2/transcript") => Reply::json(200, json!({ "id": "j", "status": "queued" })),
+        _ => {
+            std::thread::sleep(Duration::from_secs(2));
+            Reply::json(200, json!({ "id": "j", "status": "processing" }))
+        }
+    });
+    let pcm = audio(1.0, &[]);
+    let cancel = CancelToken::new();
+    let input = AudioInput::new(&pcm, &cancel);
+    let limits = assemblyai::Limits {
+        poll_interval: Duration::from_millis(10),
+        timeout: Duration::from_millis(300),
+    };
+    let started = std::time::Instant::now();
+    let e = assemblyai::transcribe(&input, KEY, None, Some(&server.base()), &limits).unwrap_err();
+    let took = started.elapsed();
+    assert!(
+        took < Duration::from_secs(1),
+        "a 300 ms deadline took {took:?}: {e}"
+    );
+    assert_eq!(
+        e.to_string(),
+        "assemblyai transcription failed: timed out waiting for the transcript"
+    );
+    let reqs = server.requests();
+    assert_eq!(reqs.len(), 3);
+    assert_eq!(
+        (reqs[2].method.as_str(), reqs[2].url.as_str()),
+        ("GET", "/v2/transcript/j")
+    );
+}
+
+#[test]
 fn elevenlabs_sends_scribe_form_and_keeps_words_only() {
     let server = TestServer::start(|_| {
         Reply::json(
