@@ -78,7 +78,10 @@ pnpm test
 The capture package's real-recording tests run only on Linux with Xvfb and an
 ffmpeg that has x11grab and libx264 (`sudo apt-get install ffmpeg xvfb xauth
 libxtst6`); elsewhere they are skipped and the rest of the suite still runs.
-The other packages run anywhere.
+The transcription tests that generate or process media also need ffmpeg. They
+skip when it is unavailable; pure and stub-server tests still run. Set
+`CLIPY_FFMPEG` to the full path of a custom ffmpeg executable to use it for
+both test fixtures and transcription. The other package tests run anywhere.
 
 `packages/moments/src/generated/` is generated from the code the hosted
 Clipy uses, so both pick moments the same way. Propose changes to it in a
@@ -87,11 +90,18 @@ next sync keeps it.
 
 ## Desktop app
 
-You need Rust 1.88 or newer, Node.js 20.19 or newer and pnpm. On macOS, install Xcode or the Command Line Tools. On Windows, install Visual Studio Build Tools with the C++ workload and a shared FFmpeg 7 build with `FFMPEG_DIR` pointing at it. Full build notes are in [desktop/README.md](desktop/README.md).
+You need Rust 1.88 or newer, Node.js 20.19 or newer and pnpm. On macOS,
+install Xcode or the Command Line Tools. On Windows, use Visual Studio Build
+Tools 2022 with the Desktop development with C++ workload, LLVM 18.1.8 and
+the pinned shared FFmpeg 7 build with `FFMPEG_DIR` pointing at it. The exact
+PowerShell setup and troubleshooting notes are in
+[desktop/README.md](desktop/README.md).
 
 ### macOS CI checks
 
-The following sequence mirrors the macOS CI job. The `scripts/test-rust.sh` step specifically requires macOS because it uses the native FFmpeg framework and is not supported on Linux or Windows.
+The following sequence mirrors the macOS CI job. The
+`scripts/test-rust.sh` step specifically requires macOS because it uses the
+native FFmpeg framework and is not supported on Linux or Windows.
 
 Run these commands from the `desktop` directory:
 
@@ -106,6 +116,13 @@ bash scripts/test-rust.sh --locked --lib
 node --test scripts/desktop-packaging.test.mjs scripts/speech-permissions.test.mjs
 ```
 
+To run the desktop app locally or build its installer, use:
+
+```bash
+pnpm tauri:dev
+pnpm tauri:build
+```
+
 ### Rust crate tests (Linux and macOS)
 
 These are the three crate test commands run by CI. They can also run on Linux.
@@ -118,11 +135,15 @@ Run them from the `desktop` directory:
 (cd src-tauri/crates/clipy-local-stt && cargo test --locked --no-default-features)
 ```
 
-The STT crate uses `--no-default-features` because its default features build the sherpa-onnx engine.
+The STT crate uses `--no-default-features` because its default features build
+the sherpa-onnx engine.
 
 ### Windows checks
 
-Windows contributors can run the desktop build and Rust compile check. First configure the required Windows build dependencies, including Visual Studio Build Tools and the shared FFmpeg 7 build with `FFMPEG_DIR` pointing at it.
+Windows contributors can run the desktop build and Rust compile check. First
+configure the required Windows build dependencies, including Visual Studio
+Build Tools 2022 with the Desktop development with C++ workload, LLVM 18.1.8
+and the pinned shared FFmpeg 7 build with `FFMPEG_DIR` pointing at it.
 
 From the `desktop` directory:
 
@@ -150,13 +171,43 @@ cargo check --locked
 
 The full `scripts/test-rust.sh` test script is currently supported only on macOS.
 
+## Plugins
+
+Node.js 20.19 or newer and pnpm, same as the packages above, plus a copy of
+[Claude Code](https://claude.com/claude-code) 2.1.328 or newer to try a
+plugin locally.
+
+Load a plugin straight from your clone, with no publishing step:
+
+```bash
+claude --plugin-dir plugins/watch      # or plugins/record, plugins/clipy-record
+```
+
+Run the plugin checks: the shared test that every `npx @clipy/cli` pin in
+`plugins/` is the same exact version (`scripts/plugin-pins.test.mjs`), plus
+any tests a plugin ships of its own, such as `clipy-record`'s
+[hooks/register.test.tsx](plugins/clipy-record/hooks/register.test.tsx):
+
+```bash
+pnpm test:plugins
+claude plugin test plugins/clipy-record
+```
+
+When a new `@clipy/cli` is released, bump every `npx @clipy/cli@<version>`
+pin across `plugins/` together, then rerun `pnpm test:plugins` to confirm
+they all still match — a skill pinned to an older CLI than the Record button
+would behave differently in the same session.
+
+Bump the `version` field in a plugin's `.claude-plugin/plugin.json` whenever
+that pull request changes the plugin's behaviour, its documented usage, or
+its CLI pin. A wording-only README fix does not need a version bump.
+
 ## Pull requests
 
 - Keep each pull request to one change. Say what it does and how you tested
   it. Screenshots or a short recording help for anything visible.
 - CI runs the package tests on Linux, the desktop tests on macOS, and a
-  compile check on Windows. Run the relevant
-  ones locally first.
+  compile check on Windows. Run the relevant ones locally first.
 - Keep the privacy promise: with no model provider and on-device
   transcription, nothing leaves the machine. A change that sends data
   anywhere new needs a line in the "Where your data goes" table of the
