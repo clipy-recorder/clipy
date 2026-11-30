@@ -85,12 +85,32 @@ Clipy uses, so both pick moments the same way. Propose changes to it in a
 pull request as usual; a maintainer applies the change at its source so the
 next sync keeps it.
 
+
 ## Desktop app
 
 You need Rust 1.88 or newer, Node.js 20.19 or newer and pnpm. On macOS, Xcode or
 the Command Line Tools. On Windows, Visual Studio Build Tools with the C++
 workload and a shared FFmpeg 7 build with `FFMPEG_DIR` pointing at it. Full
 build notes are in [desktop/README.md](desktop/README.md).
+
+On Windows, after extracting the FFmpeg 7 shared build, set `FFMPEG_DIR`
+to the extracted folder. For example, if FFmpeg is extracted to `C:\ffmpeg`,
+run the following in PowerShell:
+
+```powershell
+$env:FFMPEG_DIR = "C:\ffmpeg"
+
+# Verify the expected folders
+Test-Path "$env:FFMPEG_DIR\bin"
+Test-Path "$env:FFMPEG_DIR\include"
+Test-Path "$env:FFMPEG_DIR\lib"
+
+# Verify that the shared build contains DLLs
+Get-ChildItem "$env:FFMPEG_DIR\bin\*.dll"
+```
+
+The shared build must include the FFmpeg DLLs and libx264 support.
+This environment variable applies to the current PowerShell session.
 
 ```bash
 cd desktop
@@ -104,6 +124,7 @@ pnpm tauri:dev                    # run the desktop app
 ```
 
 The crates in `desktop/src-tauri/crates/` have their own `cargo test`.
+
 
 ## Pull requests
 
