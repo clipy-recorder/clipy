@@ -443,6 +443,17 @@ describe("saveConfig", () => {
     expect(statSync(file).mode & 0o777).toBe(0o600);
   });
 
+  it("throws ConfigError when the config directory cannot be created", () => {
+    const blocker = join(dir, "blocker");
+    writeFileSync(blocker, "not a directory");
+
+    const blockedEnv = {
+      CLIPY_LOCAL_CONFIG: join(blocker, "config.json"),
+    };
+
+    expect(errorOf(() => saveConfig({}, blockedEnv))).toBeInstanceOf(ConfigError);
+  });
+
   it("replaces only the fields it is given and keeps unknown keys", () => {
     writeConfig({ model: { preset: "openrouter", apiKey: "sk-or" }, futureSetting: { a: 1 } });
     saveConfig({ transcription: { kind: "none" } }, env);
