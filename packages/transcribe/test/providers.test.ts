@@ -960,6 +960,28 @@ describe("gemini", () => {
         expect(GeminiTranscript.safeParse(seg(s, 4000)).success, s).toBe(false);
       }
     });
+
+    it("treats U+0085 around a time or a part as whitespace, as Rust's trim does", () => {
+      // String.prototype.trim keeps U+0085 (next line), so these used to be rejected.
+      const cases: Array<[string, number]> = [
+        ["\u00853", 3],
+        ["3\u0085", 3],
+        ["1:\u008530", 90],
+        ["3s\u0085", 3],
+      ];
+      for (const [s, seconds] of cases) {
+        const r = GeminiTranscript.safeParse(seg(s, 4000));
+        expect(r.success, s).toBe(true);
+        expect(r.data?.segments[0].start, s).toBe(seconds);
+      }
+    });
+
+    it("rejects U+FEFF around a time or a part, which Rust's trim keeps", () => {
+      // String.prototype.trim strips U+FEFF (byte order mark), so these used to be read as 3 and 90 seconds.
+      for (const s of ["\uFEFF3", "3\uFEFF", "1:\uFEFF30", "3s\uFEFF"]) {
+        expect(GeminiTranscript.safeParse(seg(s, 4000)).success, s).toBe(false);
+      }
+    });
   });
 });
 

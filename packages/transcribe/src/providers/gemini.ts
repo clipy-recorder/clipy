@@ -42,13 +42,16 @@ const RESPONSE_SCHEMA = {
  */
 const CLOCK_PART = /^(?:\d+(?:\.\d*)?|\.\d+)$/;
 
+/** Trims Unicode White_Space like Rust's `str::trim`; `String.prototype.trim` also strips U+FEFF and keeps U+0085. */
+const trimWhiteSpace = (s: string) => s.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, "");
+
 /** Seconds as a number, or "SS", "MM:SS", "HH:MM:SS(.ms)" strings the model sometimes writes. */
 const Seconds = z.preprocess((v) => {
   if (typeof v !== "string") return v;
   // Match the Rust port: each colon-separated part must be a plain decimal,
   // so "", "1:", ":30", " : ", "0x1E" and "1:-30" are rejected rather than
   // read as some other number of seconds.
-  const parts = v.trim().replace(/s$/, "").split(":").map((p) => p.trim());
+  const parts = trimWhiteSpace(v).replace(/s$/, "").split(":").map(trimWhiteSpace);
   if (parts.length > 3 || !parts.every((p) => CLOCK_PART.test(p))) return v;
   return parts.map(Number).reduce((acc, p) => acc * 60 + p, 0);
 }, z.number().finite().nonnegative());
