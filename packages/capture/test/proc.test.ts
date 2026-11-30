@@ -192,6 +192,17 @@ describe("Windows batch files", () => {
     expect(ffprobePath("win32", { PATH, PATHEXT, CLIPY_FFPROBE: "ffprobe" })).toBe(exe);
   });
 
+  it("skips a sibling ffprobe batch file next to ffmpeg.exe", () => {
+    const ffmpegDir = tempDir();
+    stub(ffmpegDir, "ffmpeg.EXE");
+    stub(ffmpegDir, "ffprobe.CMD");
+    const probeDir = tempDir();
+    const probeExe = stub(probeDir, "ffprobe.EXE");
+    const PATH = [ffmpegDir, probeDir].join(";");
+    expect(ffprobePath("win32", { PATH, PATHEXT })).toBe(probeExe);
+    expect(ffprobePath("win32", { PATH: ffmpegDir, PATHEXT })).toBeNull();
+  });
+
   it.skipIf(process.platform !== "win32")("reports a CLIPY_FFMPEG batch file as a problem instead of throwing", async () => {
     const cmd = stub(tempDir(), "ffmpeg.cmd");
     const check = await checkCapture("win32", { env: { ...process.env, CLIPY_FFMPEG: cmd } });

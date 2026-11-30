@@ -115,7 +115,7 @@ export function ffprobePath(platform: Platform = currentPlatform(), env: NodeJS.
   const ffmpeg = ffmpegPath(platform, env);
   if (ffmpeg) {
     const sibling = ffmpeg.replace(/ffmpeg(\.exe)?$/i, (_m, ext: string | undefined) => `ffprobe${ext ?? ""}`);
-    if (sibling !== ffmpeg && findExecutable(sibling, platform, env)) return sibling;
+    if (sibling !== ffmpeg && findExecutable(sibling, platform, env, true)) return sibling;
   }
   return findExecutable("ffprobe", platform, env, true);
 }
