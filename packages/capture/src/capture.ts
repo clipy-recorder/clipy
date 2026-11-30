@@ -13,7 +13,7 @@ import { dirname, resolve } from "node:path";
 import { isWaylandSession, hasDevice, SCREEN_RECORDING_HINT } from "./check.js";
 import { trackChild } from "./children.js";
 import { xEnv } from "./xauth.js";
-import { buildFfmpegArgs, pickH264Encoder, type AudioInput, type CapturePlan, type H264Encoder, type Rect, type VideoInput } from "./ffmpegArgs.js";
+import { buildFfmpegArgs, ffmpegMajorVersion, pickH264Encoder, type AudioInput, type CapturePlan, type H264Encoder, type Rect, type VideoInput } from "./ffmpegArgs.js";
 import { currentPlatform, ffmpegPath, ffprobePath, realRunner, sleep, type Runner } from "./proc.js";
 import { samplesToEvents, startPointerSampler, type PointerSampler } from "./sidecar.js";
 import {
@@ -157,16 +157,21 @@ export async function probe(path: string, run: Runner = realRunner, env: NodeJS.
   return r.status === 0 ? parseProbeJson(r.stdout) : null;
 }
 
-const encoderCache = new Map<string, { encoder: H264Encoder | null; devices: string }>();
+const encoderCache = new Map<string, { encoder: H264Encoder | null; devices: string; majorVersion: number | null }>();
 
-async function ffmpegFeatures(ffmpeg: string, platform: Platform, env: NodeJS.ProcessEnv): Promise<{ encoder: H264Encoder | null; devices: string }> {
+async function ffmpegFeatures(ffmpeg: string, platform: Platform, env: NodeJS.ProcessEnv): Promise<{ encoder: H264Encoder | null; devices: string; majorVersion: number | null }> {
   const cached = encoderCache.get(ffmpeg);
   if (cached) return cached;
-  const [encoders, devices] = await Promise.all([
+  const [version, encoders, devices] = await Promise.all([
+    realRunner(ffmpeg, ["-version"], env),
     realRunner(ffmpeg, ["-hide_banner", "-encoders"], env),
     realRunner(ffmpeg, ["-hide_banner", "-devices"], env),
   ]);
-  const features = { encoder: pickH264Encoder(encoders.stdout + encoders.stderr, platform), devices: devices.stdout + devices.stderr };
+  const features = {
+    encoder: pickH264Encoder(encoders.stdout + encoders.stderr, platform),
+    devices: devices.stdout + devices.stderr,
+    majorVersion: ffmpegMajorVersion(version.stdout + version.stderr),
+  };
   encoderCache.set(ffmpeg, features);
   return features;
 }
@@ -338,7 +343,14 @@ export async function startCapture(options: CaptureOptions, internal: StartOptio
 
   const features = await ffmpegFeatures(ffmpeg, platform, env);
   if (!features.encoder) throw new Error("this ffmpeg has no H.264 encoder (libx264); run checkCapture for install steps");
-  const base = { fps, encoder: features.encoder, maxSeconds: options.maxSeconds, cursor: options.cursor, output: outPath };
+  const base = {
+    fps,
+    encoder: features.encoder,
+    inputThreadQueue: features.majorVersion !== null && features.majorVersion <= 6,
+    maxSeconds: options.maxSeconds,
+    cursor: options.cursor,
+    output: outPath,
+  };
 
   const xDisplay = options.xDisplay ?? env.DISPLAY;
   const sampler = startPointerSampler(platform, { xDisplay, env });

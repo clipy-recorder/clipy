@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildFfmpegArgs, even, pickH264Encoder, videoFilter, type CapturePlan } from "../src/ffmpegArgs.js";
+import { buildFfmpegArgs, even, ffmpegMajorVersion, pickH264Encoder, videoFilter, type CapturePlan } from "../src/ffmpegArgs.js";
 
 const base = { fps: 30, encoder: "libx264" as const, output: "/tmp/out.mp4" };
 
@@ -43,6 +43,16 @@ describe("buildFfmpegArgs", () => {
     expect(after(pulse, "-c:a")).toBe("aac");
     const alsa = buildFfmpegArgs({ ...base, video: { backend: "x11grab", xDisplay: ":0" }, audio: { backend: "alsa", device: "hw:1" } });
     expect(alsa.join(" ")).toContain("-f alsa -i hw:1");
+  });
+
+  it("omits input thread queues when unsupported by newer FFmpeg", () => {
+    const args = buildFfmpegArgs({
+      ...base,
+      inputThreadQueue: false,
+      video: { backend: "gdigrab" },
+      audio: { backend: "dshow", device: "Microphone" },
+    });
+    expect(args).not.toContain("-thread_queue_size");
   });
 
   it("records a macOS screen with avfoundation and no audio", () => {
@@ -151,6 +161,14 @@ describe("pickH264Encoder", () => {
     expect(pickH264Encoder(noX264, "darwin")).toBe("h264_videotoolbox");
     expect(pickH264Encoder(noX264, "linux")).toBeNull();
     expect(pickH264Encoder(" V....D h264_mf              H264 via MediaFoundation (codec h264)", "win32")).toBe("h264_mf");
+  });
+});
+
+describe("ffmpegMajorVersion", () => {
+  it("parses release and n-prefixed version banners", () => {
+    expect(ffmpegMajorVersion("ffmpeg version 9.1-full_build-www.gyan.dev")).toBe(9);
+    expect(ffmpegMajorVersion("ffmpeg version n6.1.1 Copyright (c) FFmpeg developers")).toBe(6);
+    expect(ffmpegMajorVersion("not an ffmpeg version")).toBeNull();
   });
 });
 

@@ -36,6 +36,7 @@ export type AudioInput =
 export interface CapturePlan {
   video: VideoInput;
   audio?: AudioInput;
+  inputThreadQueue?: boolean;
   fps: number;
   encoder: H264Encoder;
   maxSeconds?: number;
@@ -57,11 +58,18 @@ export function pickH264Encoder(encodersText: string, platform: Platform): H264E
   return null;
 }
 
-function videoInputArgs(v: VideoInput, fps: number, cursor = true): string[] {
+/** Read the major version from `ffmpeg -version` output. */
+export function ffmpegMajorVersion(versionText: string): number | null {
+  const match = /^ffmpeg version\s+(?:n)?(\d+)(?:\.|\s|$)/im.exec(versionText);
+  return match ? Number(match[1]) : null;
+}
+
+function videoInputArgs(v: VideoInput, fps: number, cursor = true, inputThreadQueue = true): string[] {
   const drawCursor = cursor ? "1" : "0";
+  const queueArgs = inputThreadQueue ? ["-thread_queue_size", "1024"] : [];
   switch (v.backend) {
     case "x11grab": {
-      const args = ["-thread_queue_size", "1024", "-f", "x11grab", "-draw_mouse", drawCursor, "-framerate", String(fps)];
+      const args = [...queueArgs, "-f", "x11grab", "-draw_mouse", drawCursor, "-framerate", String(fps)];
       if (v.windowId !== undefined) {
         args.push("-window_id", `0x${v.windowId.toString(16)}`);
       } else if (v.rect) {
@@ -80,8 +88,7 @@ function videoInputArgs(v: VideoInput, fps: number, cursor = true): string[] {
     case "avfoundation":
       // The audio half of the device string is filled in by buildFfmpegArgs.
       return [
-        "-thread_queue_size",
-        "1024",
+        ...queueArgs,
         "-f",
         "avfoundation",
         "-capture_cursor",
@@ -92,9 +99,9 @@ function videoInputArgs(v: VideoInput, fps: number, cursor = true): string[] {
         String(fps),
       ];
     case "ddagrab":
-      return ["-thread_queue_size", "1024", "-f", "lavfi", "-i", `ddagrab=output_idx=${v.outputIndex}:framerate=${fps}:draw_mouse=${drawCursor}`];
+      return [...queueArgs, "-f", "lavfi", "-i", `ddagrab=output_idx=${v.outputIndex}:framerate=${fps}:draw_mouse=${drawCursor}`];
     case "gdigrab": {
-      const args = ["-thread_queue_size", "1024", "-f", "gdigrab", "-draw_mouse", drawCursor, "-framerate", String(fps)];
+      const args = [...queueArgs, "-f", "gdigrab", "-draw_mouse", drawCursor, "-framerate", String(fps)];
       if (v.rect) {
         args.push(
           "-offset_x",
@@ -111,14 +118,15 @@ function videoInputArgs(v: VideoInput, fps: number, cursor = true): string[] {
   }
 }
 
-function audioInputArgs(a: AudioInput): string[] {
+function audioInputArgs(a: AudioInput, inputThreadQueue = true): string[] {
+  const queueArgs = inputThreadQueue ? ["-thread_queue_size", "1024"] : [];
   switch (a.backend) {
     case "pulse":
-      return ["-thread_queue_size", "1024", "-f", "pulse", "-i", a.device];
+      return [...queueArgs, "-f", "pulse", "-i", a.device];
     case "alsa":
-      return ["-thread_queue_size", "1024", "-f", "alsa", "-i", a.device];
+      return [...queueArgs, "-f", "alsa", "-i", a.device];
     case "dshow":
-      return ["-thread_queue_size", "1024", "-f", "dshow", "-i", `audio=${a.device}`];
+      return [...queueArgs, "-f", "dshow", "-i", `audio=${a.device}`];
     case "avfoundation":
       return [];
   }
@@ -150,7 +158,8 @@ export function videoFilter(backend: Backend): string {
  */
 export function buildFfmpegArgs(plan: CapturePlan): string[] {
   const args = ["-hide_banner", "-loglevel", "info", "-nostats", "-y"];
-  const video = videoInputArgs(plan.video, plan.fps, plan.cursor);
+  const inputThreadQueue = plan.inputThreadQueue !== false;
+  const video = videoInputArgs(plan.video, plan.fps, plan.cursor, inputThreadQueue);
   args.push(...video);
   let audioMap: string | null = null;
   if (plan.video.backend === "avfoundation") {
@@ -159,7 +168,7 @@ export function buildFfmpegArgs(plan: CapturePlan): string[] {
     if (plan.audio?.backend === "avfoundation") audioMap = "0:a:0";
   } else if (plan.audio) {
     if (plan.audio.backend === "avfoundation") throw new Error("avfoundation audio needs the avfoundation video backend");
-    args.push(...audioInputArgs(plan.audio));
+    args.push(...audioInputArgs(plan.audio, inputThreadQueue));
     audioMap = "1:a:0";
   }
   args.push("-map", "0:v:0");
