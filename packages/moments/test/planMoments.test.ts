@@ -4,9 +4,11 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import fixture from "./fixtures/flare-sample.json" with { type: "json" };
 import {
   boundInteractions,
+  boundTranscript,
   describePlannerError,
   LLMError,
   MAX_PLANNER_INTERACTIONS,
+  MAX_TRANSCRIPT_SEGMENT_CHARS,
   MODEL_ERROR,
   planMoments,
   type LocalMomentInput,
@@ -525,5 +527,43 @@ describe("a model answer cut off mid-way", () => {
     expect(error).toBeInstanceOf(LLMError);
     expect((error as Error).message).toBe("Model provider answer was cut off");
     expect(describePlannerError(error)).toMatchObject({ kind: "provider_error", transient: true });
+  });
+});
+
+describe("long transcript segments", () => {
+  it("clips segments over the limit without splitting surrogate pairs", () => {
+    const short = [{ startMs: 0, endMs: 1000, text: "hello" }];
+    expect(boundTranscript(short)).toBe(short);
+
+    // Put a 2-unit emoji straddling index 9999..10000 so clipping backs up to 9999.
+    const withSurrogate = "a".repeat(MAX_TRANSCRIPT_SEGMENT_CHARS - 1) + "😀" + "b".repeat(50);
+    const [clipped] = boundTranscript([{ startMs: 0, endMs: 1000, text: withSurrogate }]);
+    expect(clipped.text).toHaveLength(MAX_TRANSCRIPT_SEGMENT_CHARS - 1);
+    expect(clipped.text).toBe("a".repeat(MAX_TRANSCRIPT_SEGMENT_CHARS - 1));
+  });
+
+  it("plans a recording when a transcript segment exceeds 10,000 characters", async () => {
+    const longText = "look at this button right here ".repeat(500); // > 15,000 chars
+    expect(longText.length).toBeGreaterThan(MAX_TRANSCRIPT_SEGMENT_CHARS);
+
+    const base = payload();
+    const longInput: LocalMomentInput = {
+      ...base,
+      transcript: [{ startMs: 0, endMs: base.durationMs, text: longText }],
+    };
+
+    // Rules-only mode succeeds without throwing a ZodError.
+    const rulesResult = await planMoments(longInput);
+    expect(rulesResult.planner).toBe("rules");
+    expect(v2(rulesResult.plan).find((m) => m.source === "flare")).toBeDefined();
+
+    // Model mode also succeeds and sends the bounded transcript without mutating input.
+    const { baseUrl, seen } = await fakeProvider({ moments: [{ timestamp_ms: 10_120, reason: "points at button" }] });
+    const modelResult = await planMoments(longInput, {
+      provider: { baseUrl, apiKey: "test-key", model: "test/model" },
+    });
+    expect(modelResult.planner).toBe("rules+model");
+    expect(seen.requests).toBe(1);
+    expect(longInput.transcript[0].text).toBe(longText);
   });
 });

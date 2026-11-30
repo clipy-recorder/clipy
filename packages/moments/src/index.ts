@@ -59,6 +59,9 @@ export interface PlanResult {
 /** The planner's limit on interaction events. */
 export const MAX_PLANNER_INTERACTIONS = 8000;
 
+/** The planner's limit on UTF-16 code units per transcript segment. */
+export const MAX_TRANSCRIPT_SEGMENT_CHARS = 10_000;
+
 /** Button, key and annotation edges: the evidence every gesture rule reads. */
 const EDGE_KINDS = new Set(["down", "up", "key_down", "key_up", "annotation"]);
 
@@ -170,13 +173,34 @@ export function boundInteractions<T>(events: readonly T[], limit = MAX_PLANNER_I
   return events.filter((_e, i) => keep.has(i));
 }
 
+export function boundTranscript<T>(segments: readonly T[], limit = MAX_TRANSCRIPT_SEGMENT_CHARS): T[] {
+  let changed = false;
+  const out = segments.map((seg) => {
+    const text = seg && typeof seg === "object" ? (seg as { text?: unknown }).text : undefined;
+    if (typeof text === "string" && text.length > limit) {
+      changed = true;
+      const last = limit > 0 ? text.charCodeAt(limit - 1) : 0;
+      const end = limit > 0 && last >= 0xd800 && last <= 0xdbff ? limit - 1 : Math.max(0, limit);
+      return { ...seg, text: text.slice(0, end) };
+    }
+    return seg;
+  });
+  return changed ? out : (segments as T[]);
+}
+
 export async function planMoments(input: LocalMomentInput, options: PlanOptions = {}): Promise<PlanResult> {
-  const raw = input as { interactions?: unknown };
-  const bounded =
+  const raw = input as { interactions?: unknown; transcript?: unknown };
+  const interactions =
     Array.isArray(raw.interactions) && raw.interactions.length > MAX_PLANNER_INTERACTIONS
-      ? { ...input, interactions: boundInteractions(input.interactions) }
+      ? boundInteractions(input.interactions)
+      : input.interactions;
+  const transcript = Array.isArray(raw.transcript) ? boundTranscript(input.transcript) : input.transcript;
+  const bounded =
+    interactions !== input.interactions || transcript !== input.transcript
+      ? { ...input, interactions, transcript }
       : input;
   const parsed = localMomentInput.parse(bounded);
+
   const provider = options.provider ?? null;
   const signal = options.signal ?? new AbortController().signal;
   try {
