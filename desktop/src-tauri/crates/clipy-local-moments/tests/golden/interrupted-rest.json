@@ -1,0 +1,51 @@
+{
+  "name": "interrupted-rest",
+  "description": "Two separately observed rests must not become one across a recording pause.",
+  "input": {
+    "schemaVersion": 2,
+    "durationMs": 2200,
+    "transcript": [],
+    "interactions": [
+      {
+        "kind": "move",
+        "time_ms": 0,
+        "x": 40,
+        "y": 40
+      },
+      {
+        "kind": "move",
+        "time_ms": 900,
+        "x": 40,
+        "y": 40
+      },
+      {
+        "kind": "pointer_gap",
+        "time_ms": 1200
+      },
+      {
+        "kind": "move",
+        "time_ms": 1200,
+        "x": 40,
+        "y": 40
+      },
+      {
+        "kind": "move",
+        "time_ms": 2100,
+        "x": 40,
+        "y": 40
+      }
+    ],
+    "clickElements": [],
+    "interactionSelection": "bounded sample; full stream retained locally",
+    "capture": {
+      "x": 0,
+      "y": 0,
+      "width": 200,
+      "height": 200
+    }
+  },
+  "rules": {
+    "planner": "rules",
+    "moments": []
+  }
+}

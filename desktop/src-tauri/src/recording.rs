@@ -8,6 +8,7 @@
 //! State:
 //!   Idle → Countdown → Recording → Stopping → Uploading → Idle
 
+#[cfg(target_os = "macos")]
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -24,8 +25,9 @@ use crate::types::{
     RecordingMetadata, RecordingPhase, RecordingStateDto, RecoverableRecordingDto, ShareLinkDto,
     SourceHighlightRectDto, StudioRecordingDto, VideoOptionsDto, WebcamCaptureDto,
     EVENT_COUNTDOWN_TICK, EVENT_RECORDING_AUDIO_WARNING, EVENT_RECORDING_STATE_CHANGED,
-    EVENT_SHARE_LINK_READY, EVENT_STUDIO_RECORDING_UPDATED,
 };
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+use crate::types::{EVENT_SHARE_LINK_READY, EVENT_STUDIO_RECORDING_UPDATED};
 
 // A 1080p H.264 desktop recording at the current 6 Mbps target plus audio
 // is roughly 3 GiB/hour. Requiring 5 GiB avoids immediate encoder/uploader
@@ -205,8 +207,7 @@ use crate::capture::macos::{ScreenCaptureHandles, ScreenCapturer, VideoSample};
 use crate::capture::mic_timeline::MicTimeline;
 #[cfg(target_os = "macos")]
 use crate::encoder::{
-    cm_audio_to_frame, Config as EncoderConfig, Mp4Encoder, AUDIO_CHANNELS, SAMPLE_RATE,
-    VIDEO_TIME_BASE,
+    cm_audio_to_frame, Config as EncoderConfig, Mp4Encoder, AUDIO_CHANNELS, VIDEO_TIME_BASE,
 };
 #[cfg(target_os = "macos")]
 use crate::upload::UploaderHandle;
@@ -222,10 +223,10 @@ use crate::capture::windows::{
     MicSupervisor as WinMicSupervisor, ScreenCaptureHandles as WinScreenCaptureHandles,
     ScreenCapturer as WinScreenCapturer, VideoFrame as WinVideoFrame,
 };
+#[cfg(any(target_os = "macos", target_os = "windows", test))]
+use crate::encoder::SAMPLE_RATE;
 #[cfg(target_os = "windows")]
-use crate::encoder::{
-    Config as EncoderConfig, Mp4Encoder, AUDIO_CHANNELS, SAMPLE_RATE, VIDEO_TIME_BASE,
-};
+use crate::encoder::{Config as EncoderConfig, Mp4Encoder, AUDIO_CHANNELS, VIDEO_TIME_BASE};
 use crate::upload::StreamingUploader;
 #[cfg(target_os = "windows")]
 use crate::upload::UploaderHandle;
@@ -468,6 +469,30 @@ impl PauseState {
         }
         self.paused
             .store(false, std::sync::atomic::Ordering::Release);
+    }
+
+    /// First cut since the cursor tracker's last poll, on the recording clock,
+    /// and whether the current window is still open. A whole pause can fall
+    /// between two polls; no observations connected the two sides of that cut.
+    pub(crate) fn cursor_pause(
+        &self,
+        seen: &mut usize,
+        origin: Instant,
+    ) -> (Option<Duration>, bool) {
+        let windows = self.windows.lock();
+        let paused = windows.last().is_some_and(|(_, end)| end.is_none());
+        let boundary = windows.get(*seen).map(|&(at, _)| {
+            let excluded: Duration = windows[..*seen]
+                .iter()
+                .filter_map(|&(start, end)| {
+                    end.map(|end| end.saturating_duration_since(start.max(origin)))
+                })
+                .sum();
+            at.saturating_duration_since(origin)
+                .saturating_sub(excluded)
+        });
+        *seen = windows.len();
+        (boundary, paused)
     }
 
     /// Whether a sample captured at `at` falls inside a pause.
@@ -893,7 +918,7 @@ impl RecordingController {
         }
         ensure_recording_disk_space(&dir)?;
         let file_path = if mode == crate::types::RecordingMode::Local {
-            crate::local::start(app, dir.clone())?;
+            crate::local::start(app, dir.clone(), true)?;
             dir.join("recording.mp4")
         } else {
             dir.join(format!("{recording_id}.mp4"))
@@ -3633,7 +3658,8 @@ fn screen_charm_raw_input_events(
                 Some(screen_charm_raw_keyboard_event("up", *time_ms))
             }
             // Overlay state is Clipy telemetry, not an input event.
-            crate::cursor_track::CursorEvent::Annotation { .. } => None,
+            crate::cursor_track::CursorEvent::Annotation { .. }
+            | crate::cursor_track::CursorEvent::PointerGap { .. } => None,
         };
         if let Some(value) = value {
             values.push(value);
@@ -3959,7 +3985,8 @@ fn cursor_event_x(event: &crate::cursor_track::CursorEvent) -> Option<i32> {
         | crate::cursor_track::CursorEvent::Scroll { x, .. } => Some(*x),
         crate::cursor_track::CursorEvent::KeyDown { .. }
         | crate::cursor_track::CursorEvent::KeyUp { .. }
-        | crate::cursor_track::CursorEvent::Annotation { .. } => None,
+        | crate::cursor_track::CursorEvent::Annotation { .. }
+        | crate::cursor_track::CursorEvent::PointerGap { .. } => None,
     }
 }
 
@@ -3971,7 +3998,8 @@ fn cursor_event_time_ms(event: &crate::cursor_track::CursorEvent) -> Option<f64>
         | crate::cursor_track::CursorEvent::Scroll { time_ms, .. } => Some(*time_ms),
         crate::cursor_track::CursorEvent::KeyDown { .. }
         | crate::cursor_track::CursorEvent::KeyUp { .. }
-        | crate::cursor_track::CursorEvent::Annotation { .. } => None,
+        | crate::cursor_track::CursorEvent::Annotation { .. }
+        | crate::cursor_track::CursorEvent::PointerGap { .. } => None,
     }
 }
 
@@ -3983,7 +4011,8 @@ fn cursor_event_y(event: &crate::cursor_track::CursorEvent) -> Option<i32> {
         | crate::cursor_track::CursorEvent::Scroll { y, .. } => Some(*y),
         crate::cursor_track::CursorEvent::KeyDown { .. }
         | crate::cursor_track::CursorEvent::KeyUp { .. }
-        | crate::cursor_track::CursorEvent::Annotation { .. } => None,
+        | crate::cursor_track::CursorEvent::Annotation { .. }
+        | crate::cursor_track::CursorEvent::PointerGap { .. } => None,
     }
 }
 
@@ -4097,7 +4126,6 @@ async fn run_countdown<R: Runtime>(app: &AppHandle<R>, seconds: u32) {
     }
 }
 
-#[cfg(any(target_os = "macos", target_os = "windows"))]
 fn surface_share_link<R: Runtime>(app: &AppHandle<R>, share: &ShareLinkDto) {
     use tauri_plugin_clipboard_manager::ClipboardExt;
     use tauri_plugin_shell::ShellExt;
@@ -4128,7 +4156,6 @@ fn surface_share_link<R: Runtime>(app: &AppHandle<R>, share: &ShareLinkDto) {
 /// write landed: claiming a copy that failed would send the user to paste
 /// whatever their clipboard held before. Best effort, like the other
 /// notifications: macOS may hold them until authorization is granted.
-#[cfg(any(target_os = "macos", target_os = "windows"))]
 fn notify_share_link<R: Runtime>(app: &AppHandle<R>, copied: bool) {
     use tauri_plugin_notification::NotificationExt;
     let body = crate::i18n::t(if copied {
@@ -6280,12 +6307,11 @@ async fn start_capture<R: Runtime>(
     _audio: &AudioOptionsDto,
     _video: &VideoOptionsDto,
     _webcam: Option<WebcamCaptureDto>,
+    _capture_source: Option<CaptureSourceMetadataDto>,
     _state: &Arc<Mutex<RecordingStateDto>>,
     _mode: crate::types::RecordingMode,
 ) -> Result<()> {
-    Err(anyhow!(
-        "screen capture is only implemented for macOS and Windows"
-    ))
+    bail!(crate::unsupported_on_this_platform("Capture"))
 }
 
 // ===========================================================================
@@ -7236,6 +7262,25 @@ mod pause_window_tests {
         let pause = PauseState::new();
         pause.windows.lock().push((t0 + ms(20_000), Some(t0 + ms(30_000))));
         pause
+    }
+
+    #[test]
+    fn cursor_observes_the_first_missed_pause_once_on_the_video_clock() {
+        let t0 = Instant::now();
+        let pause = PauseState::new();
+        let mut seen = 0;
+        assert_eq!(pause.cursor_pause(&mut seen, t0), (None, false));
+        // There was no cursor poll while either pause was open.
+        pause.windows.lock().extend([
+            (t0 + ms(1100), Some(t0 + ms(1400))),
+            (t0 + ms(1600), Some(t0 + ms(1700))),
+        ]);
+        assert_eq!(pause.cursor_pause(&mut seen, t0), (Some(ms(1100)), false));
+        assert_eq!(pause.cursor_pause(&mut seen, t0), (None, false));
+        // A later pause is 400 ms earlier on the video clock than on the wall.
+        pause.windows.lock().push((t0 + ms(2600), None));
+        assert_eq!(pause.cursor_pause(&mut seen, t0), (Some(ms(2200)), true));
+        assert_eq!(pause.cursor_pause(&mut seen, t0), (None, true));
     }
 
     #[test]
@@ -8215,12 +8260,15 @@ mod cursor_sidecar_tests {
         CaptureViewport, CoordSpace, CursorEvent, CursorTrack, CursorTracker,
     };
     use crate::types::{
-        AudioOptionsDto, CaptureSourceDto, CaptureSourceMetadataDto, RecordingMode,
-        RecordingSourceTab, StudioRecordingDto, WebcamCaptureDto, WebcamLayoutDto,
+        AudioOptionsDto, CaptureSourceDto, CaptureSourceMetadataDto, RecordingSourceTab,
+        StudioRecordingDto, WebcamCaptureDto,
     };
+    #[cfg(target_os = "macos")]
+    use crate::types::{RecordingMode, WebcamLayoutDto};
     use crate::zoom_segments::{FocalCurvePoint, ZoomSegment};
-    use std::path::PathBuf;
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
+    #[cfg(target_os = "macos")]
+    use std::{path::PathBuf, time::Instant};
 
     #[cfg(target_os = "macos")]
     #[test]

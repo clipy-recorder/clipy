@@ -191,8 +191,8 @@ export interface ClickCluster {
     readonly x: number;
     readonly y: number;
     count: number;
-    readonly label: string | null;
-    readonly selector?: string | null;
+    label: string | null;
+    selector?: string | null;
 }
 export interface CaptureRect {
     readonly x: number;
@@ -296,12 +296,22 @@ export function buildCursorEvidenceFromTrack(parsed: unknown, opts: CursorEviden
     const clicks = opts.timelineOnly
         ? []
         : clusterClicks(events, parseClickElements(parsed.click_elements)).map((click) => inPicture(click.x, click.y, click.tMs) ? click : { ...click, label: null, selector: null });
-    const observedMoves = observed
-        .filter((event) => event.kind === 'move' && event.x !== null && event.y !== null)
-        .map((event) => ({ tMs: event.time_ms, x: event.x ?? 0, y: event.y ?? 0 }))
-        .sort((a, b) => a.tMs - b.tMs);
+    const pointerEvents = observed.filter(event => event.kind === 'move' || event.kind === 'pointer_gap')
+        .sort((a, b) => a.time_ms - b.time_ms);
+    const observedMoves: CursorMove[] = [];
+    const dwells: HoverDwell[] = [];
+    let start = 0;
+    for (const event of pointerEvents) {
+        if (event.kind === 'pointer_gap') {
+            dwells.push(...detectHoverDwells(observedMoves.slice(start), Math.min(opts.durationMs, Math.ceil(event.time_ms))));
+            start = observedMoves.length;
+        } else if (event.x !== null && event.y !== null) {
+            observedMoves.push({ tMs: event.time_ms, x: event.x, y: event.y });
+        }
+    }
+    dwells.push(...detectHoverDwells(observedMoves.slice(start), opts.durationMs));
     const moves = observedMoves.filter(move => move.tMs <= opts.durationMs);
-    const hovers = detectHoverDwells(observedMoves, opts.durationMs).filter((hover) => inPicture(hover.x, hover.y, hover.frameMs));
+    const hovers = dwells.filter(hover => inPicture(hover.x, hover.y, hover.frameMs));
     const flares = detectFlareSpans(events, keycodeDialectFor(opts.sourcePlatform));
     const penStrokes = detectPenStrokes(events, detectAnnotationSpans(events, opts.durationMs), flares, (x, y, tMs) => normalizeClick(x, y, opts.frameWidth, opts.frameHeight, captureRectAt(captureRect, captureTimeline, tMs)));
     const promptEvents = events.filter((event) => event.kind !== 'scroll' || inPicture(event.x, event.y, event.time_ms));
@@ -435,6 +445,10 @@ function clusterClicks(events: readonly CursorEvent[], clickElements: readonly C
             (!label || !last.label || label === last.label) &&
             (!selector || !last.selector || selector === last.selector)) {
             last.count += 1;
+            if (!last.label && label)
+                last.label = label;
+            if (!last.selector && selector)
+                last.selector = selector;
             continue;
         }
         clusters.push({
@@ -449,12 +463,16 @@ function clusterClicks(events: readonly CursorEvent[], clickElements: readonly C
     return clusters;
 }
 function clickElementAt(elements: readonly ClickElementEntry[], tMs: number): ClickElementEntry | null {
+    let fallback: ClickElementEntry | null = null;
     for (const entry of elements) {
-        if (Math.abs(entry.time_ms - tMs) <= 50 && (entry.label || entry.selector)) {
+        if (!entry.label && !entry.selector)
+            continue;
+        if (entry.time_ms === tMs)
             return entry;
-        }
+        if (!fallback && Math.abs(entry.time_ms - tMs) <= 50)
+            fallback = entry;
     }
-    return null;
+    return fallback;
 }
 function buildPromptContext(events: readonly CursorEvent[], clicks: readonly ClickCluster[], dwells: readonly HoverDwell[], flares: readonly FlareSpan[], penStrokes: readonly DrawStroke[], opts: {
     readonly captureRect: CaptureRect | null;

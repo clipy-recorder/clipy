@@ -114,7 +114,12 @@ function thinEdges<T>(events: readonly T[], edges: number[], budget: number): nu
     } else if (e.kind === "key_down" && held > 0 && typeof code === "number" && !isModifierKeycode(code)) {
       kept.push(i);
       if (!openKeys.has(code)) openKeys.set(code, []);
-      openKeys.get(code)!.push(CHORD);
+      // A key has one outstanding press at a time: auto-repeat presses it
+      // again without a release, and only one release follows. A second
+      // entry would outlive that release and be shifted by a later press's
+      // release instead, keeping that release while its press can be dropped.
+      const pending = openKeys.get(code)!;
+      if (pending.length === 0) pending.push(CHORD);
     } else if (e.kind === "key_down" || e.kind === "down") {
       const open = e.kind === "key_down" ? openKeys : openButtons;
       const id = e.kind === "key_down" ? code : e.button;
@@ -157,25 +162,72 @@ export function boundInteractions<T>(events: readonly T[], limit = MAX_PLANNER_I
   const edges: number[] = [];
   const scrolls: number[] = [];
   const rest: number[] = [];
+  const gaps: number[] = [];
   events.forEach((e, i) => {
     const kind = kindOf(e);
     if (typeof kind === "string" && EDGE_KINDS.has(kind)) edges.push(i);
+    else if (kind === "pointer_gap") gaps.push(i);
     else if (kind === "scroll") scrolls.push(i);
     else rest.push(i);
   });
   const keptEdges = thinEdges(events, edges, limit);
   const keptScrolls = evenly(scrolls, limit - keptEdges.length);
-  const keptRest = evenly(rest, limit - keptEdges.length - keptScrolls.length);
-  const keep = new Set([...keptEdges, ...keptScrolls, ...keptRest]);
+  const room = limit - keptEdges.length - keptScrolls.length;
+  const keep = new Set([...keptEdges, ...keptScrolls]);
+  if (!gaps.length) {
+    for (const i of evenly(rest, room)) keep.add(i);
+  } else if (room > 0) {
+    // One observation boundary after a retained position is sufficient. Repeated
+    // gaps and gaps preceding the first retained move carry no hover evidence.
+    const time = (i: number) => (events[i] as EdgeEvent | null | undefined)?.time_ms;
+    const ordered = [...rest, ...gaps].sort((a, b) => Number(time(a) ?? 0) - Number(time(b) ?? 0) || a - b);
+    const boundaries = (selected?: Set<number>) => {
+      const result: number[] = [];
+      let observed = false;
+      for (const i of ordered) {
+        if (kindOf(events[i]) === "pointer_gap") {
+          if (observed) result.push(i);
+          observed = false;
+        } else if (kindOf(events[i]) === "move" && (!selected || selected.has(i))) {
+          observed = true;
+        }
+      }
+      return result;
+    };
+    const reserve = Math.min(boundaries().length, Math.ceil(room / 2));
+    for (const i of evenly(rest, room - reserve)) keep.add(i);
+    for (const i of boundaries(keep)) keep.add(i);
+  }
   return events.filter((_e, i) => keep.has(i));
 }
 
+/** The planner's limit on one transcript segment's text, in UTF-16 code units. */
+const MAX_PLANNER_SEGMENT_TEXT = 10_000;
+
+/**
+ * A segment whose text is over the limit, cut to fit without splitting a
+ * surrogate pair, as the desktop app does. (A provider that returns no
+ * timestamps gives one segment for a whole piece of audio.) Anything else
+ * comes back unchanged, for validation to judge.
+ */
+function clipSegment<T>(segment: T): T {
+  const text = (segment as { text?: unknown } | null | undefined)?.text;
+  if (typeof text !== "string" || text.length <= MAX_PLANNER_SEGMENT_TEXT) return segment;
+  const last = text.charCodeAt(MAX_PLANNER_SEGMENT_TEXT - 1);
+  const splitsPair = last >= 0xd800 && last <= 0xdbff;
+  const end = splitsPair ? MAX_PLANNER_SEGMENT_TEXT - 1 : MAX_PLANNER_SEGMENT_TEXT;
+  return { ...(segment as object), text: text.slice(0, end) } as T;
+}
+
 export async function planMoments(input: LocalMomentInput, options: PlanOptions = {}): Promise<PlanResult> {
-  const raw = input as { interactions?: unknown };
-  const bounded =
-    Array.isArray(raw.interactions) && raw.interactions.length > MAX_PLANNER_INTERACTIONS
-      ? { ...input, interactions: boundInteractions(input.interactions) }
-      : input;
+  const raw = input as { interactions?: unknown; transcript?: unknown };
+  let bounded = input;
+  if (Array.isArray(raw.interactions) && raw.interactions.length > MAX_PLANNER_INTERACTIONS) {
+    bounded = { ...bounded, interactions: boundInteractions(input.interactions) };
+  }
+  if (Array.isArray(raw.transcript)) {
+    bounded = { ...bounded, transcript: input.transcript.map(clipSegment) };
+  }
   const parsed = localMomentInput.parse(bounded);
   const provider = options.provider ?? null;
   const signal = options.signal ?? new AbortController().signal;

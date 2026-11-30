@@ -34,6 +34,7 @@ rx = ctypes.c_int(); ry = ctypes.c_int(); wx = ctypes.c_int(); wy = ctypes.c_int
 while os.getppid() == parent:
     if not x.XQueryPointer(d, root, ctypes.byref(rr), ctypes.byref(cr), ctypes.byref(rx), ctypes.byref(ry),
         ctypes.byref(wx), ctypes.byref(wy), ctypes.byref(m)):
+        print("GAP", flush=True)
         time.sleep(iv)
         continue
     b = (1 if m.value & 256 else 0) | (2 if m.value & 1024 else 0) | (4 if m.value & 512 else 0)
@@ -75,6 +76,7 @@ Add-Type -Namespace ClipyCapture -Name User32 -MemberDefinition @'
 [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
 [DllImport("user32.dll")] public static extern bool GetCursorPos(out POINT p);
 [DllImport("user32.dll")] public static extern short GetAsyncKeyState(int vKey);
+[DllImport("user32.dll")] public static extern int GetSystemMetrics(int nIndex);
 public struct POINT { public int X; public int Y; }
 '@
 [void][ClipyCapture.User32]::SetProcessDPIAware()
@@ -97,13 +99,20 @@ export function windowsPointerScript(intervalMs: number): string {
 $p = New-Object ClipyCapture.User32+POINT
 while ($true) {
   if ([ClipyCapture.User32]::GetCursorPos([ref]$p)) {
+    # GetAsyncKeyState reads physical mouse buttons; SM_SWAPBUTTON (23) tells us
+    # whether Windows swapped them so logical primary is always bit 1.
+    $swapped = [ClipyCapture.User32]::GetSystemMetrics(23) -ne 0
+    $primaryKey = if ($swapped) { 2 } else { 1 }
+    $secondaryKey = if ($swapped) { 1 } else { 2 }
     $b = 0
-    if ([ClipyCapture.User32]::GetAsyncKeyState(1) -band 0x8000) { $b += 1 }
-    if ([ClipyCapture.User32]::GetAsyncKeyState(2) -band 0x8000) { $b += 2 }
+    if ([ClipyCapture.User32]::GetAsyncKeyState($primaryKey) -band 0x8000) { $b += 1 }
+    if ([ClipyCapture.User32]::GetAsyncKeyState($secondaryKey) -band 0x8000) { $b += 2 }
     if ([ClipyCapture.User32]::GetAsyncKeyState(4) -band 0x8000) { $b += 4 }
     [Console]::Out.WriteLine("P $([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()) $($p.X) $($p.Y) $b")
-    [Console]::Out.Flush()
+  } else {
+    [Console]::Out.WriteLine("GAP")
   }
+  [Console]::Out.Flush()
   Start-Sleep -Milliseconds ${Math.max(10, Math.round(intervalMs))}
 }
 `
