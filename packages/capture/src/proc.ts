@@ -63,6 +63,12 @@ function isExecutable(path: string, platform: Platform): boolean {
 /** ffmpeg, honouring CLIPY_FFMPEG. */
 export function ffmpegPath(platform: Platform = currentPlatform(), env: NodeJS.ProcessEnv = process.env): string | null {
   if (env.CLIPY_FFMPEG) return findExecutable(env.CLIPY_FFMPEG, platform, env);
+
+  if (platform === "win32") {
+    const ffmpegExe = findExecutable("ffmpeg.exe", platform, env);
+    if (ffmpegExe) return ffmpegExe;
+  }
+
   return findExecutable("ffmpeg", platform, env);
 }
 
