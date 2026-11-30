@@ -36,10 +36,15 @@ sync(display, 0)
 print(hex(window), flush=True)
 
 for line in sys.stdin:
-    offset, size = map(int, line.split())
+    fields = line.split()
+    offset, size = map(int, fields[:2])
     move(display, window, offset, 0)
     resize(display, window, size, size)
     motion(display, -1, offset + 40, 40, 0)
+    if fields[2:] == ["move"]:
+        sync(display, 0)
+        print("moved", flush=True)
+        continue
     button(display, 1, 1, 0)
     sync(display, 0)
     time.sleep(0.22)  # several pointer polls
