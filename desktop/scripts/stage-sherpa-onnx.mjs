@@ -13,9 +13,9 @@
  * itself (or takes it from SHERPA_ONNX_ARCHIVE_DIR), checks its SHA-256
  * against the value pinned here and in the crate README, then:
  *
- * - removes any archive or extracted copy in the build script's own cache
- *   (`target/sherpa-onnx-prebuilt/`) that does not match, so a build can only
- *   link what was checked;
+ * - puts the checked archive and the copy unpacked from it in the build
+ *   script's own cache (`target/sherpa-onnx-prebuilt/`), in place of any that
+ *   do not match, so a build can only link what was checked;
  * - extracts the two DLLs into `src-tauri/sherpa-bin/`, which
  *   `tauri.local.windows.conf.json` bundles next to the executable;
  * - returns the archive folder, which `scripts/tauri-local.mjs` passes to the
@@ -78,30 +78,46 @@ async function download(dest) {
   }
 }
 
-/** The build script's cache must hold the checked archive or nothing. */
-async function scrubBuildCache(targetDir) {
+function untar(archive, dir, members = []) {
+  const result = spawnSync("tar", ["-xjf", archive, "-C", dir, ...members], { encoding: "utf8" });
+  if (result.status !== 0) {
+    throw new Error(`could not unpack ${ARCHIVE}: ${result.stderr || result.error}`);
+  }
+}
+
+/**
+ * The build script's cache must hold the checked archive and the copy
+ * unpacked from it, so anything else there is replaced, not just removed:
+ * cargo keeps the build script's output, a link path into that copy, and does
+ * not run the script again to unpack it. (rust-cache restores the target
+ * folder with the copy's folders but none of its files.)
+ */
+async function fillBuildCache(targetDir, archive) {
   const cache = path.join(targetDir, "sherpa-onnx-prebuilt");
   const cachedArchive = path.join(cache, ARCHIVE);
   const extracted = path.join(cache, STEM);
-  if (existsSync(cachedArchive) && !(await verified(cachedArchive))) {
-    console.warn(`[stage-sherpa-onnx] removing an unverified ${cachedArchive}`);
-    rmSync(cachedArchive, { force: true });
+  if (existsSync(extracted) && (await verified(cachedArchive))) return;
+  if (existsSync(cachedArchive) || existsSync(extracted)) {
+    console.warn(`[stage-sherpa-onnx] replacing an unverified ${ARCHIVE} or its copy in ${cache}`);
   }
-  if (existsSync(extracted) && !existsSync(cachedArchive)) {
-    // Unpacked from an archive that is gone or was just removed: unknown origin.
-    console.warn(`[stage-sherpa-onnx] removing ${extracted}, unpacked from an unverified archive`);
-    rmSync(extracted, { recursive: true, force: true });
+  rmSync(cachedArchive, { force: true });
+  rmSync(extracted, { recursive: true, force: true });
+  mkdirSync(cache, { recursive: true });
+  const temp = mkdtempSync(path.join(cache, ".unpack-"));
+  try {
+    untar(archive, temp);
+    renameSync(path.join(temp, STEM), extracted);
+  } finally {
+    rmSync(temp, { recursive: true, force: true });
   }
+  // Last, so a cache that holds the checked archive holds its whole copy too.
+  copyFileSync(archive, cachedArchive);
 }
 
 function extractDlls(archive, destDir, targetDir) {
   const temp = mkdtempSync(path.join(targetDir, ".sherpa-extract-"));
   try {
-    const members = DLLS.map((dll) => `${STEM}/lib/${dll}`);
-    const result = spawnSync("tar", ["-xjf", archive, "-C", temp, ...members], { encoding: "utf8" });
-    if (result.status !== 0) {
-      throw new Error(`could not unpack ${ARCHIVE}: ${result.stderr || result.error}`);
-    }
+    untar(archive, temp, DLLS.map((dll) => `${STEM}/lib/${dll}`));
     rmSync(destDir, { recursive: true, force: true });
     mkdirSync(destDir, { recursive: true });
     for (const dll of DLLS) {
@@ -141,7 +157,7 @@ export async function stageSherpaOnnx({ force = false } = {}) {
     console.log(`[stage-sherpa-onnx] downloading ${ARCHIVE_URL}`);
     await download(archive);
   }
-  await scrubBuildCache(targetDir);
+  await fillBuildCache(targetDir, archive);
   const destDir = path.join(TAURI_DIR, "sherpa-bin");
   extractDlls(archive, destDir, targetDir);
   console.log(`[stage-sherpa-onnx] ${ARCHIVE} verified; ${DLLS.join(", ")} staged in ${destDir}`);
