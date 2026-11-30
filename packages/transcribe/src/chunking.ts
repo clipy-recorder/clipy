@@ -81,18 +81,28 @@ export interface ChunkPlan {
  */
 export function planChunks(silences: SilenceSpan[], totalSec: number, opts: ChunkPlanOptions): ChunkPlan[] {
   const { targetSec, overlapSec, maxSec } = opts;
-  if (!(totalSec > 0)) return [];
-  if (totalSec <= maxSec) {
-    return [{ index: 0, extractStartSec: 0, extractDurSec: totalSec, keepStartSec: -Infinity, keepEndSec: Infinity, hardCut: false }];
+  if (!Number.isFinite(totalSec) || totalSec < 0) {
+    throw new Error("recording duration must be a non-negative finite number");
   }
-  // A non-positive target would choose the current position as every next
-  // cut, so the planning loop below would never make progress.
   if (!(targetSec > 0) || !Number.isFinite(targetSec)) {
     throw new Error("chunk target must be a positive finite number");
+  }
+  if (!(maxSec > 0) || !Number.isFinite(maxSec)) {
+    throw new Error("chunk max must be a positive finite number");
+  }
+  if (!(overlapSec >= 0) || !Number.isFinite(overlapSec)) {
+    throw new Error("chunk overlap must be a non-negative finite number");
+  }
+  if (!(opts.minSec >= 0) || !Number.isFinite(opts.minSec)) {
+    throw new Error("chunk minimum spacing must be a non-negative finite number");
   }
   // An inner piece carries overlap on both sides, the first and last on one.
   const innerCore = maxSec - 2 * overlapSec;
   if (!(innerCore > 0)) throw new Error("chunk overlap leaves no room for audio");
+  if (totalSec === 0) return [];
+  if (totalSec <= maxSec) {
+    return [{ index: 0, extractStartSec: 0, extractDurSec: totalSec, keepStartSec: -Infinity, keepEndSec: Infinity, hardCut: false }];
+  }
 
   const mids = silences
     .filter((s) => s.endSec > s.startSec)
@@ -123,15 +133,21 @@ export function planChunks(silences: SilenceSpan[], totalSec: number, opts: Chun
     }
     let best: number | null = null;
     const before = mids[left - 1];
-    if (before !== undefined && before >= lo && before <= hi) best = before;
+    // A zero minimum spacing can make the previous cut a silence midpoint;
+    // selecting it again would keep the planning loop at the same position.
+    if (before !== undefined && before > pos && before >= lo && before <= hi) best = before;
     const after = mids[left];
     if (
       after !== undefined &&
+      after > pos &&
       after >= lo &&
       after <= hi &&
       (best === null || Math.abs(after - target) < Math.abs(best - target))
     ) best = after;
     const at = best ?? target;
+    // Guard the loop invariant even if floating-point precision cannot
+    // represent the requested increment at this position.
+    if (!(at > pos)) throw new Error("chunk planner could not advance past the current cut");
     cuts.push({ at, hard: best === null });
     pos = at;
   }

@@ -127,6 +127,37 @@ describe("planChunks", () => {
   it("rejects a non-positive target instead of looping forever", () => {
     expect(() => planChunks([], 200, { ...parakeet, targetSec: 0 })).toThrow("chunk target must be a positive finite number");
     expect(() => planChunks([], 200, { ...parakeet, targetSec: -1 })).toThrow("chunk target must be a positive finite number");
+    expect(() => planChunks([], 200, { ...parakeet, targetSec: Number.NaN })).toThrow("chunk target must be a positive finite number");
+    expect(() => planChunks([], 200, { ...parakeet, targetSec: Number.POSITIVE_INFINITY })).toThrow("chunk target must be a positive finite number");
+  });
+
+  it("rejects invalid chunk options even when the recording fits in one piece", () => {
+    expect(() => planChunks([], 10, { ...parakeet, maxSec: 0 })).toThrow("chunk max must be a positive finite number");
+    expect(() => planChunks([], 10, { ...parakeet, maxSec: -1 })).toThrow("chunk max must be a positive finite number");
+    expect(() => planChunks([], 10, { ...parakeet, maxSec: Number.NaN })).toThrow("chunk max must be a positive finite number");
+    expect(() => planChunks([], 10, { ...parakeet, maxSec: Number.POSITIVE_INFINITY })).toThrow("chunk max must be a positive finite number");
+    expect(() => planChunks([], 10, { ...parakeet, overlapSec: -1 })).toThrow("chunk overlap must be a non-negative finite number");
+    expect(() => planChunks([], 10, { ...parakeet, overlapSec: Number.NaN })).toThrow("chunk overlap must be a non-negative finite number");
+    expect(() => planChunks([], 10, { ...parakeet, overlapSec: Number.POSITIVE_INFINITY })).toThrow("chunk overlap must be a non-negative finite number");
+    expect(() => planChunks([], 10, { ...parakeet, minSec: -1 })).toThrow("chunk minimum spacing must be a non-negative finite number");
+    expect(() => planChunks([], 10, { ...parakeet, minSec: Number.NaN })).toThrow("chunk minimum spacing must be a non-negative finite number");
+    expect(() => planChunks([], 10, { ...parakeet, minSec: Number.POSITIVE_INFINITY })).toThrow("chunk minimum spacing must be a non-negative finite number");
+  });
+
+  it("rejects invalid recording durations instead of producing invalid plans or looping", () => {
+    for (const totalSec of [-1, Number.NaN, Number.POSITIVE_INFINITY]) {
+      expect(() => planChunks([], totalSec, parakeet)).toThrow("recording duration must be a non-negative finite number");
+    }
+  });
+
+  it("skips a silence at the current cut when minimum spacing is zero", () => {
+    const plan = planChunks([{ startSec: 9, endSec: 11 }], 40, {
+      targetSec: 10,
+      maxSec: 20,
+      overlapSec: 1,
+      minSec: 0,
+    });
+    expect(plan.map((chunk) => chunk.keepEndSec).filter(Number.isFinite)).toEqual([10, 20, 30]);
   });
 
   it("cuts inside the silence nearest the target", () => {
