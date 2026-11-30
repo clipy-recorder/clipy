@@ -157,7 +157,8 @@
                 "assemblyai",
                 "elevenlabs",
                 "gemini",
-                "revai"
+                "revai",
+                "speechmatics"
               ]
             },
             "apiKey": {

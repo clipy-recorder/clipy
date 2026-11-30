@@ -13,6 +13,7 @@ import { ProviderError, request, requestJson, retryAfterMs } from "../src/provid
 import { isTextOnlyModel, transcribeOpenAICompatible } from "../src/providers/openai.js";
 import { languageCode, runInPieces } from "../src/providers/common.js";
 import { transcribeRevAI } from "../src/providers/revai.js";
+import { transcribeSpeechmatics } from "../src/providers/speechmatics.js";
 import { ffmpeg, hasFfmpeg, audioInput, fakeServer, formData, json, tempDir, wavSeconds, type FakeServer, type Handler, type Recorded } from "./helpers.js";
 
 const KEY = "fake-test-key-SECRETKEY-123";
@@ -1688,6 +1689,252 @@ describe("revai", () => {
     });
     await expectSafeError(transcribeRevAI(await audioInput(1), { apiKey: KEY, baseUrl: server.url }, { pollIntervalMs: 5 }), "revai", 500);
     expect(polls).toBe(5);
+  });
+});
+
+describe("speechmatics", () => {
+  const JOB = "/v2/jobs/abc";
+  const TRANSCRIPT = `${JOB}/transcript?format=json-v2`;
+  const REMOVE = `${JOB}?force=true`;
+  const calls = () => server!.requests.map((r) => `${r.method} ${r.url}`);
+  const word = (start_time: number, end_time: number, content: string, extra: Record<string, unknown> = {}) => ({
+    type: "word", start_time, end_time, alternatives: [{ content, ...extra }],
+  });
+  const mark = (at: number, content: string, attaches_to?: string) => ({
+    type: "punctuation", start_time: at, end_time: at, attaches_to, alternatives: [{ content }],
+  });
+  /** A job that is done at the first poll, with some answers replaced. */
+  const jobServer = (transcript: unknown, replace: Partial<Record<string, (res: Parameters<Handler>[1]) => void>> = {}) =>
+    fakeServer((req, res) => {
+      const own = replace[`${req.method} ${req.url}`];
+      if (own) return own(res);
+      if (req.method === "POST") return json(res, { id: "abc" }, 201);
+      if (req.method === "DELETE") return json(res, { job: { status: "deleted" } });
+      if (req.url === JOB) return json(res, { job: { status: "done" } });
+      if (req.url === TRANSCRIPT) return json(res, transcript);
+      json(res, {}, 404);
+    });
+
+  it.skipIf(!hasFfmpeg)("submits a WAV, polls, reads the timed words and deletes the job", async () => {
+    server = await jobServer({
+      results: [
+        mark(0.1, "¿", "next"),
+        word(0.125, 0.5, "Qué", { language: "es" }),
+        word(0.55, 0.9, "tal"),
+        mark(0.95, "?", "previous"),
+        word(2.25, 3.4, "Bien"),
+      ],
+    });
+    const { wavPath } = await audioInput(3);
+    const r = await transcribe(wavPath, { kind: "speechmatics", apiKey: KEY, baseUrl: `${server.url}/` });
+    expect(r).toEqual({
+      segments: [{ startMs: 125, endMs: 900, text: "¿Qué tal?" }, { startMs: 2250, endMs: 3000, text: "Bien" }],
+      engine: "speechmatics:standard", language: "es", gaps: [],
+    });
+    expect(calls()).toEqual(["POST /v2/jobs", `GET ${JOB}`, `GET ${TRANSCRIPT}`, `DELETE ${REMOVE}`]);
+    for (const req of server.requests) expect(req.headers.authorization).toBe(`Bearer ${KEY}`);
+    const form = await formData(server.requests[0]);
+    expect(JSON.parse(form.get("config") as string)).toEqual({
+      type: "transcription", transcription_config: { language: "auto", model: "standard" },
+      language_identification_config: { low_confidence_action: "allow" },
+    });
+    const file = form.get("data_file") as File;
+    expect([file.name, file.type]).toEqual(["audio.wav", "audio/wav"]);
+    expect(Buffer.from(await file.arrayBuffer()).toString("ascii", 0, 4)).toBe("RIFF");
+  });
+
+  it.each([
+    ["enhanced", "es", { model: "enhanced", language: "es" }],
+    ["enhanced", "zh", { model: "enhanced", language: "cmn" }],
+    ["melia-1", undefined, { model: "melia-1", language: "multi" }],
+    ["oak-1", "zh", { model: "oak-1", language: "multi", language_hints: ["cmn"] }],
+  ])("asks %s for the spoken language %s", async (model, language, transcription_config) => {
+    server = await jobServer({ results: [word(0, 0.5, "x", { language: "cmn" })] });
+    const r = await transcribeSpeechmatics(await audioInput(1), { apiKey: KEY, baseUrl: server.url, model, language });
+    expect(JSON.parse((await formData(server.requests[0])).get("config") as string)).toEqual({ type: "transcription", transcription_config });
+    expect(r.language).toBe(language ?? "zh");
+    expect(r.engine).toBe(`speechmatics:${model}`);
+  });
+
+  it("uses each language's own word spacing and the side punctuation attaches to", async () => {
+    server = await jobServer({
+      metadata: { language_pack_info: { per_language_word_delimiters: { ja: "", en: " " } } },
+      results: [
+        word(0.25, 0.5, "確認", { language: "ja" }),
+        word(0.5, 0.75, "中", { language: "ja" }),
+        word(0.75, 1, "Wi", { language: "en" }),
+        mark(1, "-", "both"),
+        word(1, 1.5, "Fi", { language: "en" }),
+        mark(1.5, "(", "next"),
+        word(1.5, 1.8, "new", { language: "en" }),
+        mark(1.8, ")"),
+      ],
+    });
+    const r = await transcribeSpeechmatics(await audioInput(2), { apiKey: KEY, baseUrl: server.url, model: "melia-1" });
+    expect(r.segments).toEqual([{ startMs: 250, endMs: 1800, text: "確認中 Wi-Fi (new)" }]);
+    expect(r.language).toBe("ja");
+  });
+
+  it.skipIf(!hasFfmpeg).each([true, false])("honours diarize=%s through transcribe()", async (diarize) => {
+    server = await jobServer({
+      results: [
+        word(0, 0.4, "Ready", { speaker: "S1" }), mark(0.4, "?", "previous"),
+        word(0.5, 0.8, "Yes", { speaker: "S2" }), word(0.8, 1, "now", { speaker: "S2" }),
+      ],
+    });
+    const { wavPath } = await audioInput(1);
+    const r = await transcribe(wavPath, { kind: "speechmatics", apiKey: KEY, baseUrl: server.url }, { diarize });
+    const config = JSON.parse((await formData(server.requests[0])).get("config") as string).transcription_config;
+    expect(config.diarization).toBe(diarize ? "speaker" : undefined);
+    expect(r.segments).toEqual(
+      diarize
+        ? [{ startMs: 0, endMs: 400, text: "Ready?", speaker: "S1" }, { startMs: 500, endMs: 1000, text: "Yes now", speaker: "S2" }]
+        : [{ startMs: 0, endMs: 1000, text: "Ready? Yes now" }],
+    );
+  });
+
+  it("does not label a word whose speaker was not identified", async () => {
+    server = await jobServer({ results: [word(0, 0.3, "Who"), word(0.3, 0.6, "knows")].map((w) => ({ ...w, alternatives: [{ ...w.alternatives[0], speaker: "UU" }] })) });
+    const r = await transcribeSpeechmatics(await audioInput(1), { apiKey: KEY, baseUrl: server.url, diarize: true });
+    expect(r.segments).toEqual([{ startMs: 0, endMs: 600, text: "Who knows" }]);
+  });
+
+  it("returns an empty transcript for an empty result list", async () => {
+    server = await jobServer({ results: [] });
+    const r = await transcribeSpeechmatics(await audioInput(1), { apiKey: KEY, baseUrl: server.url });
+    expect(r).toEqual({ segments: [], language: undefined, engine: "speechmatics:standard", gaps: [] });
+  });
+
+  it("keeps the transcript when the job cannot be deleted", async () => {
+    server = await jobServer({ results: [word(0, 0.5, "Kept")] }, { [`DELETE ${REMOVE}`]: (res) => json(res, {}, 500) });
+    const r = await transcribeSpeechmatics(await audioInput(1), { apiKey: KEY, baseUrl: server.url });
+    expect(r.segments).toEqual([{ startMs: 0, endMs: 500, text: "Kept" }]);
+    expect(calls().at(-1)).toBe(`DELETE ${REMOVE}`);
+  });
+
+  it("does not wait long for a delete that is never answered", async () => {
+    server = await jobServer({ results: [word(0, 0.5, "Kept")] }, { [`DELETE ${REMOVE}`]: () => undefined });
+    const r = await transcribeSpeechmatics(await audioInput(1), { apiKey: KEY, baseUrl: server.url }, { deleteWaitMs: 50 });
+    expect(r.segments).toHaveLength(1);
+  }, 3_000);
+
+  it("stops waiting for the delete when cancelled", async () => {
+    const ac = new AbortController();
+    server = await jobServer({ results: [word(0, 0.5, "Done")] }, { [`DELETE ${REMOVE}`]: () => ac.abort() });
+    const input = { ...(await audioInput(1)), signal: ac.signal };
+    const t0 = Date.now();
+    await transcribeSpeechmatics(input, { apiKey: KEY, baseUrl: server.url }, { deleteWaitMs: 2000 });
+    expect(Date.now() - t0).toBeLessThan(1500);
+  });
+
+  it("rejects a malformed timed word without quoting the transcript, and deletes the job", async () => {
+    server = await jobServer({ results: [{ type: "word", alternatives: [{ content: `${KEY} ${SECRET_TEXT}` }] }] });
+    await expectSafeError(transcribeSpeechmatics(await audioInput(1), { apiKey: KEY, baseUrl: server.url }), "speechmatics", 200);
+    expect(calls().at(-1)).toBe(`DELETE ${REMOVE}`);
+  });
+
+  it.each([
+    ["POST /v2/jobs", 401, false],
+    [`GET ${JOB}`, 401, true],
+    [`GET ${TRANSCRIPT}`, 500, true],
+  ] as const)("reports an HTTP failure of %s without the key or body", async (call, status, deletes) => {
+    server = await jobServer({ results: [] }, { [call]: (res) => json(res, { detail: `${KEY} ${SECRET_TEXT}` }, status) });
+    await expectSafeError(transcribeSpeechmatics(await audioInput(1), { apiKey: KEY, baseUrl: server.url }), "speechmatics", status);
+    expect(calls().includes(`DELETE ${REMOVE}`)).toBe(deletes);
+  });
+
+  it.each([["rejected", true], ["deleted", false], ["expired", false]] as const)("stops on a %s job without exposing its error details", async (status, deletes) => {
+    server = await jobServer({}, { [`GET ${JOB}`]: (res) => json(res, { job: { status, errors: [{ message: `${KEY} ${SECRET_TEXT}` }] } }) });
+    const err = await transcribeSpeechmatics(await audioInput(1), { apiKey: KEY, baseUrl: server.url }).catch((e: Error) => e);
+    expect(err).toBeInstanceOf(ProviderError);
+    expect((err as Error).message).toContain(status);
+    expect((err as Error).message).not.toContain(KEY);
+    expect((err as Error).message).not.toContain(SECRET_TEXT);
+    expect(calls()).toEqual(["POST /v2/jobs", `GET ${JOB}`, ...(deletes ? [`DELETE ${REMOVE}`] : [])]);
+  });
+
+  it("survives transient HTTP errors while polling", async () => {
+    const replies = [502, 500, "running", 504, "done"] as const;
+    let polls = 0;
+    server = await jobServer({ results: [word(0, 0.8, "Ok")] }, {
+      [`GET ${JOB}`]: (res) => {
+        const reply = replies[polls++];
+        if (typeof reply === "number") json(res, {}, reply);
+        else json(res, { job: { status: reply } });
+      },
+    });
+    const r = await transcribeSpeechmatics(await audioInput(1), { apiKey: KEY, baseUrl: server.url }, { pollIntervalMs: 1 });
+    expect(r.segments).toEqual([{ startMs: 0, endMs: 800, text: "Ok" }]);
+    expect(polls).toBe(replies.length);
+  });
+
+  it("cancels while the server is still receiving the WAV", async () => {
+    const ac = new AbortController();
+    const input = await audioInput(256); // Larger than the socket buffers.
+    let received = 0;
+    const upload = createServer((req) => {
+      req.once("data", (chunk: Buffer) => {
+        received = chunk.length;
+        req.pause();
+        ac.abort();
+      });
+    });
+    await new Promise<void>((resolve) => upload.listen(0, "127.0.0.1", resolve));
+    try {
+      const { port } = upload.address() as AddressInfo;
+      const result = transcribeSpeechmatics({ ...input, signal: ac.signal }, { apiKey: KEY, baseUrl: `http://127.0.0.1:${port}` });
+      await expect(result).rejects.toMatchObject({ name: "AbortError" });
+      expect(received).toBeGreaterThan(0);
+      expect(received).toBeLessThan(input.info.dataBytes);
+    } finally {
+      upload.closeAllConnections();
+      await new Promise((resolve) => upload.close(resolve));
+    }
+  }, 5_000);
+
+  it.each(["status request", "poll interval"])("cancels during the %s without waiting, and still deletes the job", async (phase) => {
+    const ac = new AbortController();
+    server = await jobServer({}, {
+      [`GET ${JOB}`]: (res) => {
+        if (phase === "status request") return ac.abort(); // Leave the GET unanswered.
+        json(res, { job: { status: "running" } });
+        setTimeout(() => ac.abort(), 50);
+      },
+      [`DELETE ${REMOVE}`]: () => undefined, // Never answered, so waiting for it would take deleteWaitMs.
+    });
+    const input = { ...(await audioInput(1)), signal: ac.signal };
+    const t0 = Date.now();
+    const result = transcribeSpeechmatics(input, { apiKey: KEY, baseUrl: server.url }, { pollIntervalMs: 30_000, deleteWaitMs: 2000 });
+    await expect(result).rejects.toMatchObject({ name: "AbortError" });
+    expect(Date.now() - t0).toBeLessThan(1500);
+    await vi.waitFor(() => expect(calls()).toEqual(["POST /v2/jobs", `GET ${JOB}`, `DELETE ${REMOVE}`]));
+  });
+
+  it("bounds the wait for a job that keeps running, and deletes it", async () => {
+    server = await jobServer({}, { [`GET ${JOB}`]: (res) => json(res, { job: { status: "running" } }) });
+    const result = transcribeSpeechmatics(await audioInput(1), { apiKey: KEY, baseUrl: server.url }, { pollIntervalMs: 30_000, timeoutMs: 50 });
+    await expect(result).rejects.toMatchObject({ name: "ProviderError", message: expect.stringMatching(/timed out waiting/) });
+    expect(calls().at(-1)).toBe(`DELETE ${REMOVE}`);
+  }, 3_000);
+
+  it("reports the upload before the job is accepted, and never goes down when it is sent again", async () => {
+    const input = await audioInput(16);
+    let posts = 0;
+    let beforeAcceptance: number[] = [];
+    server = await jobServer({ results: [] }, {
+      "POST /v2/jobs": (res) => {
+        beforeAcceptance = [...input.progress];
+        if (posts++ > 0) return json(res, { id: "abc" }, 201);
+        res.setHeader("retry-after", "0");
+        json(res, {}, 429);
+      },
+    });
+    await transcribeSpeechmatics(input, { apiKey: KEY, baseUrl: server.url });
+    expect(posts).toBe(2);
+    expect(beforeAcceptance.length).toBeGreaterThanOrEqual(4);
+    expect(beforeAcceptance.at(-1)).toBeLessThanOrEqual(0.2);
+    expect(input.progress).toEqual([...new Set(input.progress)].sort((a, b) => a - b));
+    expect(input.progress.at(-1)).toBe(1);
   });
 });
 

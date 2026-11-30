@@ -15,6 +15,7 @@ The `transcribe()` function accepts a `TranscriptionConfig` with one of these ki
 | `assemblyai` | Sends audio to AssemblyAI using the configured API key. |
 | `elevenlabs` | Sends audio to ElevenLabs using the configured API key. |
 | `gemini` | Sends audio to Gemini using the configured API key. |
+| `speechmatics` | Sends audio to Speechmatics using the configured API key, and asks it to delete the job when the run ends. |
 
 For hosted providers, `baseUrl` is optional and can be used for a regional endpoint, proxy, or test server. The `openai-compatible` configuration requires a `baseUrl`, `apiKey`, and `model`. The other hosted providers accept an API key and may optionally accept a model and base URL.
 

@@ -59,7 +59,7 @@ Settings come from the JSON file at `configPath()`, and non-empty environment va
 `explainConfig().transcription.language` is `"file"` or
 `"env:CLIPY_TRANSCRIBE_LANGUAGE"` when a language is selected. It is `null`
 when the engine uses its own default or transcription is disabled.
-With Rev.ai, `zh` selects Mandarin.
+With Rev.ai and Speechmatics, `zh` selects Mandarin.
 
 ## Config File Locations
 

@@ -343,6 +343,22 @@ describe("transcription presets", () => {
     expect(errorOf(() => loadConfig({ ...env, CLIPY_TRANSCRIBE_MODEL: "huge" })).message).toMatch(/english-fast, multilingual/);
   });
 
+  it("loads a Speechmatics key and model from the environment or a saved setting", () => {
+    const transcription = { kind: "speechmatics", apiKey: "sm-test", model: "enhanced" } as const;
+    expect(
+      loadConfig({ ...env, CLIPY_TRANSCRIBE: "speechmatics", CLIPY_TRANSCRIBE_API_KEY: "sm-test", CLIPY_TRANSCRIBE_MODEL: "enhanced" }).transcription,
+    ).toEqual(transcription);
+    saveConfig({ transcription }, env);
+    expect(loadConfig(env).transcription).toEqual(transcription);
+  });
+
+  it("requires a Speechmatics key and does not reuse another provider's", () => {
+    saveConfig({ transcription: { kind: "revai", apiKey: "rev-key", model: "machine" } }, env);
+    const settings = { ...env, CLIPY_TRANSCRIBE: "speechmatics" };
+    expect(errorOf(() => loadConfig(settings)).message).toMatch(/speechmatics needs an API key.*CLIPY_TRANSCRIBE_API_KEY/);
+    expect(loadConfig({ ...settings, CLIPY_TRANSCRIBE_API_KEY: "sm-test" }).transcription).toEqual({ kind: "speechmatics", apiKey: "sm-test" });
+  });
+
   it("accepts revai in config.json", () => {
     saveConfig({ transcription: { kind: "revai", apiKey: "rev-file-key" } }, env);
     expect(loadConfig(env).transcription).toEqual({ kind: "revai", apiKey: "rev-file-key" });
@@ -525,6 +541,7 @@ describe("transcription.language", () => {
     { kind: "elevenlabs", apiKey: "k" },
     { kind: "gemini", apiKey: "k" },
     { kind: "revai", apiKey: "k" },
+    { kind: "speechmatics", apiKey: "k" },
   ];
 
   it.each(engines)("round-trips a language for $kind and lets the environment override it", (engine) => {
