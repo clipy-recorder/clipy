@@ -205,6 +205,49 @@ describe("model answers that cannot be used", () => {
     }
   });
 
+  // Regression test: a provider may return HTTP 200 with an error-shaped JSON body.
+  it("rejects an error-shaped HTTP 200 response without exposing provider details", async () => {
+    const secret = "secret provider detail";
+    let requests = 0;
+
+    const server = createServer((_req, res) => {
+      requests += 1;
+      res.setHeader("Content-Type", "application/json");
+      res.end(JSON.stringify({ error: secret }));
+    });
+
+    servers.push(server);
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const { port } = server.address() as AddressInfo;
+
+    const originalDelays = localPlannerRetry.delaysMs;
+    localPlannerRetry.delaysMs = [0, 0];
+
+    try {
+      let error: unknown;
+      try {
+        await planMoments(payload(), {
+          provider: {
+            baseUrl: `http://127.0.0.1:${port}/v1`,
+            model: "test/model",
+          },
+        });
+      } catch (caught) {
+        error = caught;
+      }
+
+      expect(error).toBeInstanceOf(LLMError);
+      const llmError = error as LLMError;
+      expect(llmError.message).toBe(MODEL_ERROR.noCompletion);
+      expect(llmError.upstreamStatus).toBe(200);
+      expect(llmError.transient).toBe(true);
+      expect(llmError.message).not.toContain(secret);
+      expect(requests).toBe(3);
+    } finally {
+      localPlannerRetry.delaysMs = originalDelays;
+    }
+  });
+
   it("refuses a completion larger than the cap without retrying", async () => {
     let requests = 0;
     const server = createServer((_req, res) => {
