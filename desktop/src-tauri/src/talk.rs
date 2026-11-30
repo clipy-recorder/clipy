@@ -279,20 +279,22 @@ impl TalkTracker {
             }
             self.wait_release = false;
         }
-        if self.active.is_some() && keys.escape {
-            self.active = None;
+        if keys.escape {
             self.last_tap_up = None;
-            if self.down_since.is_some() {
-                self.swallow = true;
+            if self.active.take().is_some() {
+                if keys.trigger || self.down_since.is_some() {
+                    self.down_since.get_or_insert(now_ms);
+                    self.swallow = true;
+                }
+                return Some(TalkAction::Cancel);
             }
-            return Some(TalkAction::Cancel);
         }
 
         match (keys.trigger, self.down_since) {
             // Pressed.
             (true, None) => {
                 self.down_since = Some(now_ms);
-                self.chorded = keys.other_key;
+                self.chorded = keys.other_key || keys.escape;
                 // Hands-free stops on a clean tap, decided at release: a
                 // longer press is the user holding Control to point (Flare).
                 if self.active == Some(TalkMode::HandsFree) {
@@ -311,7 +313,7 @@ impl TalkTracker {
             }
             // Held.
             (true, Some(since)) => {
-                if keys.other_key {
+                if keys.other_key || keys.escape {
                     self.chorded = true;
                     // A key pressed while holding to talk means the hold was
                     // a shortcut (Ctrl+C after a slow press): throw it away
@@ -2566,6 +2568,72 @@ mod tests {
     }
 
     #[test]
+    fn escape_while_idle_blocks_hold_and_clears_double_tap() {
+        let mut tracker = TalkTracker::default();
+        let trigger_with_esc = TalkKeys {
+            trigger: true,
+            other_key: false,
+            escape: true,
+        };
+        assert_eq!(tracker.update(trigger_with_esc, 0), None);
+        assert_eq!(tracker.update(keys(true), HOLD_START_MS + 50), None);
+        assert_eq!(tracker.active(), None);
+        assert_eq!(tracker.update(keys(false), HOLD_START_MS + 100), None);
+
+        // Quick trigger+Esc tap must not arm a double-tap either.
+        assert_eq!(tracker.update(trigger_with_esc, 1_000), None);
+        assert_eq!(tracker.update(keys(false), 1_050), None);
+        assert_eq!(tracker.update(keys(true), 1_200), None);
+        assert_eq!(tracker.active(), None);
+    }
+
+    #[test]
+    fn escape_between_taps_clears_pending_double_tap() {
+        let mut tracker = TalkTracker::default();
+        assert_eq!(tracker.update(keys(true), 0), None);
+        assert_eq!(tracker.update(keys(false), 100), None);
+        assert_eq!(
+            tracker.update(
+                TalkKeys {
+                    trigger: false,
+                    other_key: false,
+                    escape: true,
+                },
+                150
+            ),
+            None
+        );
+        assert_eq!(tracker.update(keys(true), 250), None);
+        assert_eq!(tracker.active(), None);
+    }
+
+    #[test]
+    fn trigger_and_escape_same_poll_cancels_hands_free_without_restarting() {
+        let mut tracker = TalkTracker::default();
+        assert_eq!(tracker.update(keys(true), 0), None);
+        assert_eq!(tracker.update(keys(false), 100), None);
+        assert_eq!(
+            tracker.update(keys(true), 200),
+            Some(TalkAction::Start(TalkMode::HandsFree))
+        );
+        assert_eq!(tracker.update(keys(false), 250), None);
+
+        // Esc and trigger land on the same poll; Esc lifts while trigger is still held.
+        let both = TalkKeys {
+            trigger: true,
+            other_key: false,
+            escape: true,
+        };
+        assert_eq!(tracker.update(both, 1_000), Some(TalkAction::Cancel));
+        assert_eq!(tracker.update(keys(true), 1_000 + HOLD_START_MS + 50), None);
+        assert_eq!(tracker.active(), None);
+        assert_eq!(tracker.update(keys(false), 1_400), None);
+        // Clean next tap does not read as a double-tap.
+        assert_eq!(tracker.update(keys(true), 1_500), None);
+        assert_eq!(tracker.active(), None);
+    }
+
+    #[test]
     fn a_take_ended_elsewhere_ignores_the_held_key() {
         let mut tracker = TalkTracker::default();
         tracker.update(keys(true), 0);
@@ -2790,12 +2858,14 @@ mod tests {
         assert!(!TalkKey::Off.overlaps(TalkKey::Off));
         assert!(!TalkKey::Option.overlaps(TalkKey::Control));
         assert!(!TalkKey::RightShift.overlaps(TalkKey::Fn));
+        // Option and Right Option are Mac keys, so this uses the Mac's
+        // defaults whatever platform the tests run on.
         assert_eq!(
-            resolve_keys(None, Some(TalkKey::RightOption)),
+            resolve_keys_from(None, Some(TalkKey::RightOption), MAC_DEFAULT_KEYS),
             (TalkKey::Option, TalkKey::Off)
         );
         assert_eq!(
-            resolve_keys(Some(TalkKey::RightOption), Some(TalkKey::Option)),
+            resolve_keys_from(Some(TalkKey::RightOption), Some(TalkKey::Option), MAC_DEFAULT_KEYS),
             (TalkKey::RightOption, TalkKey::Off)
         );
     }

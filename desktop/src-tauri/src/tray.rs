@@ -167,6 +167,11 @@ pub fn init<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
             "cancel_record" => spawn_cancel_recording(app.clone()),
             // Asked for by name: the popover, even over setup.
             "open_window" => show_main_raw(app),
+            "open_recordings_folder" => {
+                if let Err(err) = crate::local::open_recordings_folder(app) {
+                    tracing::warn!("failed to open the local recordings folder: {err:#}");
+                }
+            }
             "whats_new" => crate::whats_new::open_from_menu(app),
             "settings" => crate::settings_window::open_from_menu(app),
             "pointer" => crate::pointer::toggle_pointer_mode(app),
@@ -406,6 +411,13 @@ fn build_menu<R: Runtime>(
     let separator = PredefinedMenuItem::separator(app)?;
     let open_window =
         MenuItem::with_id(app, "open_window", t("tray.openClipy"), true, None::<&str>)?;
+    let open_recordings_folder = MenuItem::with_id(
+        app,
+        "open_recordings_folder",
+        t("tray.openRecordingsFolder"),
+        true,
+        None::<&str>,
+    )?;
     let quit = MenuItem::with_id(app, "quit", t("tray.quit"), true, None::<&str>)?;
     // Idle menu only: the window never opens over a recording flow.
     let whats_new = MenuItem::with_id(app, "whats_new", t("tray.whatsNew"), true, None::<&str>)?;
@@ -459,7 +471,12 @@ fn build_menu<R: Runtime>(
                 items.push(restart_update);
             }
             items.extend([&pointer as &dyn tauri::menu::IsMenuItem<R>, &separator]);
-            items.extend([&open_window as &dyn tauri::menu::IsMenuItem<R>, &settings, &whats_new]);
+            items.extend([
+                &open_window as &dyn tauri::menu::IsMenuItem<R>,
+                &open_recordings_folder,
+                &settings,
+                &whats_new,
+            ]);
             items.extend([&separator as &dyn tauri::menu::IsMenuItem<R>, &quit]);
             Menu::with_items(app, &items)
         }
@@ -473,6 +490,7 @@ fn build_menu<R: Runtime>(
                     &cancel,
                     &separator,
                     &open_window,
+                    &open_recordings_folder,
                     &separator,
                     &quit,
                 ],
@@ -494,6 +512,7 @@ fn build_menu<R: Runtime>(
                     &cancel,
                     &separator,
                     &open_window,
+                    &open_recordings_folder,
                     &separator,
                     &quit,
                 ],
@@ -515,6 +534,7 @@ fn build_menu<R: Runtime>(
                     &cancel,
                     &separator,
                     &open_window,
+                    &open_recordings_folder,
                     &separator,
                     &quit,
                 ],
@@ -524,7 +544,14 @@ fn build_menu<R: Runtime>(
             let stopping = MenuItem::with_id(app, "stopping", t("tray.stopping"), false, None::<&str>)?;
             Menu::with_items(
                 app,
-                &[&stopping, &separator, &open_window, &separator, &quit],
+                &[
+                    &stopping,
+                    &separator,
+                    &open_window,
+                    &open_recordings_folder,
+                    &separator,
+                    &quit,
+                ],
             )
         }
         RecordingPhase::Uploading => {
@@ -541,6 +568,7 @@ fn build_menu<R: Runtime>(
                     &cancel,
                     &separator,
                     &open_window,
+                    &open_recordings_folder,
                     &separator,
                     &quit,
                 ],

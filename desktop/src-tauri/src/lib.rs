@@ -146,6 +146,16 @@ use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut,
 use tauri_plugin_store::StoreExt;
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt, EnvFilter};
 
+/// Describe a missing native operation in the error returned to the webview.
+fn unsupported_on_this_platform(operation: &str) -> String {
+    let platform = if cfg!(target_os = "linux") {
+        "Linux"
+    } else {
+        std::env::consts::OS
+    };
+    format!("{operation} is not supported on {platform} yet.")
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tracing_subscriber::registry()
@@ -274,7 +284,7 @@ pub fn run() {
             camera_effects::get_camera_effects,
             camera_effects::set_camera_effects,
             camera_effects::import_camera_background,
-            #[cfg(target_os = "windows")]
+            #[cfg(any(target_os = "windows", target_os = "linux"))]
             camera_effects::read_camera_background,
             recorder_actions::get_recorder_shortcuts,
             recorder_actions::set_recorder_shortcut,
@@ -380,11 +390,14 @@ pub fn run() {
             local::list_local_recordings,
             local::retry_local_recording,
             local::open_local_recording,
+            local::open_local_recordings_folder,
             local::viewer::read_local_recording,
             local::viewer::show_local_viewer,
             local::viewer::reveal_local_recording_file,
             local::delete_local_recording,
             local::set_local_recording_kept,
+            local::rename_local_recording,
+            local::set_local_retention_days,
             local::settings::get_local_settings,
             local::settings::save_local_settings,
             local::settings::local_model_status,

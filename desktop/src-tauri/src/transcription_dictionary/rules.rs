@@ -229,30 +229,49 @@ fn split_token(segment: usize, raw: &str) -> Token {
 
 /// One spelling to look for and the word it becomes.
 struct Pattern<'a> {
-    tokens: Vec<String>,
+    /// Each word's lowercased core, and whether it is spelled with "'s".
+    tokens: Vec<(String, bool)>,
     replacement: &'a str,
 }
 
-/// Whether the exact pass can match `value` as written: a spelling with
-/// punctuation or a possessive at a word's edge never matches.
+/// Whether a learned suggestion may use `value` as its spelling: the exact
+/// pass must be able to match it (no punctuation at a word's edge), and it
+/// carries no "'s". The pass does match a typed entry with "'s"
+/// ("McDonald's"), but learning stays with the plain form ("Clipy" for
+/// "clippy's"), which also fixes the possessive.
 pub fn is_exact_spelling(value: &str) -> bool {
-    pattern_tokens(value).is_some()
+    pattern_tokens(value).is_some_and(|tokens| tokens.iter().all(|(_, possessive)| !possessive))
 }
 
-/// Pattern words are compared with the transcript word's core. A pattern
-/// whose own words carry punctuation inside the letters ("node.js") still
-/// works, since the core keeps inner punctuation; one with punctuation at the
-/// edges ("C++") is skipped, because its core ("c") would match every "c".
-fn pattern_tokens(value: &str) -> Option<Vec<String>> {
+/// Pattern words are compared with the transcript word's core, and one
+/// spelled with "'s" ("Let's", "McDonald's") only with a transcript word that
+/// has one too. A pattern whose own words carry punctuation inside the
+/// letters ("node.js") still works, since the core keeps inner punctuation;
+/// one with punctuation at the edges ("C++") is skipped, because its core
+/// ("c") would match every "c".
+fn pattern_tokens(value: &str) -> Option<Vec<(String, bool)>> {
     let mut tokens = Vec::new();
     for raw in value.split_whitespace() {
         let token = split_token(0, raw);
-        if !token.lead.is_empty() || !token.trail.is_empty() || !token.possessive.is_empty() {
+        if !token.lead.is_empty() || !token.trail.is_empty() {
             return None;
         }
-        tokens.push(token.core.to_lowercase());
+        tokens.push((token.core.to_lowercase(), !token.possessive.is_empty()));
     }
     (!tokens.is_empty()).then_some(tokens)
+}
+
+/// The words and "sounds like" spellings the spelling pass cannot use,
+/// because they start or end with punctuation ("C++", "(beta)"). They are
+/// still saved, and a word still goes to Apple Speech; they just never fix a
+/// transcript. In list order, each word before its aliases.
+pub fn unusable_spellings(entries: &[Entry]) -> Vec<String> {
+    entries
+        .iter()
+        .flat_map(|entry| std::iter::once(&entry.word).chain(entry.sounds_like.iter()))
+        .filter(|spelling| pattern_tokens(spelling).is_none())
+        .cloned()
+        .collect()
 }
 
 /// Applies the dictionary to the segments' texts, in order. Returns `None`
@@ -270,7 +289,7 @@ pub fn correct(segments: &[&str], entries: &[Entry]) -> Option<Vec<Group>> {
         for spelling in std::iter::once(&entry.word).chain(entry.sounds_like.iter()) {
             if let Some(tokens) = pattern_tokens(spelling) {
                 by_first
-                    .entry(tokens[0].clone())
+                    .entry(tokens[0].0.clone())
                     .or_default()
                     .push(Pattern {
                         tokens,
@@ -302,8 +321,16 @@ pub fn correct(segments: &[&str], entries: &[Entry]) -> Option<Vec<Group>> {
             patterns.iter().find(|p| {
                 let n = p.tokens.len();
                 i + n <= tokens.len()
-                    && p.tokens.iter().zip(&lower[i..i + n]).all(|(a, b)| a == b)
-                    && run_is_unbroken(&tokens[i..i + n])
+                    // A word spelled with "'s" needs one in the transcript.
+                    // Only the last word of a match may carry one it is
+                    // spelled without ("clippy's"), or punctuation inside
+                    // the run ("code, wright" is not "code wright").
+                    && p.tokens.iter().enumerate().all(|(j, (core, possessive))| {
+                        let has = !tokens[i + j].possessive.is_empty();
+                        *core == lower[i + j] && (has == *possessive || (has && j == n - 1))
+                    })
+                    && tokens[i..i + n - 1].iter().all(|t| t.trail.is_empty())
+                    && tokens[i + 1..i + n].iter().all(|t| t.lead.is_empty())
             })
         });
         match found {
@@ -334,7 +361,10 @@ pub fn correct(segments: &[&str], entries: &[Entry]) -> Option<Vec<Group>> {
         };
         let first = &tokens[i];
         let last = &tokens[i + n - 1];
-        let replacement = format!("{}{}{}{}", first.lead, word, last.possessive, last.trail);
+        // A word that already ends in "'s" ("McDonald's") does not get the
+        // transcript's added again.
+        let possessive = if ends_possessive(&word) { "" } else { &last.possessive };
+        let replacement = format!("{}{}{}{}", first.lead, word, possessive, last.trail);
         let original: Vec<String> = tokens[i..i + n].iter().map(token_text).collect();
         if original.join(" ") != replacement || first.segment != last.segment {
             for t in &tokens[i..i + n] {
@@ -387,6 +417,13 @@ pub fn correct(segments: &[&str], entries: &[Entry]) -> Option<Vec<Group>> {
         });
     }
     Some(groups)
+}
+
+/// Whether a dictionary word's last word ends in "'s" ("McDonald's").
+fn ends_possessive(word: &str) -> bool {
+    word.split_whitespace()
+        .last()
+        .is_some_and(|last| !split_token(0, last).possessive.is_empty())
 }
 
 fn token_text(t: &Token) -> String {
@@ -1310,6 +1347,34 @@ mod tests {
     }
 
     #[test]
+    fn spellings_with_apostrophe_s_match_only_with_it() {
+        let entries = clean(vec![
+            entry("Let's Encrypt", &[]),
+            entry("McDonald's", &["mick donald's", "mac donald"]),
+        ])
+        .unwrap();
+        let fixed = |text: &str| correct(&[seg(text)], &entries).map(|g| g[0].text.clone());
+        assert_eq!(
+            fixed("renew the let’s encrypt cert").as_deref(),
+            Some("renew the Let's Encrypt cert")
+        );
+        assert_eq!(
+            fixed("let's encrypt's limits").as_deref(),
+            Some("Let's Encrypt's limits")
+        );
+        assert_eq!(
+            fixed("lunch at mick donald's.").as_deref(),
+            Some("lunch at McDonald's.")
+        );
+        assert_eq!(fixed("mcdonald’s").as_deref(), Some("McDonald's"));
+        // The word already ends in 's, so the transcript's is not added again.
+        assert_eq!(fixed("mac donald's").as_deref(), Some("McDonald's"));
+        // Without the 's it is another word.
+        assert_eq!(fixed("old mcdonald had a farm"), None);
+        assert_eq!(fixed("lets encrypt"), None);
+    }
+
+    #[test]
     fn multi_word_alias_merges_word_segments() {
         let entries = [entry("Codewright", &["code wright"])];
         let segments = vec![seg("ask"), seg("Code"), seg("wright."), seg("now")];
@@ -1354,6 +1419,26 @@ mod tests {
         let entries = [entry("Node.js", &[])];
         let groups = correct(&[seg("use node.js here")], &entries).unwrap();
         assert_eq!(texts(&groups), vec!["use Node.js here"]);
+    }
+
+    #[test]
+    fn unusable_spellings_are_the_ones_correct_skips() {
+        let entries = clean(vec![
+            entry("C++", &["see plus plus", "(cpp)"]),
+            entry("Node.js", &["node js"]),
+            entry("Jones'", &[]),
+            entry("Clipy", &["clippy"]),
+        ])
+        .unwrap();
+        assert_eq!(unusable_spellings(&entries), vec!["C++", "(cpp)", "Jones'"]);
+        // Whatever it lists really does nothing, and the rest still works.
+        assert_eq!(
+            correct(&[seg("plan c and (cpp) and jones'")], &entries),
+            None
+        );
+        let groups = correct(&[seg("see plus plus")], &entries).unwrap();
+        assert_eq!(texts(&groups), vec!["C++"]);
+        assert_eq!(unusable_spellings(&[]), Vec::<String>::new());
     }
 
     #[test]

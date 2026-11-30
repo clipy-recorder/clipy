@@ -177,6 +177,9 @@ pub struct DictionaryDto {
     /// How many words Apple Speech is given; the rest still get the
     /// spelling pass.
     apple_limit: usize,
+    /// Words and spellings the spelling pass cannot use (punctuation at the
+    /// start or end), so the settings screen can say so.
+    unusable: Vec<String>,
     /// Names from your screen: whether new Local takes read them.
     screen_names: bool,
     /// "Learn from my edits" is on.
@@ -223,6 +226,7 @@ fn to_dto<R: Runtime>(app: &AppHandle<R>) -> DictionaryDto {
         entries: entry_dtos(&entries),
         max_entries: rules::MAX_ENTRIES,
         apple_limit: rules::MAX_CONTEXT_STRINGS,
+        unusable: rules::unusable_spellings(&entries),
         screen_names: SCREEN_NAMES.load(Ordering::Relaxed),
         learn_from_edits: learning,
         suggestions,

@@ -297,10 +297,16 @@ All: rustls, no redirects (a redirect could carry the key to another host),
 answers capped at 20 MB, cancellation returns at once (requests run on a
 helper thread; uploads stop at the next 256 KB).
 
+A recording sent in pieces (`openai-compatible`, `gemini`) keeps what it has
+when one piece fails: that piece becomes a gap with the error as its reason
+and the rest are still sent. The run still fails on cancel, on HTTP 401, 403,
+404 and 413, on a 400 before any piece has worked, and with the first error
+when every piece fails.
+
 ## Tests
 
 ```sh
-cargo test                                  # 59 unit tests, local fake HTTP server, no network
+cargo test                                  # 65 unit tests, local fake HTTP server, no network
 cargo test --features whisper               # also builds whisper.cpp (needs CMake)
 cargo clippy --all-targets -- -D warnings
 cargo test --no-default-features            # without the engine

@@ -629,6 +629,7 @@ export interface LocalRecordingProgressDto {
    * Optional so an absent value reads as "not copied" rather than claiming
    * a paste that is not there. */
   arec_copied?: boolean;
+  title?: string | null;
 }
 
 export function onLocalRecordingProgress(
@@ -639,8 +640,21 @@ export function onLocalRecordingProgress(
   );
 }
 
-export function listLocalRecordings(): Promise<LocalRecordingProgressDto[]> {
-  return invoke<LocalRecordingProgressDto[]>("list_local_recordings");
+/** `retention_days` is how long unkept recordings stay; 0 means they never
+ * expire. */
+export interface LocalRecordingListingDto {
+  retention_days: number;
+  recordings: LocalRecordingProgressDto[];
+}
+
+export function listLocalRecordings(): Promise<LocalRecordingListingDto> {
+  return invoke<LocalRecordingListingDto>("list_local_recordings");
+}
+
+/** Saves the retention period (7, 14 or 30 days, or 0 for never). A shorter
+ * period moves older unkept recordings to the Trash at the next listing. */
+export function setLocalRetentionDays(days: number): Promise<void> {
+  return invoke<void>("set_local_retention_days", { days });
 }
 
 export function onWebcamStart(handler: (deviceId: string | null) => void): Promise<UnlistenFn> {
@@ -1657,6 +1671,8 @@ export interface TranscriptionDictionaryDto {
   maxEntries: number;
   /** How many words Apple Speech is given; the rest still get the spelling fix. */
   appleLimit: number;
+  /** Words and spellings that start or end with punctuation: saved, but they never fix a transcript. */
+  unusable: string[];
   /** Names from your screen: new local takes add names read from the frontmost window. */
   screenNames: boolean;
   /** "Learn from my edits" is on (on unless turned off; off in Clipy Local). */
@@ -2113,13 +2129,32 @@ export interface LocalRecordingDto {
   recordedAtMs: number;
   stage: string;
   message: string;
+  title?: string | null;
   segments: LocalTranscriptSegmentDto[];
+  transcriptGaps: string[];
   frames: LocalFrameDto[];
   clickCount: number;
 }
 
 export function readLocalRecording(id: string): Promise<LocalRecordingDto> {
   return invoke<LocalRecordingDto>("read_local_recording", { id });
+}
+
+export interface LocalRecordingRenamedDto {
+  id: string;
+  title: string | null;
+}
+
+export function renameLocalRecording(id: string, title: string): Promise<string | null> {
+  return invoke<string | null>("rename_local_recording", { id, title });
+}
+
+export function onLocalRecordingRenamed(
+  handler: (payload: LocalRecordingRenamedDto) => void,
+): Promise<UnlistenFn> {
+  return listenIfAvailable<LocalRecordingRenamedDto>("local-recording-renamed", (event) =>
+    handler(event.payload),
+  );
 }
 
 export function showLocalViewer(id: string): Promise<void> {

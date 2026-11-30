@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { useTranslations } from "use-intl";
 
 export type IconName =
@@ -240,28 +240,35 @@ export function Row({
   );
 }
 
+const SettingDescription = createContext<string | undefined>(undefined);
+
 export function Switch({
   checked,
   onChange,
   disabled,
+  busy,
   label,
 }: {
   checked: boolean;
   onChange: (v: boolean) => void;
   disabled?: boolean;
+  busy?: boolean;
   label: string;
 }) {
+  const description = useContext(SettingDescription);
   return (
     <button
       type="button"
       role="switch"
       aria-checked={checked}
       aria-label={label}
+      aria-describedby={description}
+      aria-disabled={busy || undefined}
       disabled={disabled}
-      onClick={() => onChange(!checked)}
+      onClick={() => { if (!busy) onChange(!checked); }}
       className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors ${
         checked ? "bg-flash-500" : "bg-stone-400"
-      } disabled:opacity-50`}
+      } disabled:opacity-50 aria-disabled:opacity-50`}
     >
       <span
         className={`absolute top-0.5 h-5 w-5 rounded-full bg-white shadow transition-transform ${
@@ -288,8 +295,10 @@ export function SettingRow({
   children?: ReactNode;
   disabled?: boolean;
 }) {
+  const id = useId();
+  const description = subtitle ? `${id}-help` : undefined;
   return (
-    <div className={`border-b border-subtle px-5 py-4 ${disabled ? "opacity-50" : ""}`}>
+    <div role="group" aria-labelledby={id} className={`border-b border-subtle px-5 py-4 ${disabled ? "opacity-50" : ""}`}>
       <div className="flex items-center gap-3">
         {icon && (
           <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-row text-ink-text">
@@ -297,10 +306,14 @@ export function SettingRow({
           </span>
         )}
         <div className="min-w-0 flex-1">
-          <div className="text-[17px] font-semibold leading-tight text-ink-text">{title}</div>
-          {subtitle && <div className="mt-0.5 text-[13px] leading-snug text-ink-secondary">{subtitle}</div>}
+          <div id={id} className="text-[17px] font-semibold leading-tight text-ink-text">{title}</div>
+          {subtitle && <div id={description} className="mt-0.5 text-[13px] leading-snug text-ink-secondary">{subtitle}</div>}
         </div>
-        {trailing && <div className="shrink-0">{trailing}</div>}
+        {trailing && (
+          <SettingDescription.Provider value={description}>
+            <div className="shrink-0">{trailing}</div>
+          </SettingDescription.Provider>
+        )}
       </div>
       {children && <div className="mt-3">{children}</div>}
     </div>
@@ -308,7 +321,7 @@ export function SettingRow({
 }
 
 export function SectionTitle({ children }: { children: ReactNode }) {
-  return <div className="px-5 pb-2 pt-5 text-[19px] font-bold text-ink-text">{children}</div>;
+  return <h2 className="px-5 pb-2 pt-5 text-[19px] font-bold text-ink-text">{children}</h2>;
 }
 
 /** Back arrow + title, shared by every sub-screen. */
@@ -333,11 +346,15 @@ export function ScreenHeader({ title, onBack, trailing }: { title: string; onBac
 /** Underlined tabs with a sliding indicator (the Effects / Settings tabs). */
 export function Tabs<T extends string>({
   tabs,
+  panelId,
+  label,
   value,
   onChange,
 }: {
   tabs: Array<{ value: T; label: string }>;
   value: T;
+  panelId: string;
+  label: string;
   onChange: (v: T) => void;
 }) {
   const index = Math.max(0, tabs.findIndex((t) => t.value === value));
@@ -388,7 +405,11 @@ export function Tabs<T extends string>({
       style={compact && (overflow.left || overflow.right) ? { maskImage: fade, WebkitMaskImage: fade } : undefined}
       className={`mx-5 shrink-0 border-b border-subtle ${compact ? "clipy-tab-scroll overflow-x-auto" : "relative"}`}
     >
-      <div className={compact ? "relative flex w-max min-w-full justify-between gap-4" : "flex"} role="tablist">
+      <div
+        className={compact ? "relative flex w-max min-w-full justify-between gap-4" : "flex"}
+        role="tablist"
+        aria-label={label}
+      >
         {tabs.map((tab, i) => (
           <button
             key={tab.value}
@@ -397,6 +418,22 @@ export function Tabs<T extends string>({
             }}
             type="button"
             role="tab"
+            id={`${panelId}-${tab.value}`}
+            aria-controls={panelId}
+            tabIndex={tab.value === value ? 0 : -1}
+            onKeyDown={(event) => {
+              let next: number;
+              switch (event.key) {
+                case "ArrowLeft": next = (i + tabs.length - 1) % tabs.length; break;
+                case "ArrowRight": next = (i + 1) % tabs.length; break;
+                case "Home": next = 0; break;
+                case "End": next = tabs.length - 1; break;
+                default: return;
+              }
+              event.preventDefault();
+              buttons.current[next]?.focus();
+              onChange(tabs[next].value);
+            }}
             aria-selected={tab.value === value}
             onClick={() => onChange(tab.value)}
             className={`${compact ? "flex-none text-[13px]" : "flex-1 text-[15px]"} whitespace-nowrap pb-3 pt-2 font-semibold transition-colors ${
@@ -586,64 +623,35 @@ export function InlineSelect<T extends string>({
   onChange: (v: T) => void;
   ariaLabel: string;
 }) {
-  const [open, setOpen] = useState(false);
-  const wrapRef = useRef<HTMLDivElement | null>(null);
-  const current = items.find((i) => i.value === value) ?? items[0];
-  useEffect(() => {
-    if (!open) return;
-    function onDoc(e: MouseEvent): void {
-      if (!wrapRef.current?.contains(e.target as Node)) setOpen(false);
-    }
-    function onKey(e: KeyboardEvent): void {
-      if (e.key === "Escape") setOpen(false);
-    }
-    document.addEventListener("mousedown", onDoc);
-    document.addEventListener("keydown", onKey);
-    return () => {
-      document.removeEventListener("mousedown", onDoc);
-      document.removeEventListener("keydown", onKey);
-    };
-  }, [open]);
+  const selected = items.find((item) => item.value === value);
+  const label = selected?.label ?? items[0]?.label ?? "";
+  const description = useContext(SettingDescription);
   return (
-    <div ref={wrapRef} className="relative">
-      <button
-        type="button"
-        aria-haspopup="listbox"
-        aria-expanded={open}
+    <span className="relative inline-flex max-w-[150px] rounded-lg hover:bg-row">
+      <select
         aria-label={ariaLabel}
-        onClick={() => setOpen((o) => !o)}
-        className="flex max-w-[150px] items-center gap-1 rounded-lg px-2 py-1 text-[16px] font-semibold text-ink-text hover:bg-row"
+        aria-describedby={description}
+        value={value}
+        disabled={items.length === 0}
+        onChange={(event) => onChange(event.currentTarget.value as T)}
+        className="peer absolute inset-0 h-full w-full cursor-pointer opacity-0"
       >
-        <span className="truncate">{current?.label ?? ""}</span>
-        <Icon name="chevronDown" size={18} className={`transition-transform ${open ? "rotate-180" : ""}`} />
-      </button>
-      {open && (
-        <div
-          role="listbox"
-          className="absolute right-0 top-full z-40 mt-1 min-w-[180px] max-w-[260px] overflow-hidden rounded-xl bg-surface py-1 shadow-pop animate-pop-in"
-        >
-          {items.map((item) => (
-            <button
-              key={item.value}
-              type="button"
-              role="option"
-              aria-selected={item.value === value}
-              disabled={item.disabled}
-              onClick={() => {
-                onChange(item.value);
-                setOpen(false);
-              }}
-              className={`block w-full truncate px-3 py-2 text-left text-[15px] ${
-                item.value === value ? "bg-sheet-link-soft text-sheet-link" : "text-ink-text hover:bg-row"
-              } disabled:opacity-50`}
-            >
-              {item.label}
-              {item.hint && <span className="block text-[11px] text-ink-secondary">{item.hint}</span>}
-            </button>
-          ))}
-        </div>
-      )}
-    </div>
+        {/* A saved device or provider can be missing. Keep the first real
+            option selectable even while its label is used as the fallback. */}
+        {!selected && <option hidden disabled value={value}>{label}</option>}
+        {items.map((item) => (
+          <option key={item.value} value={item.value} disabled={item.disabled}>
+            {item.label}{item.hint && ` — ${item.hint}`}
+          </option>
+        ))}
+      </select>
+      {/* Keep the compact trigger sized to the current label, including on
+          WebKit versions that size a native select to its longest option. */}
+      <span aria-hidden="true" className="pointer-events-none flex min-w-0 items-center gap-1 rounded-lg px-2 py-1 text-[16px] font-semibold text-ink-text peer-focus-visible:outline peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-sheet-link">
+        <span className="truncate">{label}</span>
+        <Icon name="chevronDown" size={18} />
+      </span>
+    </span>
   );
 }
 
@@ -685,5 +693,5 @@ export function Notice({ tone, children }: { tone: "info" | "warn" | "error" | "
         : tone === "ok"
           ? "border-status-ok-line bg-status-ok-soft text-status-ok"
           : "border-subtle bg-row text-ink-secondary";
-  return <div className={`rounded-xl border px-3 py-2 text-[12px] leading-snug ${cls}`}>{children}</div>;
+  return <div role={tone === "error" ? "alert" : "status"} className={`rounded-xl border px-3 py-2 text-[12px] leading-snug ${cls}`}>{children}</div>;
 }

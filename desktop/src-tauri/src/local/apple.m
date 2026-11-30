@@ -190,6 +190,13 @@ static NSDictionary *Run(NSDictionary *input, NSError **error) {
     if (![op isEqual:@"transcribe"]) { *error = LocalError(@"Unknown local operation."); return nil; }
     NSArray *tracks = [asset tracksWithMediaType:AVMediaTypeAudio];
     if (tracks.count == 0) return @{@"segments": @[], @"gap": @"No audio track captured."};
+    // Check Apple Speech availability before reading audio so an unauthorized or
+    // unsupported recognizer fails fast without writing intermediate WAVs.
+    SFSpeechRecognizer *recognizer = [[SFSpeechRecognizer alloc] initWithLocale:[NSLocale currentLocale]];
+    if (!recognizer.supportsOnDeviceRecognition) { *error = LocalError(@"On-device speech became unavailable; audio remains local."); return nil; }
+    if ([SFSpeechRecognizer authorizationStatus] != SFSpeechRecognizerAuthorizationStatusAuthorized) {
+        *error = LocalError(@"Speech Recognition permission is not granted."); return nil;
+    }
     AVAssetReader *reader = [[AVAssetReader alloc] initWithAsset:asset error:error];
     if (!reader) return nil;
     double start = [input[@"start"] doubleValue];
@@ -227,8 +234,6 @@ static NSDictionary *Run(NSDictionary *input, NSError **error) {
     uint32_t riff = bytes + 36; memcpy(header + 4, &riff, 4); memcpy(header + 40, &bytes, 4);
     [file seekToFileOffset:0]; [file writeData:[NSData dataWithBytes:header length:44]]; [file closeFile];
     if (!bytes) return @{@"segments": @[], @"gap": @"No audio samples in this range."};
-    SFSpeechRecognizer *recognizer = [[SFSpeechRecognizer alloc] initWithLocale:[NSLocale currentLocale]];
-    if (!recognizer.supportsOnDeviceRecognition) { *error = LocalError(@"On-device speech became unavailable; audio remains local."); return nil; }
     NSOperationQueue *queue = [[NSOperationQueue alloc] init];
     queue.qualityOfService = NSQualityOfServiceBackground; queue.maxConcurrentOperationCount = 1;
     recognizer.queue = queue;

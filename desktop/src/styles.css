@@ -372,6 +372,9 @@ body,
   --rc-ink-muted: 107 113 128;
   --rc-link: 47 95 208;
   --rc-link-soft: 233 239 252;
+  --rc-note: 255 245 184;
+  --rc-note-ink: 106 83 0;
+  --rc-note-hover: 242 227 176;
   /* Tailwind emerald 800/50/200, amber 900/50/200, red 800/50/200. */
   --rc-ok: 6 95 70;
   --rc-ok-soft: 236 253 245;
@@ -403,6 +406,9 @@ body,
   --rc-ink-muted: 166 173 191;
   --rc-link: 143 180 255;
   --rc-link-soft: 37 52 92;
+  --rc-note: 66 44 12;
+  --rc-note-ink: 252 211 77;
+  --rc-note-hover: 92 61 16;
   --rc-ok: 110 231 183;
   --rc-ok-soft: 18 58 46;
   --rc-ok-line: 6 95 70;
@@ -501,6 +507,14 @@ body,
   min-height: 0;
   overflow-y: auto;
   overflow-x: hidden;
+}
+/* Inset the outline on full-width rows so the scrolling sheet cannot clip it. */
+.clipy-settings :is(button, input, [role="group"][tabindex="-1"]):focus-visible {
+  outline: 2px solid rgb(var(--rc-link));
+  outline-offset: 2px;
+}
+.clipy-settings button.w-full:focus-visible {
+  outline-offset: -3px;
 }
 .clipy-fade-in {
   animation: fade-up 220ms ease-out both;

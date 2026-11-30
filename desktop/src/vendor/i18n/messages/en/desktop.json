@@ -2,6 +2,7 @@
   "native": {
     "tray": {
       "openClipy": "Open Clipy",
+      "openRecordingsFolder": "Open Recordings Folder",
       "quit": "Quit Clipy",
       "whatsNew": "What's New…",
       "settings": "Settings…",
@@ -105,6 +106,12 @@
   },
   "app": {
     "loading": "Loading Clipy…",
+    "localEditionMismatch": {
+      "title": "This build of Clipy Local is mismatched",
+      "body": "Its window was built for Clipy Local, but the app around it is {binary}. Rebuild with pnpm tauri:build (or pnpm tauri:dev) so both halves come from the same edition.",
+      "official": "the official {app} app",
+      "older": "an older {app} build"
+    },
     "firstLaunchUpdate": {
       "title": "Getting the latest Clipy",
       "body": "Clipy {version} is out. Downloading it now so you start on the newest version.",
@@ -125,14 +132,26 @@
       "recording": "Recording on this {device}"
     },
     "preparing": "Preparing recording…",
+    "size": {
+      "kb": "{size} KB",
+      "mb": "{size} MB",
+      "gb": "{size} GB"
+    },
+    "datedExpiry": "{date} · {expiry}",
+    "retention": "Local recordings and their AREC context stay in {app}'s folder on this {device} and clear after {days, plural, one {# day} other {# days}} unless kept.",
     "pathCopied": "Path copied",
     "copyArecPath": "Copy AREC path",
     "open": "Open",
+    "openRecordingsFolder": "Open recordings folder",
     "showInExplorer": "Show in Explorer",
     "showInFinder": "Show in Finder",
     "retry": "Retry",
     "stopKeeping": "Stop keeping",
     "keep": "Keep",
+    "rename": "Rename",
+    "renameLabel": "Recording title",
+    "renamePlaceholder": "Name this recording",
+    "save": "Save",
     "moveToTrash": "Move to Trash",
     "cancel": "Cancel",
     "delete": "Delete",
@@ -140,9 +159,23 @@
     "openingSignIn": "Opening sign-in…",
     "signInToRecord": "Sign in to record locally",
     "totalOnDevice": "{size} on this {device} · clears after {days} days unless kept",
+    "totalOnDeviceNever": "{size} on this {device} · never cleared automatically",
     "windowsAudio": "Audio is transcribed on Clipy's server and deleted there afterwards. Video stays on this PC.",
     "hidePrevious": "Hide previous recordings",
     "previous": "Previous recordings ({count})",
+    "filter": {
+      "label": "Show",
+      "all": "All",
+      "kept": "Kept",
+      "attention": "Needs attention",
+      "empty": "No recordings match this filter"
+    },
+    "sort": {
+      "label": "Sort by",
+      "newest": "Newest",
+      "oldest": "Oldest",
+      "largest": "Largest"
+    },
     "fullApp": {
       "pitch": "Want share links anyone can watch, AI with no keys to manage and team workspaces? That is the full {fullApp} app, a separate download.",
       "button": "Get {fullApp}"
@@ -155,6 +188,9 @@
       "loading": "Loading settings…",
       "save": "Save",
       "saving": "Saving…",
+      "shortcuts": {
+        "clearLabel": "Clear shortcut {label}"
+      },
       "megabytes": "{mb} MB",
       "providers": {
         "none": "Rules only",
@@ -163,12 +199,15 @@
       "key": {
         "saved": "{label} saved",
         "replace": "Replace",
+        "replaceLabel": "Replace {label}",
         "optional": "{label} (optional)",
         "keep": "Keep the saved key",
+        "keepLabel": "Keep the saved key ({label})",
         "removeHint": "Leave empty and save to remove it."
       },
       "model": {
         "title": "Moment selection",
+        "saveLabel": "{action} moment selection",
         "subtitle": "Rules pick moments from your clicks, Flare and drawing. A model can also pick the moments you point out while talking.",
         "apiKey": "API key",
         "modelLabel": "Model",
@@ -182,6 +221,7 @@
       },
       "transcription": {
         "title": "Transcription",
+        "saveLabel": "{action} transcription",
         "macSubtitle": "On this Mac with Apple Speech, while you record. The audio never leaves this Mac.",
         "windowsSubtitle": "A downloaded model transcribes on this PC. A provider key sends the audio to that provider instead.",
         "apple": "On this Mac (Apple Speech)",
@@ -194,11 +234,18 @@
         "saved": "Saved. Used from the next recording."
       },
       "download": {
+        "models": {
+          "english-fast": "English, fast (Parakeet TDT-CTC 110M)",
+          "multilingual": "All languages (Whisper base)"
+        },
         "installed": "Downloaded. Transcribes on this {device}.",
         "verifying": "Checking the download…",
         "downloading": "Downloading {received} of {total}",
         "notDownloaded": "Not downloaded yet ({size}).",
-        "button": "Download"
+        "button": "Download",
+        "buttonLabel": "Download {label}",
+        "started": "Downloading {label}",
+        "milestone": "Downloading {label}, {percent, number, percent}"
       },
       "privacyNoticeMac": "With no model provider and Apple Speech, nothing leaves this {device}. A model provider receives the transcript text, click labels and a bounded sample of pointer and key events. A transcription key sends the audio to that provider.",
       "privacyNoticeWindows": "With no model provider and a downloaded transcription model, nothing leaves this {device}. A model provider receives the transcript text, click labels and a bounded sample of pointer and key events. A transcription key sends the audio to that provider.",
@@ -345,7 +392,16 @@
     "clipboardClash": "{app} also opens on {hotkey}, so it may get the key instead of Clipy. Uninstall {app}, or pick another key for Clipboard under Shortcuts.",
     "shortcutsHint": "Click a field and press the keys.",
     "localInfo": "Local recordings and their AREC context stay in Clipy's folder on this {device} and clear after {days} days unless kept. Cloud recordings keep a local copy only until the upload completes.",
+    "localEditionInfo": "Local recordings and their AREC context stay in Clipy's folder on this {device} and clear after {days} days unless kept.",
+    "localEditionInfoNever": "Local recordings and their AREC context stay in Clipy's folder on this {device} and are never cleared automatically.",
+    "localInfoNever": "Local recordings and their AREC context stay in Clipy's folder on this {device} and are never cleared automatically. Cloud recordings keep a local copy only until the upload completes.",
     "localInfoWindows": "Local AI transcribes the audio on Clipy's server and deletes it there afterwards; the video never leaves this PC.",
+    "retention": {
+      "title": "Keep local recordings for",
+      "subtitle": "Older recordings move to the Trash unless kept.",
+      "days": "{days} days",
+      "never": "Never delete"
+    },
     "openArec": {
       "title": "Open the AREC when it's ready",
       "subtitle": "Local recordings open in the viewer as soon as they finish. Off: no window, but the AREC path is copied either way, ready to paste to your agent."
@@ -435,6 +491,7 @@
         "remove": "Remove",
         "removeLabel": "Remove {word}",
         "soundsLikeList": "Replaces {spellings}",
+        "unusable": "Not applied to transcripts: {spellings}. Words that start or end with punctuation can't be matched safely.",
         "overAppleLimit": "Apple listens for the first {limit} words. Every word still gets the spelling fix.",
         "full": "The dictionary holds up to {max} words.",
         "learnTitle": "Learn from my edits",
@@ -551,6 +608,7 @@
     "clear": "Clear",
     "startStop": "Start / stop",
     "worksAnywhere": "Works anywhere",
+    "unavailable": "This shortcut isn't available. Pick another key.",
     "talk": {
       "label": "Show",
       "hint": "Words and recording",
@@ -770,6 +828,7 @@
     "startWithCountdown": "{label} ({seconds}s)",
     "starting": "Starting…",
     "openSite": "Open clipy.online",
+    "openLocalProject": "Open the Clipy Local project",
     "captureMode": "Capture mode",
     "recordVideo": "Record video",
     "takeScreenshot": "Take a screenshot",
@@ -795,6 +854,8 @@
       "local": "Local AI",
       "localShort": "On this {device}",
       "localHint": "Save video and AREC on this {device}",
+      "localEditionShort": "Saved on this {device}",
+      "localEditionHint": "Video, AREC and transcript are saved on this {device}",
       "whatLocal": "What Local AI does",
       "preferences": "Recording preferences"
     },
@@ -852,7 +913,8 @@
     "smaller": "Smaller text",
     "larger": "Larger text",
     "hide": "Hide notes",
-    "placeholder": "Talking points, links, the thing you keep forgetting to mention…"
+    "placeholder": "Talking points, links, the thing you keep forgetting to mention…",
+    "privacyFooter": "Only you can see this. Never part of the recording."
   },
   "webcamControls": {
     "small": "Small camera",
@@ -940,6 +1002,7 @@
     "failed": "Could not start webcam. Check System Settings > Privacy > Camera."
   },
   "areaSelect": {
+    "adjustHint": "Drag the corners to resize, drag inside to move — Enter to confirm, Esc to cancel",
     "video": {
       "title": "Custom size recording",
       "hint": "Records exactly the size you draw. Esc cancels.",
@@ -955,14 +1018,24 @@
   },
   "viewer": {
     "notOnMac": "This recording is not on this Mac.",
+    "notOnPC": "This recording is not on this PC.",
+    "loading": "Opening recording…",
     "recordedFrom": "Recording from {date}",
+    "untitled": "Local recording",
+    "rename": "Rename",
+    "renameLabel": "Recording title",
+    "renamePlaceholder": "Name this recording",
+    "save": "Save",
+    "cancel": "Cancel",
     "clicks": "{count, plural, one {# click} other {# clicks}}",
     "onThisMac": "on this Mac",
+    "onThisPC": "on this PC",
     "processingFailed": "Processing failed",
     "preparing": "Preparing…",
     "copied": "Copied",
     "copyArecPath": "Copy AREC path",
     "showInFinder": "Show in Finder",
+    "showInExplorer": "Show in Explorer",
     "autoOff": "Recordings won't open by themselves any more. The AREC path is still copied when one is ready. Turn the window back on in Settings → Preferences.",
     "autoOpened": "Clipy opened this for you because the recording finished.",
     "gotIt": "Got it",
@@ -970,8 +1043,28 @@
     "keyMoments": "Key moments",
     "transcript": "Transcript",
     "copyTranscript": "Copy transcript",
+    "searchPlaceholder": "Search transcript…",
+    "searchLabel": "Search transcript",
+    "searchCount": "{current} of {total}",
+    "searchNoMatches": "No matches",
+    "previousMatch": "Previous match",
+    "nextMatch": "Next match",
+    "clearSearch": "Clear search",
     "noSpeech": "No speech recognized.",
-    "transcribing": "Transcribing…"
+    "transcribing": "Transcribing…",
+    "shortcuts": {
+      "buttonLabel": "Keyboard shortcuts",
+      "title": "Keyboard shortcuts",
+      "playPause": "Play or pause",
+      "skip5s": "Skip back or forward 5 s",
+      "moments": "Previous or next key moment",
+      "seekFocused": "Seek to focused moment or line",
+      "toggleHelp": "Show or hide shortcuts",
+      "keys": {
+        "space": "Space",
+        "enter": "Enter"
+      }
+    }
   },
   "whatsNew": {
     "features": {
@@ -1117,6 +1210,7 @@
       "screenshotBusy": "A screenshot is already open for annotating.",
       "screenshotFailed": "Screenshot failed: {error}",
       "screenshotNote": "Nothing is uploaded unless you press Upload",
+      "screenshotNoteLocal": "Nothing leaves this computer",
       "annotatingOff": "Annotating is switched off",
       "annotatingOffBody": "Screenshots go straight to the clipboard. Turn on “Annotate before copying” to mark them up first.",
       "annotatingTurnOn": "Turn on annotating",
@@ -1176,7 +1270,8 @@
       "eyebrow": "Welcome to Clipy",
       "title": "Record it once. Everyone can follow it, even your agents.",
       "start": "Get started",
-      "body": "Record your screen, camera and voice, get a link the moment you stop, and hand the recording to Claude Code or Codex as readable context. Let's get you set up."
+      "body": "Record your screen, camera and voice, get a link the moment you stop, and hand the recording to Claude Code or Codex as readable context. Let's get you set up.",
+      "bodyLocal": "Record your screen, camera and voice. The video stays on this {device}, and Clipy writes a transcript and an AREC that AI agents like Claude Code, Codex or Cursor can read. Let's get you set up."
     },
     "signIn": {
       "title": "Sign in to Clipy",
@@ -1302,6 +1397,7 @@
     },
     "visuals": {
       "linkCopied": "Link copied",
+      "arecSaved": "AREC saved",
       "agentRead": "Your agent read it",
       "settings": {
         "general": "General",
@@ -1364,6 +1460,7 @@
     "filterLabel": "Show",
     "clearAll": "Clear all",
     "clearAllTitle": "Favorites are kept",
+    "clearAllConfirm": "{count, plural, one {Delete # item} other {Delete # items}}",
     "hint": "Opened with {hotkey}. Some apps use that key to paste as plain text. You can change it in Clipy Settings → Preferences → Shortcuts.",
     "dismissHint": "Dismiss tip",
     "headings": {
