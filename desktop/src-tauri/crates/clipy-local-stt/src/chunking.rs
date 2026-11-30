@@ -325,8 +325,9 @@ pub struct TimedWord {
 }
 
 fn ends_sentence(s: &str) -> bool {
-    let t = s.trim_end_matches(['"', '\'', ')', ']']);
-    t.ends_with(['.', '!', '?', '\u{3002}', '\u{FF01}', '\u{FF1F}'])
+    // Keep in sync with SENTENCE_END in packages/transcribe/src/chunking.ts.
+    let t = s.trim_end_matches(['"', '\'', '’', '”', ')', ']', '}', '」', '』', '）']);
+    t.ends_with(['.', '!', '?', '…', '。', '！', '？'])
 }
 
 fn tidy_punctuation(s: &str) -> String {
@@ -628,4 +629,38 @@ mod tests {
         let texts: Vec<_> = g.iter().map(|s| s.text.as_str()).collect();
         assert_eq!(texts, vec!["This is fine.", "Then,", "later"]);
     }
+    #[test]
+    fn breaks_after_viewer_supported_sentence_endings() {
+        let endings = [
+            "done.",
+            "done!",
+            "done?",
+            "終わり。",
+            "終わり！",
+            "終わり？",
+            "wait…",
+            "done.”",
+            "done.’",
+            "done.\"",
+            "done.)",
+            "done.]",
+            "done.}",
+            "「終わり。」",
+            "『終わり。』",
+            "（終わり。）",
+        ];
+        let w = |s: f64, e: f64, text: &str| TimedWord {
+            start: s,
+            end: e,
+            text: text.into(),
+        };
+
+        for ending in endings {
+            let words = vec![w(0.0, 3.0, ending), w(3.1, 3.5, "Next")];
+            let segments = group_words_into_segments(&words, " ");
+            let texts: Vec<_> = segments.iter().map(|segment| segment.text.as_str()).collect();
+            assert_eq!(texts, vec![ending, "Next"], "ending: {ending}");
+        }
+    }
+
 }
