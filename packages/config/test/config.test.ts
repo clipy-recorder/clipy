@@ -466,6 +466,21 @@ describe("saveConfig", () => {
 });
 
 describe("a malformed file", () => {
+
+  it.each(["sk-or-123", "'deepgram'"])(
+    "reports the location of the invalid JSON value %s",
+    (value) => {
+      writeConfig(`{\n  "model": { "preset": "openrouter", "apiKey": ${value} }\n}`);
+
+      const error = errorOf(() => loadConfig(env));
+
+      expect(error.message).toContain(file);
+      expect(error.message).toContain("not valid JSON at line 2, column 48.");
+      expect(error.message).not.toContain(value.replaceAll("'", ""));
+      expect(error.stack ?? "").not.toContain(value.replaceAll("'", ""));
+    },
+  );
+
   it("names the file and position for bad JSON, without quoting it", () => {
     writeConfig('{\n  "model": { "preset": "openai", "apiKey": "sk-secret-123" ,, }\n}');
     const error = errorOf(() => loadConfig(env));

@@ -26,6 +26,7 @@
  * Nothing here prints or logs, and error messages never contain a key.
  * Telemetry is always off in this edition.
  */
+import { visit } from "jsonc-parser";
 import { randomBytes } from "node:crypto";
 import { chmodSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
@@ -132,12 +133,27 @@ function readStored(path: string): StoredFile {
   let raw: unknown;
   try {
     raw = JSON.parse(text);
-  } catch (error) {
-    // V8's message can quote part of the file, which may hold a key. Keep only the position.
-    const position = /position (\d+)/.exec(String((error as Error).message))?.[1];
-    const where = position ? ` at ${lineAndColumn(text, Number(position))}` : "";
-    throw new ConfigError(`The config file ${path} is not valid JSON${where}.`);
+  }  catch (error) {
+    // Only use V8's numeric location. Its message can include config secrets.
+    const message = (error as Error).message;
+    const match = / at position (\d+)(?: \(line \d+ column \d+\))?$/.exec(message);
+    let offset: number;
+
+    if (match) {
+      offset = Number(match[1]);
+    } else {
+      let firstError: number | undefined;
+      visit(text, {
+        onError(_code, errorOffset) {
+          firstError ??= errorOffset;
+        },
+      }, { disallowComments: true, allowTrailingComma: false });
+      offset = firstError ?? text.length;
+    }
+
+    throw new ConfigError(`The config file ${path} is not valid JSON at ${lineAndColumn(text, offset)}.`);
   }
+
   const parsed = storedConfigSchema.safeParse(raw);
   if (!parsed.success) {
     throw new ConfigError(`The config file ${path} has an invalid setting: ${describeIssues(parsed.error)}.`);
