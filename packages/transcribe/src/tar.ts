@@ -33,6 +33,9 @@ export function* readTar(buf: Buffer): Generator<TarEntry> {
     let name = readString(header, 0, 100);
     if (prefix) name = `${prefix}/${name}`;
     const dataStart = pos + 512;
+    if (dataStart + size > buf.length) {
+  throw new Error(`Truncated tar archive: "${name}" needs ${size} bytes but only ${Math.max(0, buf.length - dataStart)} are left`);
+}
     const data = buf.subarray(dataStart, dataStart + size);
     pos = dataStart + Math.ceil(size / 512) * 512;
     if (type === "L") {
