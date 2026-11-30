@@ -89,6 +89,14 @@ describe("findExecutable on Windows", () => {
     const tool = stub(dir, "tool.EXE");
     expect(findExecutable("tool", "win32", { Path: dir })).toBe(tool);
   });
+
+  it("resolves PATHEXT for an explicit path without an extension", () => {
+    const dir = tempDir();
+    const tool = stub(dir, "tool.EXE");
+    const explicitWithoutExt = join(dir, "tool").replace(/\//g, "\\");
+    expect(findExecutable(explicitWithoutExt, "win32", { PATH: "" })).toBe(tool);
+    expect(findExecutable(join(dir, "missing").replace(/\//g, "\\"), "win32", { PATH: "" })).toBeNull();
+  });
 });
 
 describe("ffmpegPath", () => {
@@ -104,6 +112,10 @@ describe("ffmpegPath", () => {
     stub(onPath, "ffmpeg.exe");
     const chosen = stub(tempDir(), "mine-ffmpeg.exe").replace(/\//g, "\\");
     expect(ffmpegPath("win32", { PATH: onPath, CLIPY_FFMPEG: chosen })).toBe(chosen);
+
+    const noExtDir = tempDir();
+    const customExe = stub(noExtDir, "ffmpeg.EXE");
+    expect(ffmpegPath("win32", { PATH: onPath, CLIPY_FFMPEG: join(noExtDir, "ffmpeg").replace(/\//g, "\\") })).toBe(customExe);
   });
 
   it("finds a bare CLIPY_FFMPEG on PATH", () => {

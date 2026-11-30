@@ -36,16 +36,32 @@ export const realRunner: Runner = (cmd, args, env = process.env) =>
 
 /** Look a program up on PATH (and PATHEXT on Windows) without spawning it. */
 export function findExecutable(name: string, platform: Platform = currentPlatform(), env: NodeJS.ProcessEnv = process.env): string | null {
-  if (name.includes("/") || (platform === "win32" && name.includes("\\"))) return isExecutable(name, platform) ? name : null;
+  if (name.includes("/") || (platform === "win32" && name.includes("\\"))) return resolveExplicit(name, platform, env);
   const path = env.PATH ?? env.Path ?? "";
   const sep = platform === "win32" ? ";" : delimiter;
-  const exts = platform === "win32" ? (env.PATHEXT ?? ".EXE;.CMD;.BAT;.COM").split(";").filter(Boolean) : [""];
+  const exts = platform === "win32" ? windowsExts(env) : [""];
   for (const dir of path.split(sep)) {
     if (!dir) continue;
     for (const ext of exts) {
       const candidate = join(dir, name + (platform === "win32" && !name.toLowerCase().endsWith(ext.toLowerCase()) ? ext : ""));
       if (isExecutable(candidate, platform)) return candidate;
     }
+  }
+  return null;
+}
+
+function windowsExts(env: NodeJS.ProcessEnv): string[] {
+  return (env.PATHEXT ?? ".EXE;.CMD;.BAT;.COM").split(";").filter(Boolean);
+}
+
+function resolveExplicit(name: string, platform: Platform, env: NodeJS.ProcessEnv): string | null {
+  if (isExecutable(name, platform)) return name;
+  if (platform !== "win32") return null;
+  const lower = name.toLowerCase();
+  for (const ext of windowsExts(env)) {
+    if (lower.endsWith(ext.toLowerCase())) continue;
+    const candidate = name + ext;
+    if (isExecutable(candidate, platform)) return candidate;
   }
   return null;
 }
