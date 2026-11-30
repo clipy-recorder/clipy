@@ -4,6 +4,7 @@
       "openClipy": "Abrir o Clipy",
       "quit": "Sair do Clipy",
       "whatsNew": "Novidades…",
+      "settings": "Configurações…",
       "showPointer": "Mostrar ponteiro ({shortcut})",
       "signIn": "Entrar no Clipy…",
       "startRecording": "Iniciar gravação",
@@ -41,16 +42,29 @@
       "recoveryMany": "{count} gravações não finalizadas ainda estão salvas neste computador. Abra o Clipy para enviá-las ou descartá-las.",
       "clipboardCopiedOnly": "Copiado. O Clipy não conseguiu colar para você, então pressione {key}.",
       "linkCopied": "Link do vídeo pronto e copiado para a área de transferência.",
-      "linkReady": "O link do seu vídeo está pronto."
+      "linkReady": "O link do seu vídeo está pronto.",
+      "talkTitle": "Fale com seu agente",
+      "talkStartFailed": "O Clipy não conseguiu começar a gravar: {reason}",
+      "talkStopFailed": "O Clipy não conseguiu terminar esta gravação. Ela fica em Gravações locais.",
+      "talkNoWords": "Nenhuma fala foi ouvida, então nada foi colado. A gravação fica em Gravações locais.",
+      "talkCopiedOnly": "Copiado. Pressione ⌘V para colar. Ative o Clipy em Ajustes do Sistema, Privacidade e Segurança, Acessibilidade para colar automaticamente.",
+      "dictateNoWords": "Nenhuma fala foi ouvida, então nada foi colado.",
+      "dictateStartFailed": "O Clipy não conseguiu começar o ditado: {reason}",
+      "dictateFailed": "O Clipy não conseguiu transformar este ditado em texto, então nada foi colado.",
+      "dictateInterrupted": "O ditado parou porque uma gravação começou. Nada foi colado.",
+      "dictateNeedsModelWindows": "O Ditado transforma suas palavras em texto neste PC. Baixe o modelo de transcrição em Configurações do Clipy, Transcrição e segure a tecla de novo.",
+      "talkCopiedOnlyWindows": "Copiado. Pressione Ctrl+V para colar."
     },
     "windowTitles": {
       "whatsNew": "Novidades do Clipy",
+      "settings": "Configurações do Clipy",
       "selectWindow": "Selecione uma janela",
       "clipboard": "Histórico da área de transferência",
       "annotate": "Anotar captura de tela",
       "welcome": "Boas-vindas ao Clipy",
       "notes": "Notas",
-      "localRecording": "Gravação do Clipy"
+      "localRecording": "Gravação do Clipy",
+      "dictation": "Ditado do Clipy"
     },
     "agentConsent": {
       "title": "Clipy: permitir que agentes de IA gravem?",
@@ -81,7 +95,12 @@
       "windowOffscreen": "Essa janela não está mais visível na tela. Traga-a para a tela e tente outra vez.",
       "micStartFailedWindows": "O Clipy não conseguiu iniciar o seu microfone, então esta gravação não tem áudio do microfone. Abra Configurações > Privacidade e segurança > Microfone e permita que apps da área de trabalho o usem, ou escolha outro microfone.",
       "micSilentWindows": "Nenhum som do microfone detectado. Verifique se o microfone não está mudo e se tem permissão em Configurações > Privacidade e segurança > Microfone, ou escolha outra entrada.",
-      "micStoppedWindows": "Nenhum som do microfone detectado. O microfone parou de enviar áudio. Verifique se ele está conectado ou escolha outra entrada."
+      "micStoppedWindows": "Nenhum som do microfone detectado. O microfone parou de enviar áudio. Verifique se ele está conectado ou escolha outra entrada.",
+      "talkKeyUnsupported": "Use uma tecla sozinha: Option, Option direito, Control, Fn, Shift direito ou F1 a F20. Letras seriam digitadas enquanto você segura, e Command impediria o Control de destacar.",
+      "dictationMicUnavailable": "Não foi possível abrir o microfone. Confira o microfone escolhido nas configurações de gravação do Clipy e o acesso ao Microfone em Ajustes do Sistema, Privacidade e Segurança.",
+      "talkKeyInUse": "Essa tecla já é usada pelo outro tipo de gravação (Option inclui o Option direito). Escolha outra tecla ou remova-a lá primeiro.",
+      "dictationMicUnavailableWindows": "Não foi possível abrir o microfone. Confira o microfone escolhido nas configurações de gravação do Clipy e se o acesso ao microfone está ativado em Configurações do Windows, Privacidade e segurança, Microfone.",
+      "talkKeyUnsupportedWindows": "Use uma tecla sozinha: Ctrl, Ctrl direito, Shift direito ou F1 a F20. Letras seriam digitadas enquanto você segura, o Alt abre o menu do app quando você solta, e a tecla do Windows pertence a atalhos do Windows como Win+H."
     }
   },
   "app": {
@@ -144,7 +163,8 @@
     "tabs": {
       "enhance": "Aprimorar",
       "video": "Vídeo e áudio",
-      "preferences": "Preferências"
+      "preferences": "Preferências",
+      "shortcuts": "Atalhos"
     },
     "clipboardSubtitle": {
       "off": "Cole qualquer coisa que você copiou antes. Fica neste {device}.",
@@ -758,6 +778,7 @@
     "dontOpen": "Não abrir automaticamente",
     "keyMoments": "Momentos-chave",
     "transcript": "Transcrição",
+    "copyTranscript": "Copiar transcrição",
     "noSpeech": "Nenhuma fala reconhecida.",
     "transcribing": "Transcrevendo…"
   },

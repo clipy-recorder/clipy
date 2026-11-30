@@ -10,7 +10,10 @@ mod edition;
 /// macOS live transcription: microphone PCM straight from the capture pump.
 #[cfg(target_os = "macos")]
 pub mod live_stt;
-#[cfg(any(target_os = "windows", test))]
+/// FFmpeg reads. On macOS only `extract_pcm` is used, for a downloaded
+/// transcription model.
+#[cfg(any(target_os = "windows", target_os = "macos", test))]
+#[cfg_attr(all(target_os = "macos", not(test)), allow(dead_code))]
 mod media;
 /// Local edition: the settings commands of `settings-api.ts`.
 pub mod settings;
@@ -142,6 +145,12 @@ struct Transcript {
     through_ms: u64,
     segments: Vec<Value>,
     gaps: Vec<String>,
+    /// The language the engine transcribed in: the locale Apple Speech used,
+    /// or what a downloaded model reported. `None` when unknown (Windows,
+    /// a model that detected nothing, transcripts written before this).
+    /// Filler removal only runs on a transcript known to be English.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    language: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -185,6 +194,9 @@ pub(crate) const AGENT_DETAILS: &str = "agent-details.json";
 /// the AREC path from `stop`, so a finished take neither overwrites the
 /// user's clipboard nor opens the viewer window over what they are doing.
 pub(crate) const AGENT_TAKE: &str = "agent-take";
+/// Present when the talk key started the take. Like an agent's take, the
+/// path is handed over by the paste, not the clipboard copy or the viewer.
+pub(crate) const TALK_TAKE: &str = "talk-take";
 /// Keeps a note apart from recognized speech in the transcript.
 const NARRATION_PREFIX: &str = "Narration: ";
 /// A note's transcript segment runs until the next note, at most this long.
@@ -540,8 +552,49 @@ pub(crate) fn is_agent_take(dir: &Path) -> bool {
     dir.join(AGENT_TAKE).exists()
 }
 
+/// Marks a take started with the talk key, which pastes its own words and
+/// AREC path. Best effort for the caller: without the marker the take only
+/// behaves like one the user started.
+pub(crate) fn mark_talk_take(dir: &Path) -> Result<()> {
+    std::fs::write(dir.join(TALK_TAKE), b"")?;
+    Ok(())
+}
+
+pub(crate) fn is_talk_take(dir: &Path) -> bool {
+    dir.join(TALK_TAKE).exists()
+}
+
+/// Whether something other than the clipboard copy hands this take over (an
+/// agent's `stop`, or the talk key's paste), so a finished take neither
+/// overwrites the clipboard nor opens the viewer over what the user is doing.
+pub(crate) fn is_handed_off(dir: &Path) -> bool {
+    is_agent_take(dir) || is_talk_take(dir)
+}
+
+/// What was said in a take, as one line of text, or `None` when nothing was
+/// heard yet. Narration notes are left out: they are not the user's words.
+pub(crate) fn transcript_words(dir: &Path) -> Option<String> {
+    segments_words(&read_transcript(dir).ok()?.segments)
+}
+
+/// What was said in transcript segments, as one line of text, or `None` when
+/// nothing was. Narration notes are left out. Shared with dictation, whose
+/// segments never reach a file.
+pub(crate) fn segments_words(segments: &[Value]) -> Option<String> {
+    let words = segments
+        .iter()
+        .filter_map(|segment| segment["text"].as_str())
+        .filter(|text| !text.starts_with(NARRATION_PREFIX))
+        .flat_map(str::split_whitespace)
+        .collect::<Vec<_>>()
+        .join(" ");
+    (!words.is_empty()).then_some(words)
+}
+
 /// The `ready` line of an agent's take, whose path went back to the agent.
 const AGENT_READY_MESSAGE: &str = "Local AREC is ready for the agent that recorded it";
+/// The `ready` line of a talk-key take, whose path was pasted at Stop.
+const TALK_READY_MESSAGE: &str = "Local AREC is ready; its path was pasted where you were typing";
 
 /// The `ready` line the panel and the menu bar read out. It names the
 /// clipboard only when the path is on it; the fallback names the folder,
@@ -658,7 +711,10 @@ pub async fn preflight<R: Runtime>(app: &AppHandle<R>) -> Result<()> {
     .await?
 }
 
-pub fn start<R: Runtime>(app: &AppHandle<R>, dir: PathBuf) -> Result<()> {
+/// Starts the local processing job for `dir`. `new_take` is true for a take
+/// that is being recorded now and false for a retry; only a new take reads
+/// names from the screen (the screen has nothing to do with an old take).
+pub fn start<R: Runtime>(app: &AppHandle<R>, dir: PathBuf, new_take: bool) -> Result<()> {
     let state = app.state::<LocalState>();
     if state.busy.swap(true, Ordering::SeqCst) {
         bail!("Wait for the current local recording to finish processing");
@@ -676,6 +732,11 @@ pub fn start<R: Runtime>(app: &AppHandle<R>, dir: PathBuf) -> Result<()> {
         }
     }
     *state.cancel.lock() = Some((cancel.clone(), cancel_path));
+    // Names from your screen (off unless chosen in Settings): starts its own
+    // thread and returns at once, before the live session below can open.
+    if new_take {
+        crate::transcription_dictionary::begin_take(&dir);
+    }
     // Start consuming the microphone now, so recognition runs while the take
     // does and only the tail is left at Stop. A failure here is not fatal: the
     // processing thread falls back to transcribing the recording file.
@@ -686,6 +747,7 @@ pub fn start<R: Runtime>(app: &AppHandle<R>, dir: PathBuf) -> Result<()> {
     let app = app.clone();
     let handle = tauri::async_runtime::handle();
     let thread_app = app.clone();
+    let take_dir = dir.clone();
     let result = std::thread::Builder::new()
         .name("clipy-local".into())
         .spawn(move || {
@@ -696,6 +758,9 @@ pub fn start<R: Runtime>(app: &AppHandle<R>, dir: PathBuf) -> Result<()> {
             // A no-op when the session already finished cleanly.
             #[cfg(target_os = "macos")]
             live_stt::abort();
+            // The take's names from the screen are only ever in memory, and
+            // only until its processing ends.
+            crate::transcription_dictionary::end_take(&dir);
             if let Err(error) = result {
                 let selection_only = error.downcast_ref::<SelectionUnavailable>().is_some();
                 // Stop may already have captured the handoff failure before
@@ -748,6 +813,7 @@ pub fn start<R: Runtime>(app: &AppHandle<R>, dir: PathBuf) -> Result<()> {
         // nothing owns.
         #[cfg(target_os = "macos")]
         live_stt::abort();
+        crate::transcription_dictionary::end_take(&take_dir);
         app.state::<LocalState>()
             .busy
             .store(false, Ordering::SeqCst);
@@ -960,6 +1026,42 @@ fn process<R: Runtime>(
     local_edition_transcribe(app, dir, cancel, handle, &video, &mut transcript, &transcript_path)?;
     #[cfg(not(target_os = "windows"))]
     transcribe_on_device(app, dir, cancel, &video, &mut transcript, &transcript_path)?;
+    // Apple Speech transcribes in the system language (SFSpeech uses the
+    // current locale, SpeechAnalyzer its supported equivalent). A downloaded
+    // model below replaces this with the language it reports.
+    #[cfg(target_os = "macos")]
+    if transcript.language.is_none() {
+        transcript.language = apple_speech_locale();
+    }
+    #[cfg(target_os = "macos")]
+    transcribe_with_model(app, dir, cancel, &video, &mut transcript, &transcript_path)?;
+    // Cleanup, then the dictionary's spelling pass, before the status leaves
+    // "transcribing" (a talk take pastes the words as soon as it does). Agent
+    // narration is never rewritten: on a retry the reloaded transcript
+    // already holds it, and `merge_narration` deduplicates by exact text.
+    // Model noise ([BLANK_AUDIO], (music)) always goes; fillers only when the
+    // user turned that on. Cleanup runs first so a spelling never spans a
+    // marker nobody said.
+    let cleaned = crate::transcript_cleanup::clean_segments(
+        &mut transcript.segments,
+        transcript.language.as_deref(),
+        |text| text.starts_with(NARRATION_PREFIX),
+    );
+    if cleaned.changed > 0 || cleaned.dropped > 0 {
+        tracing::info!(
+            changed = cleaned.changed,
+            dropped = cleaned.dropped,
+            "transcript cleanup removed model noise or fillers"
+        );
+    }
+    let corrected = crate::transcription_dictionary::correct_segments(
+        dir,
+        &mut transcript.segments,
+        |text| text.starts_with(NARRATION_PREFIX),
+    );
+    if corrected > 0 {
+        tracing::info!(segments = corrected, "transcription dictionary corrected spellings");
+    }
     write_json(&transcript_path, &transcript)?;
     let metadata: Value = serde_json::from_slice(&std::fs::read(dir.join("metadata.json"))?)?;
     let duration = metadata["duration_ms"]
@@ -1044,7 +1146,9 @@ fn process<R: Runtime>(
         // Copy first so the announcement can report what actually happened,
         // and announce before the window opens so the viewer's first read of
         // status.json already says "ready".
-        if is_agent_take(dir) {
+        if is_talk_take(dir) {
+            write_status(app, dir, "ready", TALK_READY_MESSAGE, false)?;
+        } else if is_agent_take(dir) {
             write_status(app, dir, "ready", AGENT_READY_MESSAGE, false)?;
         } else {
             let copied = copy_arec_path(app, dir);
@@ -1139,6 +1243,148 @@ fn transcribe_on_device<R: Runtime>(
     transcribe_from_file(app, dir, cancel, video, transcript, transcript_path)
 }
 
+/// The locale Apple Speech transcribes in on this Mac (`en_US`), or `None`
+/// when on-device recognition is unavailable for it.
+#[cfg(target_os = "macos")]
+pub(crate) fn apple_speech_locale() -> Option<String> {
+    native(json!({"op":"check"}))
+        .ok()
+        .and_then(|check| check["locale"].as_str().map(str::to_string))
+        .filter(|locale| !locale.is_empty())
+}
+
+/// The Mac's first preferred language (`en-US`), or `None` when it cannot be
+/// read. On Apple silicon the default transcription model depends on it
+/// (`transcription_choice::recommended`).
+#[cfg(target_os = "macos")]
+pub(crate) fn system_language() -> Option<String> {
+    native(json!({"op":"language"}))
+        .ok()
+        .and_then(|reply| reply["language"].as_str().map(str::to_string))
+        .filter(|language| !language.is_empty())
+}
+
+/// The user's locale (`en-US`), or `None` when it cannot be read. Settings →
+/// Transcription recommends a model by it on Windows.
+#[cfg(target_os = "windows")]
+pub(crate) fn system_language() -> Option<String> {
+    use windows::Win32::Globalization::GetUserDefaultLocaleName;
+    // LOCALE_NAME_MAX_LENGTH is 85, terminator included.
+    let mut buffer = [0u16; 85];
+    // SAFETY: the buffer and its length are passed together; the call writes
+    // at most that many UTF-16 units and returns the count with the NUL.
+    let written = unsafe { GetUserDefaultLocaleName(&mut buffer) };
+    let len = usize::try_from(written).ok()?.checked_sub(1)?;
+    let language = String::from_utf16(buffer.get(..len)?).ok()?;
+    (!language.is_empty()).then_some(language)
+}
+
+/// When a downloaded model is chosen in Settings, it transcribes the sealed
+/// take again and its text replaces Apple Speech's. Any failure keeps Apple's
+/// transcript; only a cancel stops processing.
+#[cfg(target_os = "macos")]
+fn transcribe_with_model<R: Runtime>(
+    app: &AppHandle<R>,
+    dir: &Path,
+    cancel: &AtomicBool,
+    video: &Path,
+    transcript: &mut Transcript,
+    transcript_path: &Path,
+) -> Result<()> {
+    let Some(model) = crate::transcription_models::chosen_model(app) else {
+        return Ok(());
+    };
+    while !dir.join("metadata.json").exists() {
+        if cancel.load(Ordering::SeqCst) {
+            bail!("Local processing cancelled. Saved files remain on this {DEVICE}.");
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    status(
+        app,
+        dir,
+        "transcribing",
+        &format!("Transcribing on this {DEVICE} with {}", model.label()),
+    )?;
+    let pcm = match media::extract_pcm(video, &dir.join("cancelled")) {
+        Ok(Some(pcm)) => pcm,
+        Ok(None) => return Ok(()),
+        Err(error) => {
+            tracing::warn!(model = model.as_str(), "model transcription skipped, audio unreadable: {error:#}");
+            return Ok(());
+        }
+    };
+    let started = std::time::Instant::now();
+    let words = crate::transcription_dictionary::prompt_words(dir);
+    match crate::transcription_models::transcribe(model, &pcm, cancel, &words) {
+        Ok(result) if !result.segments.is_empty() => {
+            tracing::info!(
+                model = model.as_str(),
+                audio_seconds = pcm.len() as f64 / 16_000.0,
+                took_ms = started.elapsed().as_millis() as u64,
+                "model transcript replaced Apple Speech"
+            );
+            let (segments, gaps) = merge_model_transcript(&transcript.segments, &result);
+            transcript.segments = segments;
+            transcript.gaps = gaps;
+            transcript.language = result.language.clone();
+            write_json(transcript_path, transcript)
+        }
+        Ok(_) => Ok(()),
+        Err(_) if cancel.load(Ordering::SeqCst) => {
+            bail!("Local processing cancelled. Saved files remain on this {DEVICE}.")
+        }
+        Err(error) => {
+            tracing::warn!(model = model.as_str(), "model transcription failed, keeping Apple Speech: {error}");
+            Ok(())
+        }
+    }
+}
+
+/// The model's segments, plus Apple's wherever the model reports a gap (a
+/// piece it could not transcribe), so a partial failure never loses text
+/// Apple already had. A gap note stays only where Apple had nothing either.
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+pub(crate) fn merge_model_transcript(
+    apple: &[Value],
+    model: &clipy_local_stt::Transcript,
+) -> (Vec<Value>, Vec<String>) {
+    let ms = |segment: &Value, key: &str| segment[key].as_u64().unwrap_or(0);
+    let mut segments = model_segments(&model.segments);
+    let mut gaps = Vec::new();
+    for gap in &model.gaps {
+        let kept: Vec<Value> = apple
+            .iter()
+            .filter(|segment| {
+                let middle = (ms(segment, "startMs") + ms(segment, "endMs")) / 2;
+                (gap.start_ms..gap.end_ms).contains(&middle)
+            })
+            .cloned()
+            .collect();
+        if kept.is_empty() {
+            gaps.push(format!("{} ms: {}", gap.start_ms, gap.reason));
+        }
+        segments.extend(kept);
+    }
+    segments.sort_by_key(|segment| ms(segment, "startMs"));
+    (segments, gaps)
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+fn model_segments(segments: &[clipy_local_stt::Segment]) -> Vec<Value> {
+    segments
+        .iter()
+        .filter(|segment| !segment.text.trim().is_empty())
+        .map(|segment| {
+            json!({
+                "startMs": segment.start_ms,
+                "endMs": segment.end_ms.max(segment.start_ms),
+                "text": segment.text.trim(),
+            })
+        })
+        .collect()
+}
+
 /// Apple Speech over ten-second ranges decoded out of the recording. Used when
 /// no live session produced the transcript: a retry after the fact, a take with
 /// the microphone off, or a Mac where the live session could not open.
@@ -1180,7 +1426,8 @@ fn transcribe_from_file<R: Runtime>(
                 .join("audio")
                 .join(format!("{:012}.wav", transcript.through_ms));
             let chunk = native(json!({"op":"transcribe", "video":video, "audio":audio,
-                "start":transcript.through_ms as f64 / 1000.0, "duration":length as f64 / 1000.0, "cancel":dir.join("cancelled")}))?;
+                "start":transcript.through_ms as f64 / 1000.0, "duration":length as f64 / 1000.0, "cancel":dir.join("cancelled"),
+                "contextualStrings":crate::transcription_dictionary::contextual_strings(dir)}))?;
             if let Some(segments) = chunk["segments"].as_array() {
                 transcript.segments.extend(segments.clone());
             }
@@ -2133,7 +2380,7 @@ pub async fn retry_local_recording(app: AppHandle, id: String) -> Result<(), Str
     preflight(&app).await.map_err(|e| e.to_string())?;
     let dir = directory(&app, &id).map_err(|e| e.to_string())?;
     prepare_local_retry(&dir).map_err(|e| format!("{e:#}"))?;
-    start(&app, dir).map_err(|e| e.to_string())
+    start(&app, dir, false).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -2245,6 +2492,7 @@ mod tests {
                 json!({"startMs":3_000,"endMs":4_000,"text":"it breaks"}),
             ],
             gaps: Vec::new(),
+            language: None,
         };
         let notes = [note(2_000, "Clicked Save")];
         merge_narration(&mut transcript, &notes, 10_000);
@@ -2792,6 +3040,28 @@ mod tests {
         .unwrap();
         let input = moment_input(&Transcript::default(), &json!({"events":[key]}), 100);
         assert_eq!(input["interactions"][0]["key_code"], 56);
+    }
+
+    #[test]
+    fn a_reduced_sidecar_still_tells_a_flare_from_a_control_chord() {
+        let typed = crate::cursor_track::TYPED_KEY_CODE as u64;
+        // Control held alone: a Flare.
+        let flare = sidecar(vec![
+            key("key_down", 1_000.0, 59),
+            key("key_up", 2_500.0, 59),
+        ]);
+        assert_eq!(
+            flare_spans(&sidecar_events(&flare)),
+            vec![(1_120.0, 2_500.0)]
+        );
+        // Control with a key pressed during the hold: a shortcut, not a Flare.
+        let chord = sidecar(vec![
+            key("key_down", 1_000.0, 59),
+            key("key_down", 1_800.0, typed),
+            key("key_up", 1_850.0, typed),
+            key("key_up", 2_500.0, 59),
+        ]);
+        assert!(flare_spans(&sidecar_events(&chord)).is_empty());
     }
 
     /// Local edition twin: no hosted links, its own scheme, and an evidence
@@ -3442,5 +3712,85 @@ mod tests {
             "Local native artifact: {}",
             dir.join("recording.arec").display()
         );
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod model_transcription_tests {
+    use super::*;
+    use clipy_local_stt::{download_model, CancelToken, Gap, LocalModelId, Segment};
+
+    #[test]
+    fn apple_text_survives_where_the_model_failed_a_piece() {
+        let apple = vec![
+            json!({"startMs": 1_000, "endMs": 3_000, "text": "apple first"}),
+            json!({"startMs": 200_000, "endMs": 202_000, "text": "apple middle"}),
+            json!({"startMs": 400_000, "endMs": 401_000, "text": "apple last"}),
+        ];
+        let model = clipy_local_stt::Transcript {
+            segments: vec![
+                Segment { start_ms: 1_000, end_ms: 3_000, text: "model first".into() },
+                Segment { start_ms: 400_000, end_ms: 401_000, text: "model last".into() },
+            ],
+            engine: "local:english-fast".into(),
+            language: None,
+            gaps: vec![
+                Gap { start_ms: 180_000, end_ms: 360_000, reason: "the local model could not transcribe this part".into() },
+                Gap { start_ms: 500_000, end_ms: 600_000, reason: "the local model could not transcribe this part".into() },
+            ],
+        };
+        let (segments, gaps) = merge_model_transcript(&apple, &model);
+        let texts: Vec<&str> = segments.iter().map(|s| s["text"].as_str().unwrap()).collect();
+        assert_eq!(texts, ["model first", "apple middle", "model last"]);
+        assert_eq!(gaps, ["500000 ms: the local model could not transcribe this part"]);
+    }
+
+    #[test]
+    fn model_segments_trim_and_drop_empty_text() {
+        let segments = model_segments(&[
+            Segment { start_ms: 500, end_ms: 1_200, text: " hello there ".into() },
+            Segment { start_ms: 1_300, end_ms: 1_250, text: "  ".into() },
+            Segment { start_ms: 2_000, end_ms: 1_900, text: "tail".into() },
+        ]);
+        assert_eq!(
+            segments,
+            vec![
+                json!({"startMs": 500, "endMs": 1_200, "text": "hello there"}),
+                json!({"startMs": 2_000, "endMs": 2_000, "text": "tail"}),
+            ]
+        );
+    }
+
+    /// Downloads a model into the shared model folder and transcribes a
+    /// recording with speech in it. Run by hand:
+    /// `CLIPY_STT_AUDIO=/path/to/speech.m4a pnpm test:rust --lib downloaded_model -- --ignored --nocapture`
+    /// (`CLIPY_STT_MODEL=multilingual` for Whisper).
+    #[test]
+    #[ignore]
+    fn downloaded_model_transcribes_the_sample_recording() {
+        let model = std::env::var("CLIPY_STT_MODEL")
+            .ok()
+            .and_then(|id| LocalModelId::parse(&id))
+            .unwrap_or(LocalModelId::EnglishFast);
+        download_model(model, None, &mut |_| {}, &CancelToken::new()).expect("download");
+        let video = std::env::var_os("CLIPY_STT_AUDIO")
+            .map(PathBuf::from)
+            .expect("set CLIPY_STT_AUDIO to a recording with speech");
+        let cancel_flag = tempfile::tempdir().unwrap();
+        let pcm = media::extract_pcm(&video, &cancel_flag.path().join("cancelled"))
+            .unwrap()
+            .expect("sample has audio");
+        let started = std::time::Instant::now();
+        let chosen = crate::transcription_models::ChosenModel::Sherpa(model);
+        let result = crate::transcription_models::transcribe(chosen, &pcm, &AtomicBool::new(false), &[])
+            .expect("transcribe");
+        let segments = model_segments(&result.segments);
+        println!(
+            "{:.1}s of audio in {} ms: {}",
+            pcm.len() as f64 / 16_000.0,
+            started.elapsed().as_millis(),
+            serde_json::to_string_pretty(&segments).unwrap()
+        );
+        assert!(!segments.is_empty(), "the sample has speech");
     }
 }

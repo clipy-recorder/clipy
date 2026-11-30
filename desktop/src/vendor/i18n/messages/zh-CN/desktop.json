@@ -4,6 +4,7 @@
       "openClipy": "打开 Clipy",
       "quit": "退出 Clipy",
       "whatsNew": "新功能…",
+      "settings": "设置…",
       "showPointer": "显示指针（{shortcut}）",
       "signIn": "登录 Clipy…",
       "startRecording": "开始录制",
@@ -41,16 +42,29 @@
       "recoveryMany": "这台电脑上仍保存着 {count} 段未完成的录制。打开 Clipy 即可上传或丢弃。",
       "clipboardCopiedOnly": "已复制。Clipy 无法替你粘贴，请按 {key}。",
       "linkCopied": "视频链接已生成并复制到剪贴板。",
-      "linkReady": "你的视频链接已生成。"
+      "linkReady": "你的视频链接已生成。",
+      "talkTitle": "和你的智能体对话",
+      "talkStartFailed": "Clipy 无法开始录制：{reason}",
+      "talkStopFailed": "Clipy 无法完成这段录制。它保存在本地录制中。",
+      "talkNoWords": "没有听到说话，所以没有粘贴任何内容。录制保存在本地录制中。",
+      "talkCopiedOnly": "已复制。按 ⌘V 粘贴。在系统设置的隐私与安全性、辅助功能中打开 Clipy，即可自动粘贴。",
+      "dictateNoWords": "没有听到说话，所以没有粘贴任何内容。",
+      "dictateStartFailed": "Clipy 无法开始听写：{reason}",
+      "dictateFailed": "Clipy 无法把这段听写转成文字，所以没有粘贴任何内容。",
+      "dictateInterrupted": "因为开始了录制，听写已停止。没有粘贴任何内容。",
+      "dictateNeedsModelWindows": "听写会在这台电脑上把你说的话转成文字。请在 Clipy 设置的转录中下载转录模型，然后再按住按键。",
+      "talkCopiedOnlyWindows": "已复制。按 Ctrl+V 粘贴。"
     },
     "windowTitles": {
       "whatsNew": "Clipy 新功能",
+      "settings": "Clipy 设置",
       "selectWindow": "选择窗口",
       "clipboard": "剪贴板历史",
       "annotate": "标注截图",
       "welcome": "欢迎使用 Clipy",
       "notes": "笔记",
-      "localRecording": "Clipy 录制内容"
+      "localRecording": "Clipy 录制内容",
+      "dictation": "Clipy 听写"
     },
     "agentConsent": {
       "title": "Clipy：允许 AI 智能体录制吗？",
@@ -81,7 +95,12 @@
       "windowOffscreen": "该窗口已不在屏幕上。请将它移回可见区域后重试。",
       "micStartFailedWindows": "Clipy 无法启动你的麦克风，因此这段录制没有麦克风声音。请打开“设置 > 隐私和安全性 > 麦克风”，允许桌面应用使用麦克风，或选择其他麦克风。",
       "micSilentWindows": "未检测到麦克风输入。请确认麦克风没有静音，并已在“设置 > 隐私和安全性 > 麦克风”中获得允许，或选择其他输入设备。",
-      "micStoppedWindows": "未检测到麦克风输入。你的麦克风已停止发送音频。请确认它已连接，或选择其他输入设备。"
+      "micStoppedWindows": "未检测到麦克风输入。你的麦克风已停止发送音频。请确认它已连接，或选择其他输入设备。",
+      "talkKeyUnsupported": "请单独使用一个按键：Option、右 Option、Control、Fn、右 Shift 或 F1 到 F20。按住字母键会输入文字，而 Command 会让 Control 无法高亮。",
+      "dictationMicUnavailable": "无法打开麦克风。请检查 Clipy 录制设置中选择的麦克风，以及系统设置的隐私与安全性中的麦克风权限。",
+      "talkKeyInUse": "这个按键已被另一种录制使用（Option 也包含右 Option）。请换一个按键，或先在那里清除它。",
+      "dictationMicUnavailableWindows": "无法打开麦克风。请检查 Clipy 录制设置中选择的麦克风，并确认 Windows 设置的隐私和安全性、麦克风中已开启麦克风访问。",
+      "talkKeyUnsupportedWindows": "请单独使用一个按键：Ctrl、右 Ctrl、右 Shift 或 F1 到 F20。按住字母键会输入文字，松开 Alt 会打开应用的菜单，而 Windows 键属于 Win+H 等 Windows 快捷键。"
     }
   },
   "app": {
@@ -144,7 +163,8 @@
     "tabs": {
       "enhance": "增强",
       "video": "视频和音频",
-      "preferences": "偏好设置"
+      "preferences": "偏好设置",
+      "shortcuts": "快捷键"
     },
     "clipboardSubtitle": {
       "off": "粘贴你之前复制过的任何内容。只保存在这台 {device} 上。",
@@ -758,6 +778,7 @@
     "dontOpen": "不要自动打开",
     "keyMoments": "关键时刻",
     "transcript": "转写",
+    "copyTranscript": "复制转录文本",
     "noSpeech": "未识别到语音。",
     "transcribing": "正在转写…"
   },

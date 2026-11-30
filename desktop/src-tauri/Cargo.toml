@@ -1,6 +1,6 @@
 [package]
 name = "clipy-desktop"
-version = "1.1.85"
+version = "1.1.95"
 description = "Clipy screen recorder — cross-platform desktop app"
 authors = ["Clipy"]
 edition = "2021"
@@ -20,12 +20,13 @@ default = ["local"]
 cloud = []
 # What the local edition runs in place of Clipy's servers: moment selection on
 # this computer (plus an optional model provider of the user's own), local
-# settings and keys, and on Windows on-device or own-key transcription. Build
+# settings and keys, and on Windows own-key transcription (`clipy-local-stt`,
+# the on-device engine, is in both editions on macOS and Windows, so it is not
+# part of this feature). Build
 # the local edition with no flags; it is the default here.
 local = [
     "dep:clipy-local-moments",
     "dep:clipy-local-edition",
-    "dep:clipy-local-stt",
 ]
 
 [build-dependencies]
@@ -121,6 +122,15 @@ image = { version = "0.25", default-features = false, features = ["bmp", "jpeg",
 # Camera preview socket (`camera_preview_ws.rs`), the transport Cap uses for
 # its camera window.
 tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
+# Optional open-source transcription models (Settings → Transcription,
+# `transcription_models.rs`). sherpa-onnx is linked in (about 5.6 MB of the
+# DMG); the models themselves download only when the user asks. Same name as
+# the Windows local edition's optional dependency: Cargo refuses one crate
+# under two names once both are enabled (`--features local`).
+# `whisper` + `metal` add whisper.cpp (built from source by CMake, statically
+# linked, Metal shaders embedded) for the `whisper-small` model, the one that
+# takes the transcription dictionary as its prompt.
+clipy-local-stt = { path = "crates/clipy-local-stt", default-features = false, features = ["local", "static", "whisper", "metal"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
@@ -205,8 +215,11 @@ windows = { version = "0.58", features = [
     # totals and CPU time (`recording_health.rs`).
     "Win32_System_ProcessStatus",
     "Win32_System_SystemInformation",
-    # Clipboard history pastes into the previous window with SendInput.
+    # Clipboard history pastes into the previous window with SendInput; the
+    # Dictate key is read with GetAsyncKeyState (`talk.rs`).
     "Win32_UI_Input_KeyboardAndMouse",
+    # The user's locale, for the recommended transcription model.
+    "Win32_Globalization",
 ] }
 image = { version = "0.25", default-features = false, features = ["bmp", "png", "jpeg"] }
 # Expired local recordings go to the Recycle Bin, as macOS sends them to the
@@ -217,13 +230,16 @@ trash = "5"
 webview2-com = "0.38.2"
 windows-core = "0.61"
 
-# Local edition transcription on Windows (feature `local`): sherpa-onnx
-# models and own-key providers. Windows links sherpa-onnx's shared DLLs, which
-# `scripts/stage-sherpa-onnx.mjs` verifies and stages next to the exe (the
-# static archive is /MT and would clash with this /MD binary). macOS keeps
-# Apple Speech: the engine would not fit the DMG size ceiling.
+# On-device transcription on Windows, in both editions:
+# Settings → Transcription's downloadable models and Dictate. sherpa-onnx is
+# linked as its shared DLLs, which `scripts/stage-sherpa-onnx.mjs` verifies
+# against a pinned SHA-256 and stages next to the exe (the static archive is
+# /MT and would clash with this /MD binary). The two DLLs add about 23 MB
+# unpacked, about 6 MB to the LZMA-compressed installer. Models download only
+# when the user asks. The local edition's own-key providers come with the
+# same crate.
 [target.'cfg(windows)'.dependencies]
-clipy-local-stt = { path = "crates/clipy-local-stt", optional = true, default-features = false, features = ["local", "shared"] }
+clipy-local-stt = { path = "crates/clipy-local-stt", default-features = false, features = ["local", "shared"] }
 clipy-local-edition = { path = "crates/clipy-local-edition", optional = true, features = ["stt"] }
 
 # Cap's workspace-hack is a Hakari build-optimization crate that pulls in

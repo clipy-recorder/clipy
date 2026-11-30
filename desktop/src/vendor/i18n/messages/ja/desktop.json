@@ -4,6 +4,7 @@
       "openClipy": "Clipy を開く",
       "quit": "Clipy を終了",
       "whatsNew": "新機能…",
+      "settings": "設定…",
       "showPointer": "ポインタを表示（{shortcut}）",
       "signIn": "Clipy にサインイン…",
       "startRecording": "録画を開始",
@@ -41,16 +42,29 @@
       "recoveryMany": "未完了の録画が {count} 件、このコンピューターに保存されています。Clipy を開いてアップロードするか破棄してください。",
       "clipboardCopiedOnly": "コピーしました。Clipy が貼り付けられなかったので、{key} を押してください。",
       "linkCopied": "動画リンクを作成し、クリップボードにコピーしました。",
-      "linkReady": "動画リンクの準備ができました。"
+      "linkReady": "動画リンクの準備ができました。",
+      "talkTitle": "エージェントに話しかける",
+      "talkStartFailed": "Clipy は録画を開始できませんでした: {reason}",
+      "talkStopFailed": "Clipy はこの録画を完了できませんでした。ローカル録画に保存されています。",
+      "talkNoWords": "音声が聞き取れなかったため、何も貼り付けませんでした。録画はローカル録画に保存されています。",
+      "talkCopiedOnly": "コピーしました。⌘V で貼り付けてください。システム設定のプライバシーとセキュリティ、アクセシビリティで Clipy をオンにすると自動で貼り付けます。",
+      "dictateNoWords": "音声が聞き取れなかったため、何も貼り付けませんでした。",
+      "dictateStartFailed": "Clipy は音声入力を開始できませんでした: {reason}",
+      "dictateFailed": "Clipy はこの音声入力を文字にできなかったため、何も貼り付けませんでした。",
+      "dictateInterrupted": "録画が始まったため音声入力を停止しました。何も貼り付けていません。",
+      "dictateNeedsModelWindows": "音声入力はこの PC 上で話した言葉を文字にします。Clipy の設定の文字起こしで文字起こしモデルをダウンロードしてから、もう一度キーを押し続けてください。",
+      "talkCopiedOnlyWindows": "コピーしました。Ctrl+V で貼り付けてください。"
     },
     "windowTitles": {
       "whatsNew": "Clipy の新機能",
+      "settings": "Clipy の設定",
       "selectWindow": "ウィンドウを選択",
       "clipboard": "クリップボード履歴",
       "annotate": "スクリーンショットに注釈",
       "welcome": "Clipy へようこそ",
       "notes": "メモ",
-      "localRecording": "Clipy の録画"
+      "localRecording": "Clipy の録画",
+      "dictation": "Clipy 音声入力"
     },
     "agentConsent": {
       "title": "Clipy：AI エージェントによる録画を許可しますか？",
@@ -81,7 +95,12 @@
       "windowOffscreen": "そのウィンドウは画面上にありません。表示される位置に移動してから、もう一度お試しください。",
       "micStartFailedWindows": "Clipy がマイクを開始できなかったため、この録画にはマイクの音声がありません。設定 > プライバシーとセキュリティ > マイク を開いてデスクトップ アプリにマイクの使用を許可するか、別のマイクを選んでください。",
       "micSilentWindows": "マイクの入力が検出されません。マイクがミュートになっていないこと、設定 > プライバシーとセキュリティ > マイク で許可されていることを確認するか、別の入力を選んでください。",
-      "micStoppedWindows": "マイクの入力が検出されません。マイクからの音声が止まりました。接続されていることを確認するか、別の入力を選んでください。"
+      "micStoppedWindows": "マイクの入力が検出されません。マイクからの音声が止まりました。接続されていることを確認するか、別の入力を選んでください。",
+      "talkKeyUnsupported": "キーを1つだけ使ってください: Option、右 Option、Control、Fn、右 Shift、または F1 から F20。文字キーは押している間に入力されてしまい、Command を押していると Control でハイライトできません。",
+      "dictationMicUnavailable": "マイクを開けませんでした。Clipy の録画設定で選んだマイクと、システム設定のプライバシーとセキュリティにあるマイクへのアクセスを確認してください。",
+      "talkKeyInUse": "そのキーはもう一方の録り方で使われています(Option には右 Option も含まれます)。別のキーを選ぶか、先にそちらで解除してください。",
+      "dictationMicUnavailableWindows": "マイクを開けませんでした。Clipy の録画設定で選んだマイクと、Windows の設定のプライバシーとセキュリティ、マイクでアクセスがオンになっているかを確認してください。",
+      "talkKeyUnsupportedWindows": "キーを1つだけ使ってください: Ctrl、右 Ctrl、右 Shift、または F1 から F20。文字キーは押している間に入力されてしまい、Alt は離すとアプリのメニューが開き、Windows キーは Win+H などの Windows のショートカットに使われます。"
     }
   },
   "app": {
@@ -144,7 +163,8 @@
     "tabs": {
       "enhance": "補正",
       "video": "ビデオとオーディオ",
-      "preferences": "環境設定"
+      "preferences": "環境設定",
+      "shortcuts": "ショートカット"
     },
     "clipboardSubtitle": {
       "off": "以前コピーしたものを何でも貼り付けられます。この {device} にだけ保存されます。",
@@ -758,6 +778,7 @@
     "dontOpen": "自動で開かない",
     "keyMoments": "キーモーメント",
     "transcript": "文字起こし",
+    "copyTranscript": "文字起こしをコピー",
     "noSpeech": "音声は認識されませんでした。",
     "transcribing": "文字起こし中…"
   },

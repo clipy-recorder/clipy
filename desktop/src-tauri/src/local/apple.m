@@ -87,6 +87,13 @@ static NSDictionary *Run(NSDictionary *input, NSError **error) {
         pthread_set_qos_class_self_np(QOS_CLASS_USER_INITIATED, 0);
         return @{};
     }
+    // The Mac's first preferred language (`en-US`), for the default
+    // transcription model. Reads a preference only.
+    if ([op isEqual:@"language"]) {
+        NSString *language = [NSLocale preferredLanguages].firstObject;
+        if (language.length == 0) language = [NSLocale currentLocale].languageCode;
+        return @{@"language": language ?: @""};
+    }
     if ([op isEqual:@"trash"]) {
         if (![[NSFileManager defaultManager] trashItemAtURL:[NSURL fileURLWithPath:input[@"directory"]] resultingItemURL:nil error:error]) return nil;
         return @{};
@@ -228,6 +235,15 @@ static NSDictionary *Run(NSDictionary *input, NSError **error) {
     SFSpeechURLRecognitionRequest *request = [[SFSpeechURLRecognitionRequest alloc] initWithURL:[NSURL fileURLWithPath:audioPath]];
     request.requiresOnDeviceRecognition = YES;
     request.shouldReportPartialResults = NO;
+    // The transcription dictionary's words, which the recognizer prefers.
+    id contextual = input[@"contextualStrings"];
+    if ([contextual isKindOfClass:NSArray.class] && [(NSArray *)contextual count]) {
+        NSMutableArray<NSString *> *words = [NSMutableArray array];
+        for (id value in (NSArray *)contextual) {
+            if ([value isKindOfClass:NSString.class] && [(NSString *)value length]) [words addObject:value];
+        }
+        if (words.count) request.contextualStrings = words;
+    }
     dispatch_semaphore_t done = dispatch_semaphore_create(0);
     __block NSDictionary *result = nil;
     __block NSError *speechError = nil;

@@ -278,8 +278,8 @@ fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 
 /// The window that had focus before the picker opened, so the chosen item
 /// goes back to it.
-#[derive(Clone, Copy)]
-enum PasteTarget {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PasteTarget {
     #[cfg(target_os = "macos")]
     Pid(i32),
     #[cfg(target_os = "windows")]
@@ -719,6 +719,11 @@ mod platform {
         Ok(())
     }
 
+    pub fn own_app_frontmost() -> bool {
+        // SAFETY: no arguments.
+        unsafe { clipy_frontmost_pid() as u32 == std::process::id() }
+    }
+
     pub fn current_target() -> Option<PasteTarget> {
         // SAFETY: as above.
         let pid = unsafe { clipy_frontmost_pid() };
@@ -886,6 +891,20 @@ mod platform {
 
     pub fn can_paste() -> bool {
         true
+    }
+
+    /// Whether the foreground window is one of Clipy's own.
+    pub fn own_app_frontmost() -> bool {
+        // SAFETY: reads the foreground window and its owning process id.
+        unsafe {
+            let hwnd = GetForegroundWindow();
+            if hwnd.0.is_null() {
+                return false;
+            }
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(hwnd, Some(&mut pid));
+            pid == std::process::id()
+        }
     }
 
     pub fn is_frontmost(target: PasteTarget) -> bool {
@@ -1443,6 +1462,79 @@ fn return_focus(app: &AppHandle) -> bool {
         Some(window) => window.set_focus().is_ok(),
         None => activated,
     }
+}
+
+/// The app the user is typing in now, so something can be pasted into it
+/// later (Talk to your agent reads this when the take starts).
+pub(crate) fn frontmost_target() -> Option<PasteTarget> {
+    platform::current_target()
+}
+
+/// What `paste_text_reporting` managed to do.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct PasteReport {
+    /// The text reached the clipboard.
+    pub clipboard_written: bool,
+    /// Clipy may press keys in other apps (Accessibility on macOS).
+    pub can_paste: bool,
+    /// ⌘V / Ctrl+V was sent to the target (or to the frontmost app).
+    pub keystroke_sent: bool,
+}
+
+/// Puts `text` on the clipboard and presses ⌘V / Ctrl+V in `target`, or in
+/// whatever is frontmost when there is none, saying which step stopped it.
+/// The text stays on the clipboard afterwards either way (nothing is
+/// restored), so a paste that did not land can still be pasted by hand.
+pub(crate) async fn paste_text_reporting(
+    app: &AppHandle,
+    text: &str,
+    target: Option<PasteTarget>,
+) -> PasteReport {
+    let mut report = PasteReport::default();
+    if let Err(err) = app.clipboard().write_text(text.to_string()) {
+        tracing::warn!("paste text could not reach the clipboard: {err:#}");
+        return report;
+    }
+    report.clipboard_written = true;
+    if !platform::can_paste() {
+        return report;
+    }
+    report.can_paste = true;
+    if let Some(target) = target {
+        if !platform::is_frontmost(target) {
+            if !platform::activate(target) {
+                return report;
+            }
+            // Activation is asynchronous; a keystroke sent before the other
+            // app is frontmost lands nowhere.
+            for _ in 0..50 {
+                if platform::is_frontmost(target) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            if !platform::is_frontmost(target) {
+                return report;
+            }
+        }
+    }
+    // A beat for the app to make its text field key again.
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    report.keystroke_sent = platform::post_paste();
+    report
+}
+
+/// Brings `target` to the front, as the picker does after a paste.
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+pub(crate) fn activate_target(target: PasteTarget) -> bool {
+    platform::activate(target)
+}
+
+/// Whether one of Clipy's own windows is the frontmost app's, which
+/// `frontmost_target` reports as `None`.
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+pub(crate) fn clipy_is_frontmost() -> bool {
+    platform::own_app_frontmost()
 }
 
 /// Esc: close without pasting, back in the app the user was typing in.

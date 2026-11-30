@@ -4,6 +4,7 @@
       "openClipy": "Abrir Clipy",
       "quit": "Salir de Clipy",
       "whatsNew": "Novedades…",
+      "settings": "Configuración…",
       "showPointer": "Mostrar puntero ({shortcut})",
       "signIn": "Iniciar sesión en Clipy…",
       "startRecording": "Empezar a grabar",
@@ -41,16 +42,29 @@
       "recoveryMany": "{count} grabaciones sin terminar siguen guardadas en este equipo. Abre Clipy para subirlas o descartarlas.",
       "clipboardCopiedOnly": "Copiado. Clipy no pudo pegarlo por ti, así que presiona {key}.",
       "linkCopied": "Enlace del video listo y copiado al portapapeles.",
-      "linkReady": "El enlace de tu video está listo."
+      "linkReady": "El enlace de tu video está listo.",
+      "talkTitle": "Habla con tu agente",
+      "talkStartFailed": "Clipy no pudo empezar a grabar: {reason}",
+      "talkStopFailed": "Clipy no pudo terminar esta grabación. Se guarda en Grabaciones locales.",
+      "talkNoWords": "No se oyó ninguna voz, así que no se pegó nada. La grabación se guarda en Grabaciones locales.",
+      "talkCopiedOnly": "Copiado. Pulsa ⌘V para pegar. Activa Clipy en Ajustes del Sistema, Privacidad y seguridad, Accesibilidad para pegar automáticamente.",
+      "dictateNoWords": "No se oyó ninguna voz, así que no se pegó nada.",
+      "dictateStartFailed": "Clipy no pudo empezar a dictar: {reason}",
+      "dictateFailed": "Clipy no pudo convertir este dictado en texto, así que no se pegó nada.",
+      "dictateInterrupted": "El dictado se detuvo porque empezó una grabación. No se pegó nada.",
+      "dictateNeedsModelWindows": "Dictar convierte tus palabras en texto en este PC. Descarga el modelo de transcripción en Ajustes de Clipy, Transcripción y vuelve a mantener pulsada la tecla.",
+      "talkCopiedOnlyWindows": "Copiado. Pulsa Ctrl+V para pegar."
     },
     "windowTitles": {
       "whatsNew": "Novedades de Clipy",
+      "settings": "Configuración de Clipy",
       "selectWindow": "Selecciona una ventana",
       "clipboard": "Historial del portapapeles",
       "annotate": "Anotar captura de pantalla",
       "welcome": "Te damos la bienvenida a Clipy",
       "notes": "Notas",
-      "localRecording": "Grabación de Clipy"
+      "localRecording": "Grabación de Clipy",
+      "dictation": "Dictado de Clipy"
     },
     "agentConsent": {
       "title": "Clipy: ¿permitir que agentes de IA graben?",
@@ -81,7 +95,12 @@
       "windowOffscreen": "Esa ventana ya no está en pantalla. Muévela a la vista e inténtalo otra vez.",
       "micStartFailedWindows": "Clipy no pudo iniciar tu micrófono, así que esta grabación no tiene audio del micrófono. Abre Configuración > Privacidad y seguridad > Micrófono y permite que las apps de escritorio lo usen, o elige otro micrófono.",
       "micSilentWindows": "No se detecta sonido del micrófono. Comprueba que el micrófono no esté silenciado y que tenga permiso en Configuración > Privacidad y seguridad > Micrófono, o elige otra entrada.",
-      "micStoppedWindows": "No se detecta sonido del micrófono. Tu micrófono dejó de enviar audio. Comprueba que esté conectado o elige otra entrada."
+      "micStoppedWindows": "No se detecta sonido del micrófono. Tu micrófono dejó de enviar audio. Comprueba que esté conectado o elige otra entrada.",
+      "talkKeyUnsupported": "Usa una sola tecla: Opción, Opción derecha, Control, Fn, Mayúsculas derecha o F1 a F20. Las letras se escribirían mientras las mantienes, y Comando impediría que Control resalte.",
+      "dictationMicUnavailable": "No se pudo abrir el micrófono. Revisa el micrófono elegido en los ajustes de grabación de Clipy y el acceso al Micrófono en Ajustes del Sistema, Privacidad y seguridad.",
+      "talkKeyInUse": "Esa tecla ya la usa el otro tipo de grabación (Opción incluye Opción derecha). Elige otra tecla o quítala allí primero.",
+      "dictationMicUnavailableWindows": "No se pudo abrir el micrófono. Revisa el micrófono elegido en los ajustes de grabación de Clipy y que el acceso al micrófono esté activado en Configuración de Windows, Privacidad y seguridad, Micrófono.",
+      "talkKeyUnsupportedWindows": "Usa una sola tecla: Ctrl, Ctrl derecha, Mayús derecha o F1 a F20. Las letras se escribirían mientras las mantienes, Alt abre el menú de la app al soltarla y la tecla de Windows es para atajos de Windows como Win+H."
     }
   },
   "app": {
@@ -144,7 +163,8 @@
     "tabs": {
       "enhance": "Mejorar imagen",
       "video": "Video y audio",
-      "preferences": "Preferencias"
+      "preferences": "Preferencias",
+      "shortcuts": "Atajos"
     },
     "clipboardSubtitle": {
       "off": "Pega cualquier cosa que copiaste antes. Se queda en esta {device}.",
@@ -758,6 +778,7 @@
     "dontOpen": "No abrir automáticamente",
     "keyMoments": "Momentos clave",
     "transcript": "Transcripción",
+    "copyTranscript": "Copiar transcripción",
     "noSpeech": "No se reconoció ninguna voz.",
     "transcribing": "Transcribiendo…"
   },

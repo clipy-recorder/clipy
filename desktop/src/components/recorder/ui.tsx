@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { useTranslations } from "use-intl";
 
 export type IconName =
@@ -44,7 +44,10 @@ export type IconName =
   | "link"
   | "code"
   | "lines"
-  | "mail";
+  | "mail"
+  | "expand"
+  | "keyboard"
+  | "waveform";
 
 export function Icon({ name, size = 20, className }: { name: IconName; size?: number; className?: string }) {
   const shared = {
@@ -144,6 +147,12 @@ export function Icon({ name, size = 20, className }: { name: IconName; size?: nu
       return <svg {...shared}><rect x="3" y="5" width="18" height="14" rx="2" /><path d="m4 7 8 6 8-6" /></svg>;
     case "crown":
       return <svg {...shared}><path d="M11.6 3.3a.5.5 0 0 1 .8 0l2.9 4.4a1 1 0 0 0 1.5.2l3.6-3.1a.5.5 0 0 1 .8.5l-2.6 9.9a1 1 0 0 1-1 .8H6.4a1 1 0 0 1-1-.8L2.8 5.3a.5.5 0 0 1 .8-.5l3.6 3.1a1 1 0 0 0 1.5-.2z" /><path d="M5 21h14" /></svg>;
+    case "expand":
+      return <svg {...shared}><path d="M14 4h6v6" /><path d="M20 4l-6 6" /><path d="M10 20H4v-6" /><path d="M4 20l6-6" /></svg>;
+    case "keyboard":
+      return <svg {...shared}><rect x="2.5" y="6" width="19" height="12" rx="2" /><path d="M6.5 10h1" /><path d="M10.5 10h1" /><path d="M14.5 10h1" /><path d="M7.5 14h9" /></svg>;
+    case "waveform":
+      return <svg {...shared}><path d="M4 10v4" /><path d="M8 7v10" /><path d="M12 4v16" /><path d="M16 8v8" /><path d="M20 11v2" /></svg>;
     case "sparkle":
       return <svg {...shared}><path d="M11 3l1.9 5.1L18 10l-5.1 1.9L11 17l-1.9-5.1L4 10l5.1-1.9z" /><path d="M18.5 15l.8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8z" /></svg>;
   }
@@ -273,7 +282,7 @@ export function SettingRow({
   disabled,
 }: {
   icon?: IconName;
-  title: string;
+  title: ReactNode;
   subtitle?: string;
   trailing?: ReactNode;
   children?: ReactNode;
@@ -332,30 +341,86 @@ export function Tabs<T extends string>({
   onChange: (v: T) => void;
 }) {
   const index = Math.max(0, tabs.findIndex((t) => t.value === value));
+  // Up to three tabs share the width equally. Four (Settings) are too wide
+  // for equal shares at 340px, so each takes its label's width plus a gap,
+  // and the indicator is placed under the measured tab.
+  const compact = tabs.length > 3;
+  const buttons = useRef<Array<HTMLButtonElement | null>>([]);
+  const [bar, setBar] = useState<{ left: number; width: number } | null>(null);
+  useLayoutEffect(() => {
+    if (!compact) return;
+    const measure = () => {
+      const el = buttons.current[index];
+      if (el) setBar({ left: el.offsetLeft, width: el.offsetWidth });
+    };
+    measure();
+    // Fonts load after the first paint and change the label widths.
+    void document.fonts?.ready.then(measure);
+    window.addEventListener("resize", measure);
+    return () => window.removeEventListener("resize", measure);
+  }, [compact, index, tabs]);
+  // Five tabs (Settings) can be wider than the popover, so the compact row
+  // scrolls sideways, keeps the selected tab in view, and fades the edge
+  // that has more tabs past it.
+  const row = useRef<HTMLDivElement | null>(null);
+  const [overflow, setOverflow] = useState({ left: false, right: false });
+  const readOverflow = () => {
+    const el = row.current;
+    if (!el) return;
+    const left = el.scrollLeft > 1;
+    const right = el.scrollLeft + el.clientWidth < el.scrollWidth - 1;
+    setOverflow((prev) => (prev.left === left && prev.right === right ? prev : { left, right }));
+  };
+  useLayoutEffect(() => {
+    if (!compact) return;
+    buttons.current[index]?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+    readOverflow();
+    void document.fonts?.ready.then(readOverflow);
+    window.addEventListener("resize", readOverflow);
+    return () => window.removeEventListener("resize", readOverflow);
+  }, [compact, index]);
+  const fade = `linear-gradient(to right, ${overflow.left ? "transparent, black 28px" : "black"}, ${overflow.right ? "black calc(100% - 28px), transparent" : "black"})`;
   const width = 100 / tabs.length;
   return (
-    <div className="relative mx-5 shrink-0 border-b border-subtle">
-      <div className="flex" role="tablist">
-        {tabs.map((tab) => (
+    <div
+      ref={row}
+      onScroll={compact ? readOverflow : undefined}
+      style={compact && (overflow.left || overflow.right) ? { maskImage: fade, WebkitMaskImage: fade } : undefined}
+      className={`mx-5 shrink-0 border-b border-subtle ${compact ? "clipy-tab-scroll overflow-x-auto" : "relative"}`}
+    >
+      <div className={compact ? "relative flex w-max min-w-full justify-between gap-4" : "flex"} role="tablist">
+        {tabs.map((tab, i) => (
           <button
             key={tab.value}
+            ref={(el) => {
+              buttons.current[i] = el;
+            }}
             type="button"
             role="tab"
             aria-selected={tab.value === value}
             onClick={() => onChange(tab.value)}
-            className={`flex-1 whitespace-nowrap pb-3 pt-2 text-[15px] font-semibold transition-colors ${
+            className={`${compact ? "flex-none text-[13px]" : "flex-1 text-[15px]"} whitespace-nowrap pb-3 pt-2 font-semibold transition-colors ${
               tab.value === value ? "text-ink-text" : "text-ink-secondary hover:text-ink-text"
             }`}
           >
             {tab.label}
           </button>
         ))}
+        {compact && (
+          <span
+            aria-hidden="true"
+            className="absolute bottom-0 left-0 h-[3px] rounded-full bg-flash-500 transition-transform duration-200 ease-out"
+            style={{ width: bar?.width ?? 0, transform: `translateX(${bar?.left ?? 0}px)` }}
+          />
+        )}
       </div>
-      <span
-        aria-hidden="true"
-        className="absolute bottom-[-1px] h-[3px] rounded-full bg-flash-500 transition-transform duration-200 ease-out"
-        style={{ width: `${width}%`, transform: `translateX(${index * 100}%)` }}
-      />
+      {!compact && (
+        <span
+          aria-hidden="true"
+          className="absolute bottom-[-1px] left-0 h-[3px] rounded-full bg-flash-500 transition-transform duration-200 ease-out"
+          style={{ width: `${width}%`, transform: `translateX(${index * 100}%)` }}
+        />
+      )}
     </div>
   );
 }
