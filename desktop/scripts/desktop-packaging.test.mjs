@@ -226,7 +226,7 @@ function sherpaFixture(t) {
   const archives = path.join(root, "archives");
   mkdirSync(archives);
   // The real staging script; only host detection is substituted.
-  const run = (platform, archiveDir = archives) => spawnSync(process.execPath, [
+  const run = (platform, archiveDir = archives, extraEnv = {}) => spawnSync(process.execPath, [
     "--input-type=module", "-e",
     `import { syncBuiltinESMExports } from 'node:module';
      Object.defineProperty(process, 'platform', { value: ${JSON.stringify(platform)} });
@@ -236,7 +236,7 @@ function sherpaFixture(t) {
      catch (error) { console.error(error.message); process.exit(1); }`,
   ], {
     cwd: root,
-    env: { ...process.env, SHERPA_ONNX_ARCHIVE_DIR: archiveDir, CARGO_TARGET_DIR: "" },
+    env: { ...process.env, SHERPA_ONNX_ARCHIVE_DIR: archiveDir, CARGO_TARGET_DIR: "", ...extraEnv },
     encoding: "utf8",
   });
   return { root, archives, run };
@@ -280,4 +280,22 @@ test("sherpa-onnx staging verifies, scrubs the build cache and stages two DLLs",
   assert.deepEqual(readdirSync(path.join(root, "src-tauri/sherpa-bin")).sort(), staged.dlls);
   assert.equal(existsSync(path.join(cache, SHERPA_ARCHIVE)), false, "unverified cached archive removed");
   assert.equal(existsSync(path.join(cache, stem)), false, "copy unpacked from it removed");
+});
+
+test("Windows sherpa staging uses System32 tar when PATH contains another tar", {
+  skip: process.platform !== "win32" || !realArchives || !existsSync(path.join(realArchives ?? "", SHERPA_ARCHIVE)),
+}, (t) => {
+  const { root, run } = sherpaFixture(t);
+  const decoyDir = path.join(root, "decoy-bin");
+  mkdirSync(decoyDir);
+  const systemRoot = process.env.SystemRoot || "C:\\Windows";
+  copyFileSync(path.join(systemRoot, "System32", "where.exe"), path.join(decoyDir, "tar.exe"));
+  const pathKey = Object.keys(process.env).find((key) => key.toLowerCase() === "path") ?? "PATH";
+  const result = run("win32", realArchives, {
+    [pathKey]: [decoyDir, process.env[pathKey]].filter(Boolean).join(path.delimiter),
+  });
+  assert.equal(result.status, 0, result.stderr);
+  const staged = JSON.parse(result.stdout.trim().split("\n").at(-1));
+  assert.deepEqual(staged.dlls, ["onnxruntime.dll", "sherpa-onnx-c-api.dll"]);
+  assert.deepEqual(readdirSync(path.join(root, "src-tauri/sherpa-bin")).sort(), staged.dlls);
 });

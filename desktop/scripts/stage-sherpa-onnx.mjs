@@ -94,11 +94,19 @@ async function scrubBuildCache(targetDir) {
   }
 }
 
+function tarCommand() {
+  if (platform === "win32") {
+    const systemTar = path.join(env.SystemRoot || "C:\\Windows", "System32", "tar.exe");
+    if (existsSync(systemTar)) return systemTar;
+  }
+  return "tar";
+}
+
 function extractDlls(archive, destDir, targetDir) {
   const temp = mkdtempSync(path.join(targetDir, ".sherpa-extract-"));
   try {
     const members = DLLS.map((dll) => `${STEM}/lib/${dll}`);
-    const result = spawnSync("tar", ["-xjf", archive, "-C", temp, ...members], { encoding: "utf8" });
+    const result = spawnSync(tarCommand(), ["-xjf", archive, "-C", temp, ...members], { encoding: "utf8" });
     if (result.status !== 0) {
       throw new Error(`could not unpack ${ARCHIVE}: ${result.stderr || result.error}`);
     }

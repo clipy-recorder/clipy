@@ -186,6 +186,11 @@ jobs:
           if (-not $line) { throw "stage-sherpa-onnx.mjs did not print SHERPA_ONNX_ARCHIVE_DIR" }
           $line | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
+      - name: Packaging tests
+        run: |
+          $env:SHERPA_ONNX_TEST_ARCHIVE_DIR = $env:SHERPA_ONNX_ARCHIVE_DIR
+          node --test scripts/desktop-packaging.test.mjs scripts/speech-permissions.test.mjs
+
       - name: Cargo check
         working-directory: desktop/src-tauri
         run: cargo check --locked
