@@ -643,6 +643,27 @@ export function listLocalRecordings(): Promise<LocalRecordingProgressDto[]> {
   return invoke<LocalRecordingProgressDto[]>("list_local_recordings");
 }
 
+export type LocalSearchMatchType =
+  | "title"
+  | "description"
+  | "metadata"
+  | "key_moment"
+  | "transcript";
+
+export interface LocalSearchResultDto {
+  recordingId: string;
+  recordingTitle: string;
+  matchType: LocalSearchMatchType;
+  matchedText: string;
+  snippet: string;
+  timestampMs: number | null;
+  relevanceScore: number;
+}
+
+export function searchLocalRecordings(query: string): Promise<LocalSearchResultDto[]> {
+  return invoke<LocalSearchResultDto[]>("search_local_recordings", { query });
+}
+
 export function onWebcamStart(handler: (deviceId: string | null) => void): Promise<UnlistenFn> {
   return listenIfAvailable<string | null>("webcam-start", (event) => handler(event.payload ?? null));
 }
@@ -2122,8 +2143,19 @@ export function readLocalRecording(id: string): Promise<LocalRecordingDto> {
   return invoke<LocalRecordingDto>("read_local_recording", { id });
 }
 
-export function showLocalViewer(id: string): Promise<void> {
-  return invoke<void>("show_local_viewer", { id });
+export interface LocalViewerSeekDto {
+  recordingId: string;
+  timestampMs: number;
+}
+
+export function showLocalViewer(id: string, timestampMs?: number): Promise<void> {
+  return invoke<void>("show_local_viewer", { id, timestampMs: timestampMs ?? null });
+}
+
+export function onLocalViewerSeek(
+  handler: (seek: LocalViewerSeekDto) => void,
+): Promise<UnlistenFn> {
+  return listenIfAvailable<LocalViewerSeekDto>("local-viewer-seek", ({ payload }) => handler(payload));
 }
 
 export function revealLocalRecordingFile(path: string): Promise<void> {

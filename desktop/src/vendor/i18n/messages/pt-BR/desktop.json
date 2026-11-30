@@ -147,7 +147,23 @@
       "pitch": "Quer links que qualquer pessoa pode assistir, IA sem chaves para gerenciar e espaços de equipe? Isso é o app completo {fullApp}, um download separado.",
       "button": "Baixar o {fullApp}"
     },
-    "empty": "Ainda não há gravações locais"
+    "empty": "Ainda não há gravações locais",
+    "search": {
+      "label": "Pesquisar gravações locais",
+      "placeholder": "Pesquisar gravações",
+      "clear": "Limpar pesquisa",
+      "hint": "Pesquise títulos, descrições, transcrições e momentos importantes neste dispositivo.",
+      "searching": "Pesquisando gravações locais…",
+      "noResults": "Nenhum resultado encontrado. Tente outra pesquisa.",
+      "matchCount": "{count, plural, one {# resultado} other {# resultados}}",
+      "recordingMatchCount": "{count, plural, one {# resultado} other {# resultados}}",
+      "openMatch": "Abrir {recording} — {match}",
+      "title": "Título",
+      "description": "Descrição",
+      "metadata": "Detalhes da gravação",
+      "keyMoment": "Momento importante",
+      "transcript": "Transcrição"
+    }
   },
   "whatsNewCard": {
     "updatedTo": "Atualizado para {version}",

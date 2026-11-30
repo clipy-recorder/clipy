@@ -6,7 +6,7 @@ use anyhow::{bail, Context, Result};
 use serde::Serialize;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
-use tauri::{AppHandle, Manager, Runtime, WebviewUrl, WebviewWindowBuilder};
+use tauri::{AppHandle, Emitter, Manager, Runtime, WebviewUrl, WebviewWindowBuilder};
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -101,7 +101,7 @@ pub fn read<R: Runtime>(app: &AppHandle<R>, id: &str) -> Result<LocalRecordingDt
 }
 
 pub fn show<R: Runtime>(app: &AppHandle<R>, id: &str) -> Result<()> {
-    open_window(app, id, false)
+    open_window(app, id, false, None)
 }
 
 /// Opened by the app itself when processing finished, rather than by the
@@ -109,24 +109,52 @@ pub fn show<R: Runtime>(app: &AppHandle<R>, id: &str) -> Result<()> {
 /// strip on a window the user asked for would be offering to turn off
 /// something they did not experience.
 pub fn show_automatically<R: Runtime>(app: &AppHandle<R>, id: &str) -> Result<()> {
-    open_window(app, id, true)
+    open_window(app, id, true, None)
 }
 
-fn open_window<R: Runtime>(app: &AppHandle<R>, id: &str, automatic: bool) -> Result<()> {
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LocalViewerSeek {
+    recording_id: String,
+    timestamp_ms: u64,
+}
+
+fn open_window<R: Runtime>(
+    app: &AppHandle<R>,
+    id: &str,
+    automatic: bool,
+    requested_timestamp_ms: Option<i64>,
+) -> Result<()> {
     // Validates the id and confirms the folder exists before a window opens.
-    read(app, id)?;
+    let recording = read(app, id)?;
+    let timestamp_ms = requested_timestamp_ms
+        .and_then(|timestamp| u64::try_from(timestamp).ok())
+        .filter(|timestamp| recording.duration_ms == 0 || *timestamp <= recording.duration_ms);
     let label = format!("viewer-{id}");
     if let Some(window) = app.get_webview_window(&label) {
         window.show()?;
         window.unminimize().ok();
         window.set_focus()?;
+        if let Some(timestamp_ms) = timestamp_ms {
+            app.emit_to(
+                label.as_str(),
+                "local-viewer-seek",
+                LocalViewerSeek {
+                    recording_id: id.to_string(),
+                    timestamp_ms,
+                },
+            )?;
+        }
         return Ok(());
     }
     let auto = if automatic { "&auto=1" } else { "" };
+    let timestamp = timestamp_ms
+        .map(|timestamp| format!("&timestampMs={timestamp}"))
+        .unwrap_or_default();
     let window = WebviewWindowBuilder::new(
         app,
         &label,
-        WebviewUrl::App(format!("index.html#viewer?id={id}{auto}").into()),
+        WebviewUrl::App(format!("index.html#viewer?id={id}{auto}{timestamp}").into()),
     )
     .title(crate::i18n::t("windowTitles.localRecording"))
     .inner_size(1200.0, 780.0)
@@ -161,8 +189,12 @@ pub fn read_local_recording(app: AppHandle, id: String) -> Result<LocalRecording
 }
 
 #[tauri::command]
-pub fn show_local_viewer(app: AppHandle, id: String) -> Result<(), String> {
-    show(&app, &id).map_err(|e| format!("{e:#}"))
+pub fn show_local_viewer(
+    app: AppHandle,
+    id: String,
+    timestamp_ms: Option<i64>,
+) -> Result<(), String> {
+    open_window(&app, &id, false, timestamp_ms).map_err(|e| format!("{e:#}"))
 }
 
 #[tauri::command]

@@ -147,7 +147,23 @@
       "pitch": "¿Quieres enlaces que cualquiera pueda ver, IA sin claves que gestionar y espacios de equipo? Eso es la app completa de {fullApp}, una descarga aparte.",
       "button": "Descargar {fullApp}"
     },
-    "empty": "Todavía no hay grabaciones locales"
+    "empty": "Todavía no hay grabaciones locales",
+    "search": {
+      "label": "Buscar grabaciones locales",
+      "placeholder": "Buscar grabaciones",
+      "clear": "Borrar búsqueda",
+      "hint": "Busca títulos, descripciones, transcripciones y momentos clave en este dispositivo.",
+      "searching": "Buscando grabaciones locales…",
+      "noResults": "No se encontraron coincidencias. Prueba otra búsqueda.",
+      "matchCount": "{count, plural, one {# coincidencia} other {# coincidencias}}",
+      "recordingMatchCount": "{count, plural, one {# coincidencia} other {# coincidencias}}",
+      "openMatch": "Abrir {recording} — {match}",
+      "title": "Título",
+      "description": "Descripción",
+      "metadata": "Detalles de la grabación",
+      "keyMoment": "Momento clave",
+      "transcript": "Transcripción"
+    }
   },
   "whatsNewCard": {
     "updatedTo": "Actualizado a {version}",

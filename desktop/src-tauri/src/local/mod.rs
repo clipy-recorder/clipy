@@ -17,6 +17,7 @@ pub mod live_stt;
 mod media;
 /// Local edition: the settings commands of `settings-api.ts`.
 pub mod settings;
+pub mod search;
 pub mod viewer;
 
 /// What the UI calls this machine.
@@ -363,8 +364,37 @@ pub(super) fn root<R: Runtime>(app: &AppHandle<R>) -> Result<PathBuf> {
 }
 
 pub fn directory<R: Runtime>(app: &AppHandle<R>, id: &str) -> Result<PathBuf> {
+    directory_in_root(&root(app)?, id)
+}
+
+pub(super) fn directory_in_root(root: &Path, id: &str) -> Result<PathBuf> {
     uuid::Uuid::parse_str(id).context("Invalid local recording id")?;
-    Ok(root(app)?.join(id))
+    Ok(root.join(id))
+}
+
+pub(super) fn recording_directories(root: &Path) -> Result<Vec<PathBuf>> {
+    if !root.try_exists()? {
+        return Ok(Vec::new());
+    }
+
+    let mut directories = Vec::new();
+    for entry in std::fs::read_dir(root)? {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(error) => {
+                tracing::warn!("could not read local recording directory entry: {error}");
+                continue;
+            }
+        };
+        match entry.file_type() {
+            Ok(file_type) if file_type.is_dir() => directories.push(entry.path()),
+            Ok(_) => {}
+            Err(error) => {
+                tracing::warn!("could not inspect local recording directory entry: {error}");
+            }
+        }
+    }
+    Ok(directories)
 }
 
 fn write_json(path: &Path, value: &impl Serialize) -> Result<()> {
@@ -2232,15 +2262,8 @@ fn scan_local_recordings(
     now_ms: u64,
     trash: &dyn Fn(&Path) -> Result<()>,
 ) -> Result<Vec<Status>> {
-    if !root.exists() {
-        return Ok(Vec::new());
-    }
     let mut rows = Vec::new();
-    for entry in std::fs::read_dir(root)? {
-        let Ok(entry) = entry else {
-            continue;
-        };
-        let dir = entry.path();
+    for dir in recording_directories(root)? {
         let Ok(bytes) = std::fs::read(dir.join("status.json")) else {
             continue;
         };

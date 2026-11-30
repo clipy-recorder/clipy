@@ -147,7 +147,23 @@
       "pitch": "想要任何人都能观看的分享链接、无需管理密钥的 AI 和团队工作区？那是完整版 {fullApp} 应用，需要单独下载。",
       "button": "获取 {fullApp}"
     },
-    "empty": "还没有本地录制"
+    "empty": "还没有本地录制",
+    "search": {
+      "label": "搜索本地录制",
+      "placeholder": "搜索录制",
+      "clear": "清除搜索",
+      "hint": "搜索此设备上的标题、描述、转录文本和关键时刻。",
+      "searching": "正在搜索本地录制…",
+      "noResults": "没有找到匹配项。请尝试其他搜索。",
+      "matchCount": "{count, plural, other {# 个匹配项}}",
+      "recordingMatchCount": "{count, plural, other {# 个匹配项}}",
+      "openMatch": "打开 {recording} — {match}",
+      "title": "标题",
+      "description": "描述",
+      "metadata": "录制详情",
+      "keyMoment": "关键时刻",
+      "transcript": "转录文本"
+    }
   },
   "whatsNewCard": {
     "updatedTo": "已更新到 {version}",

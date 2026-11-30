@@ -147,7 +147,23 @@
       "pitch": "誰でも視聴できる共有リンク、キー管理不要の AI、チームのワークスペースが必要ですか？それは完全版の {fullApp} アプリで、別途ダウンロードできます。",
       "button": "{fullApp} を入手"
     },
-    "empty": "ローカル録画はまだありません"
+    "empty": "ローカル録画はまだありません",
+    "search": {
+      "label": "ローカル録画を検索",
+      "placeholder": "録画を検索",
+      "clear": "検索をクリア",
+      "hint": "このデバイスのタイトル、説明、文字起こし、重要な場面を検索します。",
+      "searching": "ローカル録画を検索中…",
+      "noResults": "一致する結果がありません。別の語句で検索してください。",
+      "matchCount": "{count, plural, other {# 件の一致}}",
+      "recordingMatchCount": "{count, plural, other {# 件の一致}}",
+      "openMatch": "{recording} を開く — {match}",
+      "title": "タイトル",
+      "description": "説明",
+      "metadata": "録画の詳細",
+      "keyMoment": "重要な場面",
+      "transcript": "文字起こし"
+    }
   },
   "whatsNewCard": {
     "updatedTo": "{version} にアップデートしました",

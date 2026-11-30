@@ -5,6 +5,7 @@ import { useLocale, useTranslations } from "use-intl";
 import { ClipyWordmark } from "../components/ClipyWordmark";
 import { groupTranscriptLines } from "../lib/transcriptLines";
 import {
+  onLocalViewerSeek,
   readLocalRecording,
   revealLocalRecordingFile,
   updateOpenLocalArec,
@@ -34,6 +35,12 @@ export default function Viewer() {
   const locale = useLocale();
   const params = useMemo(() => new URLSearchParams(window.location.hash.split("?")[1] ?? ""), []);
   const id = useMemo(() => params.get("id") ?? "", [params]);
+  const initialTimestampMs = useMemo(() => {
+    const value = params.get("timestampMs");
+    if (value === null || !/^\d+$/u.test(value)) return null;
+    const timestamp = Number(value);
+    return Number.isSafeInteger(timestamp) ? timestamp : null;
+  }, [params]);
   // Set only when Clipy opened this window itself, so the offer to stop
   // doing that appears exactly where the behaviour was just experienced.
   const openedAutomatically = useMemo(() => params.get("auto") === "1", [params]);
@@ -44,6 +51,7 @@ export default function Viewer() {
   const [transcriptCopied, setTranscriptCopied] = useState(false);
   const [autoOpen, setAutoOpen] = useState<"on" | "turningOff" | "off" | "dismissed">("on");
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const pendingSearchTimestampMsRef = useRef<number | null>(initialTimestampMs);
   const transcriptContainerRef = useRef<HTMLDivElement | null>(null);
   const activeLineRef = useRef<HTMLButtonElement | null>(null);
   const pauseAutoScrollUntilRef = useRef<number>(0);
@@ -52,6 +60,28 @@ export default function Viewer() {
 
   const handleUserScrollIntent = useCallback(() => {
     pauseAutoScrollUntilRef.current = Date.now() + PAUSE_DURATION_MS;
+  }, []);
+
+  const applyPendingSearchSeek = useCallback(() => {
+    const timestampMs = pendingSearchTimestampMsRef.current;
+    const video = videoRef.current;
+    if (timestampMs === null || !video || video.readyState < 1) return;
+
+    const timestampSeconds = timestampMs / 1000;
+    if (!Number.isFinite(video.duration) || video.duration < 0 || timestampSeconds > video.duration) {
+      pendingSearchTimestampMsRef.current = null;
+      return;
+    }
+
+    try {
+      video.currentTime = timestampSeconds;
+      pendingSearchTimestampMsRef.current = null;
+      setPosition(timestampMs);
+      void video.play().catch(() => {});
+    } catch (error) {
+      pendingSearchTimestampMsRef.current = null;
+      console.warn("Unable to seek to the local search result", error);
+    }
   }, []);
 
   // Apple's on-device recognizer hands back one segment per word, so the raw
@@ -79,6 +109,38 @@ export default function Viewer() {
       disposed = true;
     };
   }, [id]);
+
+  useEffect(() => {
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    void onLocalViewerSeek(({ recordingId, timestampMs }) => {
+      if (
+        recordingId !== id ||
+        !Number.isSafeInteger(timestampMs) ||
+        timestampMs < 0
+      ) {
+        return;
+      }
+      pendingSearchTimestampMsRef.current = timestampMs;
+      applyPendingSearchSeek();
+    })
+      .then((stopListening) => {
+        if (disposed) stopListening();
+        else unlisten = stopListening;
+      })
+      .catch((error) => {
+        console.error("Unable to listen for local Viewer navigation", error);
+      });
+
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, [applyPendingSearchSeek, id]);
+
+  useEffect(() => {
+    if (recording) applyPendingSearchSeek();
+  }, [applyPendingSearchSeek, recording]);
 
   // Reset auto-scroll cooldown when switching recordings.
   useEffect(() => {
@@ -222,6 +284,7 @@ export default function Viewer() {
             src={convertFileSrc(recording.videoPath)}
             controls
             playsInline
+            onLoadedMetadata={applyPendingSearchSeek}
             onTimeUpdate={(e) => setPosition(e.currentTarget.currentTime * 1000)}
             className="h-full w-full rounded-xl bg-black object-contain"
           />

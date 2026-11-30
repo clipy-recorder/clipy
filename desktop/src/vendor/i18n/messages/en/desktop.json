@@ -209,7 +209,23 @@
         "releasesHint": "New versions of Clipy Local"
       }
     },
-    "empty": "No local recordings yet"
+    "empty": "No local recordings yet",
+    "search": {
+      "label": "Search local recordings",
+      "placeholder": "Search recordings",
+      "clear": "Clear search",
+      "hint": "Search titles, descriptions, transcripts, and key moments on this device.",
+      "searching": "Searching local recordings…",
+      "noResults": "No matches found. Try another search.",
+      "matchCount": "{count, plural, one {# match} other {# matches}}",
+      "recordingMatchCount": "{count, plural, one {# match} other {# matches}}",
+      "openMatch": "Open {recording} — {match}",
+      "title": "Title",
+      "description": "Description",
+      "metadata": "Recording details",
+      "keyMoment": "Key moment",
+      "transcript": "Transcript"
+    }
   },
   "whatsNewCard": {
     "updatedTo": "Updated to {version}",

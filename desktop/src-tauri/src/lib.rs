@@ -166,6 +166,7 @@ pub fn run() {
         // `rec`". None of these need the app handle.
         .manage(recording::RecordingController::new(cfg.api_base.clone()))
         .manage(local::LocalState::default())
+        .manage(local::search::SearchState::default())
         .manage(entitlement::EntitlementState::default())
         .manage(cfg)
         // Single-instance must come first so a second launch (e.g. via the
@@ -378,6 +379,7 @@ pub fn run() {
             commands::start_recording,
             local::local_setup,
             local::list_local_recordings,
+            local::search::search_local_recordings,
             local::retry_local_recording,
             local::open_local_recording,
             local::viewer::read_local_recording,

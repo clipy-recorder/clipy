@@ -4,6 +4,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { useFormatter, useTranslations } from "use-intl";
 import { deviceName, isWindows } from "../lib/platform";
 import { LOCAL_EDITION } from "../lib/edition";
+import LocalRecordingSearch from "./LocalRecordingSearch";
 
 type LocalRecording = {
   id: string;
@@ -49,6 +50,7 @@ export default function LocalModePanel({ signedIn, listAll = false }: { signedIn
   const [recordings, setRecordings] = useState<LocalRecording[]>([]);
   const [showAll, setShowAll] = useState(listAll);
   const [loaded, setLoaded] = useState(false);
+  const [searchActive, setSearchActive] = useState(false);
   const [copiedPath, setCopiedPath] = useState<string | null>(null);
   const [confirmingId, setConfirmingId] = useState<string | null>(null);
   const refreshSeq = useRef(0);
@@ -130,9 +132,7 @@ export default function LocalModePanel({ signedIn, listAll = false }: { signedIn
       </div>
     </div>
   );
-  if (signedIn && !error && recordings.length === 0) {
-    return listAll && loaded ? <p className="px-1 py-6 text-center text-[13px] text-ink-secondary">{t("empty")}</p> : null;
-  }
+  if (signedIn && !error && recordings.length === 0 && !listAll) return null;
 
   return (
     <section aria-label={t("sectionLabel")} className="mx-3.5 mt-2 space-y-2 rounded-lg border border-subtle bg-row p-2.5 text-[11px] text-ink-secondary">
@@ -142,7 +142,11 @@ export default function LocalModePanel({ signedIn, listAll = false }: { signedIn
       {recordings.length > 0 && <p className="text-ink-secondary">{t("totalOnDevice", { size: formatBytes(total), device: deviceName, days: RETENTION_DAYS })}</p>}
       {/* Windows has no on-device speech engine: say where the audio goes. */}
       {!LOCAL_EDITION && isWindows && <p className="text-ink-secondary">{t("windowsAudio")}</p>}
-      {listAll && recordings.map(recordingCard)}
+      {listAll && <LocalRecordingSearch onActiveChange={setSearchActive} />}
+      {listAll && !searchActive && recordings.length === 0 && loaded && (
+        <p className="px-1 py-4 text-center text-[13px] text-ink-secondary">{t("empty")}</p>
+      )}
+      {listAll && !searchActive && recordings.map(recordingCard)}
       {!listAll && recordings[0] && recordingCard(recordings[0])}
       {!listAll && recordings.length > 1 && <button type="button" className="text-flash-600" aria-expanded={showAll} onClick={() => setShowAll(!showAll)}>{showAll ? t("hidePrevious") : t("previous", { count: recordings.length - 1 })}</button>}
       {!listAll && showAll && <div className="max-h-40 space-y-2 overflow-y-auto">{recordings.slice(1).map(recordingCard)}</div>}
