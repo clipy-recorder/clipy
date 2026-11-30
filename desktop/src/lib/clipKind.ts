@@ -9,18 +9,36 @@ import { englishT, type DesktopT } from "./messages";
 export type ClipKind = "image" | "color" | "link" | "email" | "code" | "text";
 
 /** The kind's label on a row, e.g. "Link" (`clipboard.kinds`). */
+
+
 export function clipKindLabel(kind: ClipKind, t: DesktopT = englishT): string {
   return t(`clipboard.kinds.${kind}`);
 }
-
 const HEX_COLOR = /^#(?:[0-9a-f]{3}|[0-9a-f]{4}|[0-9a-f]{6}|[0-9a-f]{8})$/i;
-const CSS_COLOR = /^(?:rgba?|hsla?)\(\s*[\d.%\s,/]+\)$/i;
+const CSS_COLOR = /^(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color|color-mix)\(.+\)$/is;
 const LINK = /^https?:\/\/[^\s]+$/i;
 const EMAIL = /^[^\s@]+@[^\s@]+\.[a-z]{2,}$/i;
 // A shell command, or text with the punctuation code is made of. Prose has
 // commas and full stops, rarely braces, semicolons at line ends or `=>`.
 const SHELL = /^(?:\$\s*)?(?:pnpm|npm|npx|yarn|git|cd|ls|cat|curl|brew|cargo|docker|kubectl|ssh|sudo|python3?|node)\s/;
 const CODE_MARKS = /[{}]|;\s*$|=>|\(\)|^\s*(?:const|let|var|function|import|export|return|def|class|fn|pub|SELECT|select)\b|<\/?[a-z][\w-]*[\s>]/m;
+
+/** Validates standalone CSS colours using the webview's CSS parser. */
+function isValidCssColor(text: string): boolean {
+  if (!CSS_COLOR.test(text)) return false;
+
+  // Reject context-dependent colours that require CSS variables.
+  if (/\bvar\s*\(/i.test(text)) return false;
+
+  if (
+    typeof CSS === "undefined" ||
+    typeof CSS.supports !== "function"
+  ) {
+    return false;
+  }
+
+  return CSS.supports("color", text);
+}
 
 export function clipKind(entry: Pick<ClipEntryDto, "text" | "image">): ClipKind {
   if (entry.image) return "image";
@@ -31,7 +49,7 @@ export function clipKind(entry: Pick<ClipEntryDto, "text" | "image">): ClipKind 
     if (LINK.test(text)) return "link";
     if (EMAIL.test(text)) return "email";
   }
-  if (CSS_COLOR.test(text)) return "color";
+  if (isValidCssColor(text)) return "color";
   if (SHELL.test(text) || CODE_MARKS.test(text)) return "code";
   return "text";
 }

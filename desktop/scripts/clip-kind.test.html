@@ -1,0 +1,81 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>Clipboard Colour Regression Tests</title>
+</head>
+<body>
+  <h1>Clipboard Colour Regression Tests</h1>
+  <pre id="results"></pre>
+
+  <script type="module">
+    import { clipKind, clipSwatch } from "../src/lib/clipKind.ts";
+
+    const cases = [
+      ["#ff8800", "color"],
+      ["#abc", "color"],
+      ["#abcd", "color"],
+      ["#11223344", "color"],
+      ["rgb(255, 0, 0)", "color"],
+      ["rgba(255, 0, 0, 0.5)", "color"],
+      ["hsl(120deg 50% 50%)", "color"],
+      ["hwb(120 20% 30%)", "color"],
+      ["lab(50% 40 30)", "color"],
+      ["lch(50% 40 30)", "color"],
+      ["oklab(0.6 0.1 0.1)", "color"],
+      ["oklch(0.637 0.237 25.331)", "color"],
+      ["color(display-p3 1 0.5 0)", "color"],
+      ["color-mix(in srgb, red, blue)", "color"],
+      ["rgb(1,2)", "text"],
+      ["rgba(,,,)", "text"],
+      ["rgb(var(--unknown))", "text"],
+      ["#xyz", "text"],
+      ["Hello world", "text"],
+      ["https://github.com", "link"],
+      ["test@example.com", "email"],
+      ["git status", "code"],
+      ["", "text"],
+      ["  #ff8800  ", "color"]
+    ];
+
+    let passed = 0;
+    const results = [];
+
+    for (const [text, expected] of cases) {
+      const entry = { text, image: null };
+
+      const actual = clipKind(entry);
+      const swatch = clipSwatch(entry);
+
+      const expectedSwatch =
+        expected === "color" ? text.trim() : null;
+
+      const success =
+        actual === expected && swatch === expectedSwatch;
+
+      if (success) passed++;
+
+      results.push({
+        input: text,
+        expected,
+        actual,
+        result: success ? "PASS" : "FAIL"
+      });
+    }
+
+    console.table(results);
+
+    document.getElementById("results").textContent =
+      results.map(test =>
+        `${test.result}: ${JSON.stringify(test.input)}`
+      ).join("\n") +
+      `\n\nPassed: ${passed}/${cases.length}` +
+      `\nFailed: ${cases.length - passed}`;
+
+    if (passed !== cases.length) {
+      throw new Error("Clipboard regression tests failed");
+    }
+  </script>
+</body>
+</html>
