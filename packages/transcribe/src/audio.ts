@@ -220,36 +220,42 @@ export async function readWavInfo(path: string): Promise<WavInfo> {
   const fh = await open(path, "r");
   try {
     const head = Buffer.alloc(Math.min(size, 64 * 1024));
-    await fh.read(head, 0, head.length, 0);
-    if (head.toString("ascii", 0, 4) !== "RIFF" || head.toString("ascii", 8, 12) !== "WAVE") {
+    let totalRead = 0;
+    while (totalRead < head.length) {
+      const { bytesRead } = await fh.read(head, totalRead, head.length - totalRead, totalRead);
+      if (bytesRead === 0) break;
+      totalRead += bytesRead;
+    }
+    const header = head.subarray(0, totalRead);
+    if (header.toString("ascii", 0, 4) !== "RIFF" || header.toString("ascii", 8, 12) !== "WAVE") {
       throw new Error(`${path} is not a WAV file`);
     }
     let pos = 12;
     let fmt: { channels: number; sampleRate: number; bits: number } | null = null;
-    while (pos + 8 <= head.length) {
-      const id = head.toString("ascii", pos, pos + 4);
-      const len = head.readUInt32LE(pos + 4);
+    while (pos + 8 <= header.length) {
+      const id = header.toString("ascii", pos, pos + 4);
+      const len = header.readUInt32LE(pos + 4);
       const body = pos + 8;
       if (id === "fmt ") {
-        if (len < 16 || body + 16 > head.length || len > size - body) {
+        if (len < 16 || body + 16 > header.length || len > size - body) {
           throw new Error(`${path} has an incomplete WAV format chunk`);
         }
-        const format = head.readUInt16LE(body);
+        const format = header.readUInt16LE(body);
         let supportedPcm = format === 1;
         if (format === 0xfffe) {
-          if (len < 40 || body + 40 > head.length || len > size - body || head.readUInt16LE(body + 16) < 22) {
+          if (len < 40 || body + 40 > header.length || len > size - body || header.readUInt16LE(body + 16) < 22) {
             throw new Error(`${path} has an incomplete WAV extensible format chunk`);
           }
-          supportedPcm = head.subarray(body + 24, body + 40).equals(
+          supportedPcm = header.subarray(body + 24, body + 40).equals(
             Buffer.from([1, 0, 0, 0, 0, 0, 16, 0, 128, 0, 0, 170, 0, 56, 155, 113]),
           );
         }
         if (!supportedPcm) {
           throw new Error(`${path} uses unsupported WAV encoding format ${format}; only PCM is supported`);
         }
-        const channels = head.readUInt16LE(body + 2);
-        const sampleRate = head.readUInt32LE(body + 4);
-        const bits = head.readUInt16LE(body + 14);
+        const channels = header.readUInt16LE(body + 2);
+        const sampleRate = header.readUInt32LE(body + 4);
+        const bits = header.readUInt16LE(body + 14);
         if (channels === 0 || sampleRate === 0 || bits === 0) {
           throw new Error(`${path} has invalid WAV format information`);
         }
@@ -378,3 +384,4 @@ export function silenceThresholds(meanDb: number | null): { splitDb: number; ski
   const quiet = meanDb < QUIET_MEAN_DB;
   return { splitDb: quiet ? clamp(meanDb - 12, -70, -30) : -30, skipDb: clamp(meanDb - 30, -80, -50), quiet };
 }
+
