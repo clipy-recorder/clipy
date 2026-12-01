@@ -234,6 +234,11 @@ mod real {
         prompt_entries: Vec<String>,
         threads: i32,
         stop: Option<Arc<AtomicBool>>,
+        /// The language heard in the take's first piece with real speech. Later
+        /// pieces are decoded in it instead of guessing again, so one take
+        /// does not flip between languages or scripts. A decoder lives for
+        /// one take, so this never carries over to the next.
+        language: Option<CString>,
     }
 
     // SAFETY: created, used and freed on one worker thread; only moved there.
@@ -291,6 +296,7 @@ mod real {
                 prompt_entries: Vec::new(),
                 threads: threads.max(1),
                 stop: None,
+                language: None,
             };
             let words: &[String] = if super::WHISPER_DICTIONARY_PROMPT {
                 words
@@ -340,7 +346,10 @@ mod real {
                 params.print_timestamps = false;
                 params.suppress_blank = true;
                 params.suppress_nst = true;
-                params.language = c"auto".as_ptr();
+                params.language = self
+                    .language
+                    .as_deref()
+                    .map_or(c"auto".as_ptr(), |language| language.as_ptr());
                 params.detect_language = false;
                 // Carry the prompt into every window and size the text
                 // context to the prompt alone (see the module docs).
@@ -380,6 +389,15 @@ mod real {
                     None
                 };
                 let segments = tidy_segments(raw, &self.prompt_entries);
+                // Enough words to trust the guess: a stray "you" or
+                // "Thank you." from near silence must not set the language.
+                let heard: usize = segments.iter().map(|s| s.text.trim().chars().count()).sum();
+                if self.language.is_none() && heard >= 15 {
+                    self.language = lang
+                        .as_deref()
+                        .filter(|l| !l.is_empty())
+                        .and_then(|l| CString::new(l).ok());
+                }
                 drop(stop);
                 Ok(PieceAnswer {
                     text: segments

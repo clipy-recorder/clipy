@@ -96,6 +96,12 @@ pub fn transcribe_local_with_words(
     progress: &mut dyn FnMut(f64),
     cancel: &CancelToken,
 ) -> Result<Transcript> {
+    // Held for the whole run, so the model cannot be removed from under the
+    // engine; taken before the status, so a removal under way finishes first.
+    let _reading = crate::models::ModelInUse::new(
+        &model_status(model, model_dir).dir,
+        crate::models::ModelUse::Read,
+    );
     let status = model_status(model, model_dir);
     if !status.installed {
         let spec = model.spec();

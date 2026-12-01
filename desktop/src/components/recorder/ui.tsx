@@ -343,6 +343,18 @@ export function ScreenHeader({ title, onBack, trailing }: { title: string; onBac
   );
 }
 
+/** The tab a key moves to from tab `i`, or null when it is not a tab key. */
+export function tabKeyTarget(key: string, i: number, count: number, orientation: "horizontal" | "vertical"): number | null {
+  const [previous, next] = orientation === "vertical" ? ["ArrowUp", "ArrowDown"] : ["ArrowLeft", "ArrowRight"];
+  switch (key) {
+    case previous: return (i + count - 1) % count;
+    case next: return (i + 1) % count;
+    case "Home": return 0;
+    case "End": return count - 1;
+    default: return null;
+  }
+}
+
 /** Underlined tabs with a sliding indicator (the Effects / Settings tabs). */
 export function Tabs<T extends string>({
   tabs,
@@ -422,14 +434,8 @@ export function Tabs<T extends string>({
             aria-controls={panelId}
             tabIndex={tab.value === value ? 0 : -1}
             onKeyDown={(event) => {
-              let next: number;
-              switch (event.key) {
-                case "ArrowLeft": next = (i + tabs.length - 1) % tabs.length; break;
-                case "ArrowRight": next = (i + 1) % tabs.length; break;
-                case "Home": next = 0; break;
-                case "End": next = tabs.length - 1; break;
-                default: return;
-              }
+              const next = tabKeyTarget(event.key, i, tabs.length, "horizontal");
+              if (next === null) return;
               event.preventDefault();
               buttons.current[next]?.focus();
               onChange(tabs[next].value);

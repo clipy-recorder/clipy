@@ -30,6 +30,7 @@ import PasteFallback from "./routes/PasteFallback";
 import LearnedToast from "./routes/LearnedToast";
 import ScreenshotEditor from "./routes/ScreenshotEditor";
 import Viewer from "./routes/Viewer";
+import Library from "./routes/Library";
 import CursorTarget from "./routes/CursorTarget";
 import CursorTrail from "./routes/CursorTrail";
 import DictationPill from "./routes/DictationPill";
@@ -95,6 +96,7 @@ function AppRoutes() {
     hash === "#dictionary-toast" ||
     hash === "#screenshot-editor" ||
     hash.startsWith("#viewer") ||
+    hash.startsWith("#library") ||
     hash.startsWith("#studio");
 
   useEffect(() => {
@@ -197,6 +199,7 @@ function AppRoutes() {
   if (hash === "#dictionary-toast") return <LearnedToast />;
   if (hash === "#screenshot-editor") return <ScreenshotEditor />;
   if (hash.startsWith("#viewer")) return <Viewer />;
+  if (hash.startsWith("#library")) return <Library />;
   if (hash.startsWith("#studio")) return <NativeStudio />;
 
   // The local edition has no account: Home opens straight away, once the

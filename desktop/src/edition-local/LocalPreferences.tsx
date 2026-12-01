@@ -4,14 +4,17 @@ import { formatBytes } from "../vendor/i18n/format";
 import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-shell";
 import { Icon, InlineSelect, Notice, SectionTitle, SettingRow } from "../components/recorder/ui";
+import { MeetingSettings } from "../components/recorder/MeetingSettings";
 import { LOCAL_PROJECT_URL } from "../lib/edition";
 import { useDesktopT, type DesktopT } from "../lib/messages";
 import { deviceName, isWindows } from "../lib/platform";
 import {
+  cancelLocalModelDownload,
   downloadLocalModel,
   getLocalSettings,
   localModelStatus,
   onLocalModelProgress,
+  removeLocalModel,
   saveLocalSettings,
   type KeyUpdate,
   type LocalModelId,
@@ -363,26 +366,39 @@ function ModelProviderSection({
 function ModelDownload({
   status,
   progress,
+  cancelling,
   onDownload,
+  onCancel,
   locale,
   t,
+  removing,
+  onRemove,
 }: {
   status: LocalModelStatusDto | undefined;
   progress: LocalModelProgressDto | null;
+  /** Cancel was pressed and the download has not stopped yet. */
+  cancelling: boolean;
   onDownload: () => void;
+  onCancel: () => void;
   locale: Locale;
   t: DesktopT;
+  /** Remove was pressed and the files are being deleted. */
+  removing: boolean;
+  onRemove: () => void;
 }) {
   const group = useRef<HTMLDivElement>(null);
   const description = useId();
   if (!status) return null;
-  const running = !status.installed && (status.downloading || progress?.stage === "downloading" || progress?.stage === "verifying");
+  const running =
+    !status.installed && (cancelling || status.downloading || progress?.stage === "downloading" || progress?.stage === "verifying");
   const verifying = progress?.stage === "verifying";
   const total = progress?.totalBytes || status.sizeBytes;
   const received = progress?.receivedBytes ?? 0;
   const percent = total > 0 ? Math.min(100, received * 100 / total) : undefined;
   const label = t(`local.preferences.download.models.${status.id}`);
-  const progressText = verifying
+  const progressText = cancelling
+    ? t("local.preferences.download.cancelling")
+    : verifying
     ? t("local.preferences.download.verifying")
     : t("local.preferences.download.downloading", {
         received: formatBytes(locale, received),
@@ -403,8 +419,23 @@ function ModelDownload({
             {t("local.preferences.download.installed", { device: deviceName })}
           </p>
         )}
-        {running && <span className="sr-only">{verifying ? progressText : milestone}</span>}
+        {running && <span className="sr-only">{cancelling || verifying ? progressText : milestone}</span>}
       </div>
+      {status.installed && (
+        <div className="mt-1.5">
+          <button
+            type="button"
+            className={SMALL_BUTTON}
+            aria-label={t("local.preferences.download.removeLabel", { label, size: formatBytes(locale, status.sizeBytes) })}
+            disabled={removing}
+            onClick={() => { group.current?.focus(); onRemove(); }}
+          >
+            {removing
+              ? t("local.preferences.download.removing")
+              : t("local.preferences.download.remove", { size: formatBytes(locale, status.sizeBytes) })}
+          </button>
+        </div>
+      )}
       {running && (
         <div className="space-y-1.5">
           <div
@@ -416,7 +447,22 @@ function ModelDownload({
           >
             <div className="h-full rounded-full bg-flash-500 transition-[width]" style={{ width: `${Math.round(percent ?? 0)}%` }} />
           </div>
-          <p aria-hidden="true" className="text-[12px] text-ink-secondary">{progressText}</p>
+          <div className="flex items-center gap-2">
+            <p aria-hidden="true" className="min-w-0 flex-1 text-[12px] text-ink-secondary">{progressText}</p>
+            {/* Only while bytes arrive: once the files are being checked and
+                unpacked the download is all but done. */}
+            {!verifying && (
+              <button
+                type="button"
+                className={SMALL_BUTTON}
+                aria-label={t("local.preferences.download.cancelLabel", { label })}
+                disabled={cancelling}
+                onClick={() => { group.current?.focus(); onCancel(); }}
+              >
+                {t("local.preferences.download.cancel")}
+              </button>
+            )}
+          </div>
         </div>
       )}
       {!status.installed && !running && (
@@ -456,8 +502,16 @@ function TranscriptionSection({
   const [replacingKey, setReplacingKey] = useState(false);
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState<SaveMessage | null>(null);
+  const [removing, setRemoving] = useState<LocalModelId | null>(null);
   const [models, setModels] = useState<LocalModelStatusDto[]>([]);
   const [progress, setProgress] = useState<LocalModelProgressDto | null>(null);
+  // Models whose download the user cancelled. A cancel reaches the screen as a
+  // failure twice, the rejected download call and a `failed` progress event,
+  // both saying "The download was cancelled."; for these models neither is an
+  // error, the row just goes back to not downloaded. Cleared when a download
+  // of the model starts again.
+  const cancelRequested = useRef(new Set<LocalModelId>());
+  const [cancelling, setCancelling] = useState<LocalModelId | null>(null);
   const option = TRANSCRIPTION_OPTIONS.find((o) => o.value === choice) ?? TRANSCRIPTION_OPTIONS[0];
   const optionLabel = transcriptionLabel(option, t);
   const { kind, localModel } = splitChoice(choice);
@@ -476,8 +530,16 @@ function TranscriptionSection({
     let disposed = false;
     let off: (() => void) | undefined;
     onLocalModelProgress((next) => {
+      if (next.stage === "installed" || next.stage === "failed") {
+        // The download has stopped, so Download may start a fresh one.
+        setCancelling((current) => (current === next.model ? null : current));
+        refreshModels();
+      }
+      if (next.stage === "failed" && cancelRequested.current.has(next.model)) {
+        setProgress((current) => (current?.model === next.model ? null : current));
+        return;
+      }
       setProgress(next);
-      if (next.stage === "installed" || next.stage === "failed") refreshModels();
     })
       .then((fn) => {
         if (disposed) fn();
@@ -521,15 +583,47 @@ function TranscriptionSection({
     }
   };
 
+  const remove = (id: LocalModelId) => {
+    setMessage(null);
+    setRemoving(id);
+    removeLocalModel(id)
+      .then(() => {
+        // The last download's outcome no longer describes the row.
+        setProgress((current) => (current?.model === id ? null : current));
+      })
+      .catch((err) => setMessage({ tone: "error", text: String(err) }))
+      .finally(() => {
+        setRemoving((current) => (current === id ? null : current));
+        refreshModels();
+      });
+  };
+
   const download = (id: LocalModelId) => {
     setMessage(null);
+    cancelRequested.current.delete(id);
     setProgress({ model: id, stage: "downloading", receivedBytes: 0, totalBytes: models.find((m) => m.id === id)?.sizeBytes ?? 0, error: null });
     downloadLocalModel(id)
       .then(refreshModels)
       .catch((err) => {
-        setProgress({ model: id, stage: "failed", receivedBytes: 0, totalBytes: 0, error: String(err) });
+        if (cancelRequested.current.has(id)) {
+          setProgress((current) => (current?.model === id ? null : current));
+        } else {
+          setProgress({ model: id, stage: "failed", receivedBytes: 0, totalBytes: 0, error: String(err) });
+        }
+        setCancelling((current) => (current === id ? null : current));
         refreshModels();
       });
+  };
+
+  const cancel = (id: LocalModelId) => {
+    cancelRequested.current.add(id);
+    // Download stays unavailable until the download has stopped: a new one
+    // started before that would join the cancelled one and fail with it.
+    setCancelling(id);
+    cancelLocalModelDownload(id).catch(() => {
+      cancelRequested.current.delete(id);
+      setCancelling((current) => (current === id ? null : current));
+    });
   };
 
   if (!isWindows) {
@@ -560,9 +654,13 @@ function TranscriptionSection({
           <ModelDownload
             status={models.find((m) => m.id === localModel)}
             progress={progress?.model === localModel ? progress : null}
+            cancelling={cancelling === localModel}
             onDownload={() => download(localModel)}
+            onCancel={() => cancel(localModel)}
             locale={locale}
             t={t}
+            removing={removing === localModel}
+            onRemove={() => remove(localModel)}
           />
         )}
         {keyed && (
@@ -634,6 +732,7 @@ export function LocalPreferences({ version, onWhatsNew }: { version: string | nu
         <>
           <ModelProviderSection settings={settings} onSaved={setSettings} t={t} />
           <TranscriptionSection settings={settings} onSaved={setSettings} t={t} />
+          <MeetingSettings />
         </>
       ) : (
         <p role={loadError ? "alert" : "status"} className="px-5 py-3 text-[12px] text-ink-secondary">{loadError ?? t("local.preferences.loading")}</p>

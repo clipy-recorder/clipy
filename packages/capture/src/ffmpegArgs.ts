@@ -50,7 +50,39 @@ export interface CapturePlan {
   maxSeconds?: number;
   /** Draw the cursor in the captured video. Default: true. */
   cursor?: boolean;
+  /**
+   * Give each input a larger packet queue (`-thread_queue_size` before `-i`).
+   * Only FFmpeg 6 and older read it there: 7.0 made it a no-op on inputs and
+   * 9.1 refuses to start with it. Default: false. See inputThreadQueue.
+   */
+  inputThreadQueue?: boolean;
   output: string;
+}
+
+/**
+ * The major version from `ffmpeg -version`: "ffmpeg version 6.1.1-3ubuntu5",
+ * "ffmpeg version n7.1" (Arch) or "ffmpeg version 9.1-full_build-www.gyan.dev".
+ * null for a build that names no release, such as a git snapshot
+ * ("N-118000-g…", "2026-11-20-git-…").
+ */
+export function parseFfmpegMajorVersion(versionText: string): number | null {
+  const m = /^ffmpeg version n?(\d+)\.\d+/m.exec(versionText);
+  return m ? Number(m[1]) : null;
+}
+
+/**
+ * Whether inputs get `-thread_queue_size`. Only for FFmpeg 6 and older, where
+ * a live device can outrun the default queue of 8 packets. FFmpeg 7.0 ignores
+ * it on inputs, 9.1 exits with "cannot be applied to input url", and a build
+ * with no release number is a recent snapshot, so it is left out for those.
+ */
+export function inputThreadQueue(ffmpegMajor: number | null): boolean {
+  return ffmpegMajor !== null && ffmpegMajor < 7;
+}
+
+/** `-thread_queue_size` for an input, or nothing (see CapturePlan.inputThreadQueue). */
+function queue(enabled: boolean | undefined): string[] {
+  return enabled ? ["-thread_queue_size", "1024"] : [];
 }
 
 /** Whether `ffmpeg -h filter=amix` advertises the `normalize` option (ffmpeg 4.4+). */
@@ -96,11 +128,11 @@ export function pickH264Encoder(encodersText: string, platform: Platform): H264E
   return null;
 }
 
-function videoInputArgs(v: VideoInput, fps: number, cursor = true): string[] {
+function videoInputArgs(v: VideoInput, fps: number, cursor = true, threadQueue = false): string[] {
   const drawCursor = cursor ? "1" : "0";
   switch (v.backend) {
     case "x11grab": {
-      const args = ["-thread_queue_size", "1024", "-f", "x11grab", "-draw_mouse", drawCursor, "-framerate", String(fps)];
+      const args = [...queue(threadQueue), "-f", "x11grab", "-draw_mouse", drawCursor, "-framerate", String(fps)];
       if (v.windowId !== undefined) {
         args.push("-window_id", `0x${v.windowId.toString(16)}`);
       } else if (v.rect) {
@@ -119,8 +151,7 @@ function videoInputArgs(v: VideoInput, fps: number, cursor = true): string[] {
     case "avfoundation":
       // The audio half of the device string is filled in by buildFfmpegArgs.
       return [
-        "-thread_queue_size",
-        "1024",
+        ...queue(threadQueue),
         "-f",
         "avfoundation",
         "-capture_cursor",
@@ -131,9 +162,9 @@ function videoInputArgs(v: VideoInput, fps: number, cursor = true): string[] {
         String(fps),
       ];
     case "ddagrab":
-      return ["-thread_queue_size", "1024", "-f", "lavfi", "-i", `ddagrab=output_idx=${v.outputIndex}:framerate=${fps}:draw_mouse=${drawCursor}`];
+      return [...queue(threadQueue), "-f", "lavfi", "-i", `ddagrab=output_idx=${v.outputIndex}:framerate=${fps}:draw_mouse=${drawCursor}`];
     case "gdigrab": {
-      const args = ["-thread_queue_size", "1024", "-f", "gdigrab", "-draw_mouse", drawCursor, "-framerate", String(fps)];
+      const args = [...queue(threadQueue), "-f", "gdigrab", "-draw_mouse", drawCursor, "-framerate", String(fps)];
       if (v.rect) {
         args.push(
           "-offset_x",
@@ -150,14 +181,14 @@ function videoInputArgs(v: VideoInput, fps: number, cursor = true): string[] {
   }
 }
 
-function audioInputArgs(a: AudioInput): string[] {
+function audioInputArgs(a: AudioInput, threadQueue = false): string[] {
   switch (a.backend) {
     case "pulse":
-      return ["-thread_queue_size", "1024", "-f", "pulse", "-i", a.device];
+      return [...queue(threadQueue), "-f", "pulse", "-i", a.device];
     case "alsa":
-      return ["-thread_queue_size", "1024", "-f", "alsa", "-i", a.device];
+      return [...queue(threadQueue), "-f", "alsa", "-i", a.device];
     case "dshow":
-      return ["-thread_queue_size", "1024", "-f", "dshow", "-i", `audio=${a.device}`];
+      return [...queue(threadQueue), "-f", "dshow", "-i", `audio=${a.device}`];
     case "avfoundation":
       return [];
   }
@@ -193,33 +224,45 @@ export function videoFilter(backend: Backend): string {
  */
 export function buildFfmpegArgs(plan: CapturePlan): string[] {
   const args = ["-hide_banner", "-loglevel", "info", "-nostats", "-y"];
-  const video = videoInputArgs(plan.video, plan.fps, plan.cursor);
-  args.push(...video);
+  const video = videoInputArgs(plan.video, plan.fps, plan.cursor, plan.inputThreadQueue);
+  let videoMap = "0:v:0";
   let audioMap: string | null = null;
   let filterComplex: string | null = null;
   if (plan.video.backend === "avfoundation") {
     if (plan.systemAudio) throw new Error("systemAudio is not supported with the avfoundation video backend");
+    args.push(...video);
     const audio = plan.audio?.backend === "avfoundation" ? plan.audio.device : "none";
     args.push("-i", `${plan.video.device}:${audio}`);
     if (plan.audio?.backend === "avfoundation") audioMap = "0:a:0";
+  } else if (plan.audio?.backend === "dshow" && !plan.systemAudio) {
+    // ffmpeg opens its inputs in order and starts recording once every one is
+    // open. A DirectShow microphone can take seconds to open, and a screen
+    // grabber opened before it puts those seconds at the start of the video,
+    // so the video would run behind the pointer events, which are timed from
+    // the start of recording. Opened last, the screen starts with the take.
+    args.push(...audioInputArgs(plan.audio, plan.inputThreadQueue), ...video);
+    videoMap = "1:v:0";
+    audioMap = "0:a:0";
   } else if (plan.audio && plan.systemAudio) {
     if (plan.audio.backend === "avfoundation" || plan.systemAudio.backend === "avfoundation") {
       throw new Error("avfoundation audio needs the avfoundation video backend");
     }
-    args.push(...audioInputArgs(plan.audio));
-    args.push(...audioInputArgs(plan.systemAudio));
+    args.push(...video);
+    args.push(...audioInputArgs(plan.audio, plan.inputThreadQueue));
+    args.push(...audioInputArgs(plan.systemAudio, plan.inputThreadQueue));
     filterComplex = audioMixFilter(plan.amixNormalize ?? true, plan.micGain ?? 1, plan.systemGain ?? 1);
     audioMap = "[aout]";
   } else {
+    args.push(...video);
     const singleAudio = plan.audio ?? plan.systemAudio;
     if (singleAudio) {
       if (singleAudio.backend === "avfoundation") throw new Error("avfoundation audio needs the avfoundation video backend");
-      args.push(...audioInputArgs(singleAudio));
+      args.push(...audioInputArgs(singleAudio, plan.inputThreadQueue));
       audioMap = "1:a:0";
     }
   }
   if (filterComplex) args.push("-filter_complex", filterComplex);
-  args.push("-map", "0:v:0");
+  args.push("-map", videoMap);
   if (audioMap) args.push("-map", audioMap);
   args.push("-vf", videoFilter(plan.video.backend));
   args.push(...encoderArgs(plan.encoder, plan.fps, plan.quality));

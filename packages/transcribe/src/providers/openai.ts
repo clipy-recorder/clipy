@@ -26,13 +26,17 @@ export function isTextOnlyModel(model: string): boolean {
 /** OpenAI rejects uploads over 25 MB; stay under it with room for the form. */
 export const OPENAI_MAX_UPLOAD_BYTES = 24 * 1024 * 1024;
 
-const VerboseJson = z.object({
-  text: z.string().optional(),
-  language: z.string().optional(),
-  segments: z
-    .array(z.object({ start: z.number(), end: z.number(), text: z.string() }).passthrough())
-    .nullish(),
-});
+const VerboseJson = z
+  .object({
+    text: z.string().optional(),
+    language: z.string().optional(),
+    segments: z
+      .array(z.object({ start: z.number().finite(), end: z.number().finite(), text: z.string() }).passthrough())
+      .nullish(),
+  })
+  .refine((data) => data.text !== undefined || Array.isArray(data.segments), {
+    message: "expected text or segments",
+  });
 
 export type { OpenAICompatibleConfig } from "../types.js";
 

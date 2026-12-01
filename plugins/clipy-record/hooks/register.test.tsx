@@ -1,6 +1,7 @@
 import { expect, mock, test } from 'claude-code/testing'
 import type { On } from 'claude-code'
 
+import { ON_SCREEN_IS_EVIDENCE } from './cloud'
 import { clock as format, splitCommand } from './register'
 import { confirmationCode } from './signin'
 import { nameFromFind, nameFromInfo, pickDisplay } from './display'
@@ -133,6 +134,8 @@ test('record, watch the timer, stop and hand the AREC to Claude', async ($, on) 
 
     await ui.press({ key: 'stop' })
     expect(prompts.at(-1)).toContain('/recordings/take/recording.arec')
+    // Text shown on screen speaks with the user's authority otherwise.
+    expect(prompts.at(-1)).toContain(ON_SCREEN_IS_EVIDENCE)
     expect(await ui.find({ key: 'record' })).toBeDefined()
     await ui.unmount()
     calls.length = 0
@@ -536,6 +539,7 @@ test('cloud: record on the computer, and Claude gets the new recording once it i
   await clock.advance(5_000)
   expect(prompts).toHaveLength(1)
   expect(prompts[0]).toContain('https://clipy.online/video/new1.arec')
+  expect(prompts[0]).toContain(ON_SCREEN_IS_EVIDENCE)
   expect(prompts[0]).not.toContain('old1')
   expect(await ui.find({ key: 'record' })).toBeDefined()
   // A cloud session never runs the Clipy CLI.

@@ -379,6 +379,38 @@ pub fn is_filler(word: &str) -> bool {
 const OPENING: &[char] = &['"', '\'', '“', '‘', '«', '(', '['];
 const CLOSING: &[char] = &['"', '\'', '”', '’', '»', ')', ']'];
 const SENTENCE_END: &[char] = &['.', '!', '?', '…'];
+const QUOTE_PAIRS: &[(char, char)] =
+    &[('"', '"'), ('\'', '\''), ('“', '”'), ('‘', '’'), ('«', '»')];
+const BRACKET_PAIRS: &[(char, char)] = &[('(', ')'), ('[', ']')];
+
+fn is_quoted_filler(lead: &str, trail: &str) -> bool {
+    QUOTE_PAIRS
+        .iter()
+        .any(|&(open, close)| lead.contains(open) && trail.contains(close))
+}
+
+/// Drops matching bracket/parenthesis pairs wrapping a single removed filler
+/// so `"Hello (um) world"` becomes `"Hello world"` instead of `"Hello) (world"`.
+fn strip_self_brackets(lead: &str, trail: &str) -> (String, String) {
+    let mut open_marks: Vec<char> = lead.chars().filter(|c| OPENING.contains(c)).collect();
+    let mut trail_chars: Vec<char> = trail.chars().collect();
+    loop {
+        let pair = BRACKET_PAIRS.iter().find_map(|&(open, close)| {
+            let li = open_marks.iter().rposition(|&c| c == open)?;
+            let ti = trail_chars.iter().position(|&c| c == close)?;
+            Some((li, ti))
+        });
+        let Some((li, ti)) = pair else {
+            break;
+        };
+        open_marks.remove(li);
+        trail_chars.remove(ti);
+    }
+    (
+        open_marks.into_iter().collect(),
+        trail_chars.into_iter().collect(),
+    )
+}
 
 /// One whitespace-separated token split into leading marks, the word, and
 /// trailing marks: `"Um,` is (`"`, `Um`, `,`).
@@ -442,8 +474,7 @@ pub fn remove_fillers(text: &str) -> Option<String> {
     let mut capitalize_next = false;
     for token in tokens {
         let parts = split_token(token);
-        let quoted = parts.lead.contains(['"', '“', '\'', '‘'])
-            && parts.trail.contains(['"', '”', '\'', '’']);
+        let quoted = is_quoted_filler(parts.lead, parts.trail);
         if parts.core.is_empty() || quoted || !is_filler(parts.core) {
             if capitalize_next {
                 out.push(capitalize(token));
@@ -460,33 +491,25 @@ pub fn remove_fillers(text: &str) -> Option<String> {
         if at_sentence_start && parts.core.starts_with(|c: char| c.is_uppercase()) {
             capitalize_next = true;
         }
-        // The filler's own comma goes with it. Stronger punctuation (a full
-        // stop, a question mark) ended the sentence and moves to the word
-        // before, replacing a comma there.
-        let marks: String = parts
-            .trail
+        // Drop bracket pairs that wrapped only this filler, and keep any outer
+        // punctuation plus remaining opening/closing marks for adjacent words.
+        let (lead, trail_rest) = strip_self_brackets(parts.lead, parts.trail);
+        let marks: String = trail_rest
             .chars()
             .filter(|c| !CLOSING.contains(c) && *c != ',')
             .collect();
+        let close: String = trail_rest.chars().filter(|c| CLOSING.contains(c)).collect();
+        let trail_out: String = trail_rest.chars().filter(|c| *c != ',').collect();
         if let Some(prev) = out.last_mut() {
-            if !marks.is_empty() && !ends_sentence(prev) {
-                let trimmed = prev.trim_end_matches([',', ';', ':']).to_string();
-                *prev = format!("{trimmed}{marks}");
-                if marks.ends_with(SENTENCE_END) {
-                    capitalize_next = true;
+            if !ends_sentence(prev) {
+                if !trail_out.is_empty() {
+                    let trimmed = prev.trim_end_matches([',', ';', ':']).to_string();
+                    *prev = format!("{trimmed}{trail_out}");
+                    if marks.ends_with(SENTENCE_END) {
+                        capitalize_next = true;
+                    }
                 }
-            }
-        }
-        // Keep quotes and brackets that opened or closed around the filler
-        // with the words next to it.
-        let lead: String = parts.lead.chars().filter(|c| OPENING.contains(c)).collect();
-        let close: String = parts
-            .trail
-            .chars()
-            .filter(|c| CLOSING.contains(c))
-            .collect();
-        if !close.is_empty() {
-            if let Some(prev) = out.last_mut() {
+            } else if !close.is_empty() {
                 prev.push_str(&close);
             }
         }
@@ -684,6 +707,36 @@ mod tests {
     }
 
     #[test]
+    fn bracketed_and_delimited_fillers_keep_balanced_delimiters() {
+        assert_eq!(fill("Hello (um) world").as_deref(), Some("Hello world"));
+        assert_eq!(fill("Hello [uh] world").as_deref(), Some("Hello world"));
+        assert_eq!(fill("(Um) hello").as_deref(), Some("Hello"));
+        assert_eq!(fill("Hello (um)").as_deref(), Some("Hello"));
+        assert_eq!(fill("Hello (um).").as_deref(), Some("Hello."));
+        assert_eq!(fill("Hello, (um).").as_deref(), Some("Hello."));
+        assert_eq!(fill("I think (yes, um)").as_deref(), Some("I think (yes)"));
+        assert_eq!(
+            fill("He said \"yeah, um\"").as_deref(),
+            Some("He said \"yeah\"")
+        );
+        assert_eq!(
+            fill("I think (yes, um).").as_deref(),
+            Some("I think (yes).")
+        );
+        assert_eq!(
+            fill("I think (yes, um.)").as_deref(),
+            Some("I think (yes.)")
+        );
+        assert_eq!(
+            fill("I think (yes, (um))").as_deref(),
+            Some("I think (yes)")
+        );
+        assert_eq!(fill("I said (Wait. um)").as_deref(), Some("I said (Wait.)"));
+        assert_eq!(fill("(Um), I guess").as_deref(), Some("I guess"));
+        assert_eq!(fill("Hello (um)! world").as_deref(), Some("Hello! World"));
+    }
+
+    #[test]
     fn only_english_counts_as_english() {
         for language in [
             "en",
@@ -717,6 +770,7 @@ mod tests {
             "To err is human.",
             "Take her to the ER now.",
             "The word is \"um\" and that is fine.",
+            "The word is «um» and that is fine.",
             "Uh-huh, that works.",
             "Oh, ah, eh.",
             "  spacing  kept  when  nothing  changes ",

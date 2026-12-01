@@ -8,10 +8,12 @@
 //! staged in a temporary folder that is renamed into place only once every
 //! file has verified, so a model folder is either complete or absent.
 
+use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::{self, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::thread;
 use std::time::Duration;
 
@@ -346,7 +348,7 @@ pub fn model_file_paths(model: LocalModelId, dir: &Path) -> Vec<(&'static str, P
     spec_file_paths(model.spec(), dir)
 }
 
-fn spec_file_paths(spec: &LocalModel, dir: &Path) -> Vec<(&'static str, PathBuf)> {
+pub(crate) fn spec_file_paths(spec: &LocalModel, dir: &Path) -> Vec<(&'static str, PathBuf)> {
     let mut out = Vec::new();
     for f in spec.files {
         match f.archive {
@@ -371,7 +373,7 @@ pub fn model_status(model: LocalModelId, root: Option<&Path>) -> ModelStatus {
     spec_status(model.spec(), root)
 }
 
-fn spec_status(spec: &LocalModel, root: Option<&Path>) -> ModelStatus {
+pub(crate) fn spec_status(spec: &LocalModel, root: Option<&Path>) -> ModelStatus {
     let root = root
         .map(Path::to_path_buf)
         .unwrap_or_else(default_model_dir);
@@ -411,6 +413,8 @@ pub(crate) fn download_spec(
     progress: &mut dyn FnMut(f64),
     cancel: &CancelToken,
 ) -> Result<PathBuf> {
+    // Taken before the status is read, so a removal under way finishes first.
+    let _downloading = ModelInUse::new(&spec_status(spec, root).dir, ModelUse::Download);
     let status = spec_status(spec, root);
     if status.installed {
         progress(1.0);
@@ -485,6 +489,105 @@ pub(crate) fn download_spec(
             }
         }
     }
+}
+
+/// How a model's folder is being used right now: downloads into it and
+/// transcriptions reading it. `remove_model` refuses while either runs.
+#[derive(Default)]
+struct Uses {
+    downloads: usize,
+    readers: usize,
+}
+
+/// The uses of every model folder, by folder. Removal holds this lock while it
+/// deletes, so a download or transcription that starts meanwhile waits for it
+/// and then finds the model gone instead of losing its files mid-way.
+fn uses() -> MutexGuard<'static, HashMap<PathBuf, Uses>> {
+    static USES: OnceLock<Mutex<HashMap<PathBuf, Uses>>> = OnceLock::new();
+    USES.get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ModelUse {
+    Download,
+    Read,
+}
+
+/// Marks a model folder as in use until dropped.
+pub(crate) struct ModelInUse {
+    dir: PathBuf,
+    kind: ModelUse,
+}
+
+impl ModelInUse {
+    pub(crate) fn new(dir: &Path, kind: ModelUse) -> Self {
+        let mut uses = uses();
+        let entry = uses.entry(dir.to_path_buf()).or_default();
+        match kind {
+            ModelUse::Download => entry.downloads += 1,
+            ModelUse::Read => entry.readers += 1,
+        }
+        Self {
+            dir: dir.to_path_buf(),
+            kind,
+        }
+    }
+}
+
+impl Drop for ModelInUse {
+    fn drop(&mut self) {
+        let mut uses = uses();
+        if let Some(entry) = uses.get_mut(&self.dir) {
+            match self.kind {
+                ModelUse::Download => entry.downloads = entry.downloads.saturating_sub(1),
+                ModelUse::Read => entry.readers = entry.readers.saturating_sub(1),
+            }
+            if entry.downloads == 0 && entry.readers == 0 {
+                uses.remove(&self.dir);
+            }
+        }
+    }
+}
+
+/// Delete an installed model under `root` (the default model dir when
+/// `None`), so it reads as not installed and can be downloaded again.
+///
+/// Refuses while the model is downloading or a transcription is using it.
+/// The marker goes first: without it the model reads as not installed, so a
+/// removal stopped part way (a file another program holds open) never leaves
+/// a model that looks usable, and the next download clears what is left.
+/// Removing a model that is not installed does nothing.
+pub fn remove_model(model: LocalModelId, root: Option<&Path>) -> Result<()> {
+    remove_spec(model.spec(), root)
+}
+
+pub(crate) fn remove_spec(spec: &LocalModel, root: Option<&Path>) -> Result<()> {
+    let dir = spec_status(spec, root).dir;
+    let uses = uses();
+    if let Some(current) = uses.get(&dir) {
+        if current.downloads > 0 {
+            return Err(SttError::ModelBusy(format!(
+                "The {} model is downloading. Cancel the download before removing it.",
+                spec.label
+            )));
+        }
+        if current.readers > 0 {
+            return Err(SttError::ModelBusy(format!(
+                "The {} model is transcribing a recording. Remove it once that has finished.",
+                spec.label
+            )));
+        }
+    }
+    let gone = |result: io::Result<()>| match result {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        other => other,
+    };
+    gone(fs::remove_file(dir.join(MARKER)))?;
+    gone(fs::remove_dir_all(&dir))?;
+    drop(uses);
+    Ok(())
 }
 
 fn download_client() -> Result<reqwest::blocking::Client> {
@@ -854,6 +957,92 @@ mod tests {
         let before = server.requests().len();
         download_spec(spec, Some(root.path()), &mut |_| {}, &CancelToken::new()).unwrap();
         assert_eq!(server.requests().len(), before);
+    }
+
+    /// An installed model as `download_model` leaves it, without downloading.
+    fn install_fake(root: &Path, model: LocalModelId) -> PathBuf {
+        let spec = model.spec();
+        let dir = root.join(spec.id);
+        for (_, path) in spec_file_paths(spec, &dir) {
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, b"weights").unwrap();
+        }
+        let marker = serde_json::json!({ "model": spec.id, "version": spec.version });
+        fs::write(dir.join(MARKER), marker.to_string()).unwrap();
+        assert!(model_status(model, Some(root)).installed);
+        dir
+    }
+
+    #[test]
+    fn removing_a_model_deletes_its_folder() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = install_fake(root.path(), LocalModelId::EnglishFast);
+        remove_model(LocalModelId::EnglishFast, Some(root.path())).unwrap();
+        assert!(!dir.exists(), "the model folder is gone");
+        assert!(!model_status(LocalModelId::EnglishFast, Some(root.path())).installed);
+    }
+
+    #[test]
+    fn a_model_is_not_removed_while_it_downloads() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = install_fake(root.path(), LocalModelId::Multilingual);
+        let downloading = ModelInUse::new(&dir, ModelUse::Download);
+        let err = remove_model(LocalModelId::Multilingual, Some(root.path())).unwrap_err();
+        assert!(matches!(err, SttError::ModelBusy(_)), "{err:?}");
+        assert!(err.to_string().contains("Cancel the download"), "{err}");
+        assert!(model_status(LocalModelId::Multilingual, Some(root.path())).installed);
+        drop(downloading);
+        remove_model(LocalModelId::Multilingual, Some(root.path())).unwrap();
+        assert!(!dir.exists());
+    }
+
+    #[test]
+    fn a_model_is_not_removed_while_a_transcription_reads_it() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = install_fake(root.path(), LocalModelId::EnglishWords);
+        let reading = ModelInUse::new(&dir, ModelUse::Read);
+        let err = remove_model(LocalModelId::EnglishWords, Some(root.path())).unwrap_err();
+        assert!(matches!(err, SttError::ModelBusy(_)), "{err:?}");
+        assert!(model_status(LocalModelId::EnglishWords, Some(root.path())).installed);
+        drop(reading);
+        remove_model(LocalModelId::EnglishWords, Some(root.path())).unwrap();
+        assert!(!dir.exists());
+    }
+
+    #[test]
+    fn removing_a_model_that_is_not_installed_does_nothing() {
+        let root = tempfile::tempdir().unwrap();
+        remove_model(LocalModelId::ParakeetEn, Some(root.path())).unwrap();
+        // A folder left without its marker (an interrupted removal) goes too.
+        let dir = install_fake(root.path(), LocalModelId::ParakeetEn);
+        fs::remove_file(dir.join(MARKER)).unwrap();
+        remove_model(LocalModelId::ParakeetEn, Some(root.path())).unwrap();
+        assert!(!dir.exists());
+    }
+
+    #[test]
+    fn a_removed_model_downloads_again() {
+        let body = b"model weights".repeat(1000);
+        let server = TestServer::start({
+            let body = body.clone();
+            move |_| Reply::bytes(200, body.clone())
+        });
+        let spec = plain_spec(server.url("/w"), &body, body.len() as u64, None);
+        let root = tempfile::tempdir().unwrap();
+        download_spec(spec, Some(root.path()), &mut |_| {}, &CancelToken::new()).unwrap();
+        assert!(spec_status(spec, Some(root.path())).installed);
+        remove_spec(spec, Some(root.path())).unwrap();
+        assert!(!spec_status(spec, Some(root.path())).installed);
+        assert!(
+            leftovers(root.path()).is_empty(),
+            "{:?}",
+            leftovers(root.path())
+        );
+        let before = server.requests().len();
+        let dir = download_spec(spec, Some(root.path()), &mut |_| {}, &CancelToken::new()).unwrap();
+        assert_eq!(server.requests().len(), before + 1, "downloaded again");
+        assert_eq!(fs::read(dir.join("weights.bin")).unwrap(), body);
+        assert!(spec_status(spec, Some(root.path())).installed);
     }
 
     #[test]

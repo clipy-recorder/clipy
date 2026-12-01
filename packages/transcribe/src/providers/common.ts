@@ -215,14 +215,20 @@ export function finiteNumber(v: unknown): number | undefined {
   return typeof v === "number" && Number.isFinite(v) ? v : undefined;
 }
 
-/** Map uploaded bytes to [0, maxFraction] for whole-file providers. */
+/** Map uploaded bytes to [0, maxFraction] for whole-file providers, never going backwards on retries. */
 export function uploadProgress(
   onProgress: ((fraction: number) => void) | undefined,
   maxFraction: number,
 ): ((sentBytes: number, totalBytes: number) => void) | undefined {
   if (!onProgress) return undefined;
+  let highWater = -1;
   return (sent, total) => {
-    if (total > 0) onProgress(maxFraction * Math.min(1, sent / total));
+    if (total <= 0) return;
+    const fraction = maxFraction * Math.min(1, sent / total);
+    if (fraction > highWater) {
+      highWater = fraction;
+      onProgress(fraction);
+    }
   };
 }
 

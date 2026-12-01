@@ -194,6 +194,26 @@ pub fn show_local_viewer(app: AppHandle, id: String) -> Result<(), String> {
     show(&app, &id).map_err(|e| format!("{e:#}"))
 }
 
+#[cfg(windows)]
+pub(crate) fn explorer_select_arg(path: &Path) -> String {
+    // Windows filenames cannot contain `"`, so quoting only the path keeps
+    // `/select,` unquoted without needing quote escaping.
+    format!("/select,\"{}\"", path.display())
+}
+
+#[cfg(windows)]
+pub(crate) fn select_in_explorer(path: &Path) -> Result<(), String> {
+    use std::os::windows::process::CommandExt;
+
+    // Explorer reports its own exit code inconsistently, so only the
+    // spawn is checked.
+    std::process::Command::new("explorer.exe")
+        .raw_arg(explorer_select_arg(path))
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
 #[tauri::command]
 pub fn reveal_local_recording_file(path: PathBuf) -> Result<(), String> {
     #[cfg(target_os = "macos")]
@@ -207,13 +227,7 @@ pub fn reveal_local_recording_file(path: PathBuf) -> Result<(), String> {
     }
     #[cfg(target_os = "windows")]
     {
-        // Explorer reports its own exit code inconsistently, so only the
-        // spawn is checked.
-        std::process::Command::new("explorer.exe")
-            .arg(format!("/select,{}", path.display()))
-            .spawn()
-            .map_err(|e| e.to_string())?;
-        Ok(())
+        select_in_explorer(&path)
     }
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
@@ -362,5 +376,37 @@ mod transcript_gap_tests {
             let recording = read_in_dir(dir.path(), "example").unwrap();
             assert_eq!(json!(recording)["transcriptGaps"], expected);
         }
+    }
+}
+
+#[cfg(all(test, windows))]
+mod explorer_select_tests {
+    use super::*;
+    use std::os::windows::process::CommandExt;
+
+    fn child_received_select_arg(path: &Path) -> String {
+        let output = std::process::Command::new("cmd.exe")
+            .args(["/d", "/c", "echo"])
+            .raw_arg(explorer_select_arg(path))
+            .output()
+            .expect("spawn cmd.exe");
+        assert!(output.status.success(), "cmd.exe failed: {output:?}");
+        String::from_utf8_lossy(&output.stdout).trim().to_string()
+    }
+
+    #[test]
+    fn explorer_select_arg_quotes_only_path_with_spaces() {
+        let path = Path::new(r"C:\Users\Jane Doe\My Recordings\recording.arec");
+        let expected = r#"/select,"C:\Users\Jane Doe\My Recordings\recording.arec""#;
+        assert_eq!(explorer_select_arg(path), expected);
+        assert_eq!(child_received_select_arg(path), expected);
+    }
+
+    #[test]
+    fn explorer_select_arg_quotes_only_path_without_spaces() {
+        let path = Path::new(r"C:\Users\arpit\recording.arec");
+        let expected = r#"/select,"C:\Users\arpit\recording.arec""#;
+        assert_eq!(explorer_select_arg(path), expected);
+        assert_eq!(child_received_select_arg(path), expected);
     }
 }

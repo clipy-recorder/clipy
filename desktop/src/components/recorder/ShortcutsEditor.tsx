@@ -91,7 +91,6 @@ export function ShortcutsEditor({
 }) {
   const t = useTranslations("desktop.shortcuts");
   const tTalk = useTranslations("desktop.settings.talk");
-  const tShortcuts = useTranslations("desktop.local.preferences.shortcuts");
   const id = useId();
   const fields = useRef<Partial<Record<RecorderShortcutAction | "stop" | TalkKind, HTMLButtonElement | null>>>({});
   const [rows, setRows] = useState<RecorderShortcutDto[]>([]);
@@ -319,7 +318,7 @@ export function ShortcutsEditor({
               fields.current[target]?.focus();
               onClear();
             }}
-            aria-label={tShortcuts("clearLabel", { label: name })}
+            aria-label={`${t("clearLabel")}: ${name}`}
             title={t("clear")}
             className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-ink-text text-canvas hover:bg-ink-text/80"
           >

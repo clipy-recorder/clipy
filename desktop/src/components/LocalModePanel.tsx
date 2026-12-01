@@ -68,6 +68,18 @@ export default function LocalModePanel({ signedIn, listAll = false, onRetentionD
   const [filter, setFilter] = useState<Filter>("all");
   const [sort, setSort] = useState<Sort>("newest");
   const refreshSeq = useRef(0);
+  const section = useRef<HTMLElement>(null);
+  // A button that replaces itself (Delete, Rename, the confirm and the title
+  // field) takes keyboard focus with it. After that render, focus goes to the
+  // control that takes its place, or to the section when the row is gone.
+  const focusNext = useRef<string | null>(null);
+  useEffect(() => {
+    const key = focusNext.current;
+    if (!key || !section.current) return;
+    focusNext.current = null;
+    const target = section.current.querySelector<HTMLElement>(`[data-focus-key="${CSS.escape(key)}"]`);
+    (target ?? section.current).focus();
+  });
   // "Path copied" is only true for a moment: the clipboard moves on.
   useEffect(() => {
     if (!copiedPath) return;
@@ -120,6 +132,13 @@ export default function LocalModePanel({ signedIn, listAll = false, onRetentionD
     try { await invoke(command, row ? { id: row.id } : undefined); }
     catch (err) { setActionError(String(err)); }
   };
+  // The library window shows it beside every other recording; the
+  // single-recording viewer is the fallback if that window cannot open.
+  const openInLibrary = async (row: LocalRecording) => {
+    setActionError(null);
+    try { await invoke("show_local_library", { id: row.id }); }
+    catch { await action("show_local_viewer", row); }
+  };
   const copyPath = async (path: string) => {
     setActionError(null);
     try { await writeText(path); setCopiedPath(path); }
@@ -134,8 +153,26 @@ export default function LocalModePanel({ signedIn, listAll = false, onRetentionD
     setActionError(null);
     setConfirmingId(null);
     if (renaming?.id === row.id) setRenaming(null);
-    try { await invoke("delete_local_recording", { id: row.id }); await refresh(); }
-    catch (err) { setActionError(String(err)); }
+    try {
+      await invoke("delete_local_recording", { id: row.id });
+      focusNext.current = "section";
+      await refresh();
+    } catch (err) {
+      focusNext.current = `${row.id}:delete`;
+      setActionError(String(err));
+    }
+  };
+  const confirmDelete = (row: LocalRecording) => {
+    setConfirmingId(row.id);
+    focusNext.current = `${row.id}:trash`;
+  };
+  const cancelDelete = (row: LocalRecording) => {
+    setConfirmingId(null);
+    focusNext.current = `${row.id}:delete`;
+  };
+  const endRename = (id: string) => {
+    setRenaming(null);
+    focusNext.current = `${id}:rename`;
   };
   const startRename = (row: LocalRecording) => {
     setActionError(null);
@@ -148,7 +185,7 @@ export default function LocalModePanel({ signedIn, listAll = false, onRetentionD
     setActionError(null);
     try {
       await renameLocalRecording(renaming.id, renaming.draft);
-      setRenaming(null);
+      endRename(renaming.id);
       await refresh();
     } catch (err) {
       setActionError(String(err));
@@ -184,7 +221,7 @@ export default function LocalModePanel({ signedIn, listAll = false, onRetentionD
     const isRenaming = renaming?.id === row.id;
 
     return (
-      <div key={row.id} className="border-t border-subtle pt-2 first:border-t-0 first:pt-0">
+      <div key={row.id} role="group" aria-label={titleText} className="border-t border-subtle pt-2 first:border-t-0 first:pt-0">
         {isRenaming ? (
           <form
             onSubmit={(e) => {
@@ -204,13 +241,13 @@ export default function LocalModePanel({ signedIn, listAll = false, onRetentionD
               onKeyDown={(e) => {
                 if (e.key === "Escape") {
                   e.preventDefault();
-                  setRenaming(null);
+                  endRename(row.id);
                 }
               }}
               className="min-w-0 flex-1 rounded-sm border border-strong bg-surface px-2 py-0.5 text-[11px] font-semibold text-ink-text placeholder:text-ink-muted focus:outline-none focus:ring-2 focus:ring-flash-500/50"
             />
             <button type="submit" disabled={savingRename} className="shrink-0 font-semibold text-flash-600 disabled:opacity-50">{t("save")}</button>
-            <button type="button" disabled={savingRename} onClick={() => setRenaming(null)} className="shrink-0 text-ink-secondary disabled:opacity-50">{t("cancel")}</button>
+            <button type="button" disabled={savingRename} onClick={() => endRename(row.id)} className="shrink-0 text-ink-secondary disabled:opacity-50">{t("cancel")}</button>
           </form>
         ) : (
           <div className="flex items-center justify-between gap-2">
@@ -228,15 +265,15 @@ export default function LocalModePanel({ signedIn, listAll = false, onRetentionD
         {row.stage !== "ready" && <p className="mt-1 text-ink-secondary">{row.stage === "failed" ? row.message : t("preparing")}</p>}
         <div className="mt-2 flex flex-wrap items-center gap-3">
           {row.arec_path && <button type="button" className="rounded-sm bg-row-hover px-2 py-1 font-semibold text-ink-text" onClick={() => void copyPath(row.arec_path!)}>{copiedPath === row.arec_path ? t("pathCopied") : t("copyArecPath")}</button>}
-          <button type="button" className="text-flash-600" onClick={() => void action("show_local_viewer", row)}>{t("open")}</button>
+          <button type="button" className="text-flash-600" onClick={() => void openInLibrary(row)}>{t("open")}</button>
           <button type="button" className="text-flash-600" onClick={() => void action("open_local_recording", row)}>{isWindows ? t("showInExplorer") : t("showInFinder")}</button>
-          {canRename && !isRenaming && <button type="button" className="text-flash-600" onClick={() => startRename(row)}>{t("rename")}</button>}
+          {canRename && !isRenaming && <button type="button" data-focus-key={`${row.id}:rename`} className="text-flash-600" onClick={() => startRename(row)}>{t("rename")}</button>}
           {row.stage === "failed" && (LOCAL_EDITION || signedIn) && <button type="button" className="text-flash-600" onClick={() => void action("retry_local_recording", row)}>{t("retry")}</button>}
           <button type="button" className="text-flash-600" onClick={() => void setKept(row)}>{row.kept ? t("stopKeeping") : t("keep")}</button>
           {confirmingId === row.id
-            ? (<><button type="button" className="font-semibold text-flash-600" onClick={() => void remove(row)}>{t("moveToTrash")}</button>
-                <button type="button" className="text-ink-secondary" onClick={() => setConfirmingId(null)}>{t("cancel")}</button></>)
-            : <button type="button" className="text-ink-secondary" onClick={() => setConfirmingId(row.id)}>{t("delete")}</button>}
+            ? (<><button type="button" data-focus-key={`${row.id}:trash`} className="font-semibold text-flash-600" onClick={() => void remove(row)}>{t("moveToTrash")}</button>
+                <button type="button" className="text-ink-secondary" onClick={() => cancelDelete(row)}>{t("cancel")}</button></>)
+            : <button type="button" data-focus-key={`${row.id}:delete`} className="text-ink-secondary" onClick={() => confirmDelete(row)}>{t("delete")}</button>}
         </div>
       </div>
     );
@@ -246,7 +283,9 @@ export default function LocalModePanel({ signedIn, listAll = false, onRetentionD
   }
 
   return (
-    <section aria-label={t("sectionLabel")} className="mx-3.5 mt-2 space-y-2 rounded-lg border border-subtle bg-row p-2.5 text-[11px] text-ink-secondary">
+    <section ref={section} tabIndex={-1} aria-label={t("sectionLabel")} className="mx-3.5 mt-2 space-y-2 rounded-lg border border-subtle bg-row p-2.5 text-[11px] text-ink-secondary">
+      {/* The Copy button's own label changes too, but a focused button's new name is not announced. */}
+      <span role="status" className="sr-only">{copiedPath ? t("pathCopied") : ""}</span>
       {listAll && (
         <button
           type="button"

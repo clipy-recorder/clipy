@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { Fragment, useCallback, useEffect, useState, type ReactNode } from "react";
 import { useTranslations } from "use-intl";
 import {
   cancelTranscriptionModelDownload,
@@ -52,14 +52,16 @@ export function TranscriptionSettings({ heading }: { heading?: string } = {}) {
   const t = useTranslations("desktop.settings.transcription");
   const [settings, setSettings] = useState<TranscriptionSettingsDto | null>(null);
   const [progress, setProgress] = useState<Record<string, number>>({});
-  const [error, setError] = useState<string | null>(null);
+  // `model` puts the message under that model's row; without it the message
+  // shows under the list.
+  const [error, setError] = useState<{ model?: string; message: string } | null>(null);
   const [confirming, setConfirming] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
 
   const refresh = useCallback(() => {
     getTranscriptionSettings()
       .then(setSettings)
-      .catch((err) => setError(String(err)));
+      .catch((err) => setError({ message: String(err) }));
   }, []);
   useEffect(() => {
     refresh();
@@ -91,7 +93,7 @@ export function TranscriptionSettings({ heading }: { heading?: string } = {}) {
     try {
       setSettings(await setTranscriptionEngine(engine));
     } catch (err) {
-      setError(String(err));
+      setError({ message: String(err) });
     }
   }, []);
 
@@ -104,7 +106,7 @@ export function TranscriptionSettings({ heading }: { heading?: string } = {}) {
         await downloadTranscriptionModel(model);
       } catch (err) {
         const message = String(err);
-        if (!message.includes("cancelled")) setError(message);
+        if (!message.includes("cancelled")) setError({ model, message });
       } finally {
         setProgress(({ [model]: _done, ...rest }) => rest);
         refresh();
@@ -119,7 +121,7 @@ export function TranscriptionSettings({ heading }: { heading?: string } = {}) {
       try {
         setSettings(await deleteTranscriptionModel(model));
       } catch (err) {
-        setError(String(err));
+        setError({ model, message: String(err) });
       }
       return;
     }
@@ -127,7 +129,7 @@ export function TranscriptionSettings({ heading }: { heading?: string } = {}) {
     try {
       setSettings(await removeTranscriptionModel(model));
     } catch (err) {
-      setError(String(err));
+      setError({ model, message: String(err) });
     } finally {
       setBusy(null);
       setConfirming(null);
@@ -227,18 +229,22 @@ export function TranscriptionSettings({ heading }: { heading?: string } = {}) {
       );
     }
     return (
-      <SettingRow
-        key={model.id}
-        title={title(
-          model.label,
-          <>
-            {model.recommended && <Badge tone="flash">{t("recommended")}</Badge>}
-            {active && !isWindows && <Badge tone="ok">{t("inUse")}</Badge>}
-          </>,
+      <Fragment key={model.id}>
+        <SettingRow
+          title={title(
+            model.label,
+            <>
+              {model.recommended && <Badge tone="flash">{t("recommended")}</Badge>}
+              {active && !isWindows && <Badge tone="ok">{t("inUse")}</Badge>}
+            </>,
+          )}
+          subtitle={subtitle}
+          trailing={trailing}
+        />
+        {error?.model === model.id && (
+          <p className="px-5 pb-2 text-[12px] text-flash-600">{error.message}</p>
         )}
-        subtitle={subtitle}
-        trailing={trailing}
-      />
+      </Fragment>
     );
   };
 
@@ -298,7 +304,9 @@ export function TranscriptionSettings({ heading }: { heading?: string } = {}) {
           )}
         </>
       )}
-      {error && <p className="px-5 pt-2 text-[12px] text-flash-600">{error}</p>}
+      {error && !error.model && (
+        <p className="px-5 pt-2 text-[12px] text-flash-600">{error.message}</p>
+      )}
     </>
   );
 }

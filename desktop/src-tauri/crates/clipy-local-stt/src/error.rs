@@ -39,6 +39,10 @@ pub enum SttError {
 
     #[error("{0}")]
     Io(#[from] std::io::Error),
+
+    /// A model cannot be removed while it is downloading or in use.
+    #[error("{0}")]
+    ModelBusy(String),
 }
 
 /// A hosted provider failed. Names the provider and the HTTP status only:

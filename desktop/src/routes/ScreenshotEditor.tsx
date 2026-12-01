@@ -28,7 +28,7 @@ import {
   isTextEntry,
   type EditorTool,
 } from "../vendor/components/screenshot-editor/tools";
-import { ANNOTATION_COLORS, parseSceneJson, sceneIsEmpty } from "../vendor/lib/screenshots/scene";
+import { ANNOTATION_COLORS, MAX_SCENE_BYTES, parseSceneJson, sceneIsEmpty } from "../vendor/lib/screenshots/scene";
 import {
   BackdropFrame,
   BackdropPanel,
@@ -279,8 +279,12 @@ function Editor({
         ? null
         : new Uint8Array(await (await editor.exportPng(final)).arrayBuffer());
       // The share keeps the drawing as editable shapes, like a web save, and
-      // a reloaded window reopens with it.
-      await stageScreenshotScene(pending.id, JSON.stringify(final));
+      // a reloaded window reopens with it. Only uploads are bound by the
+      // server's 512 KB scene cap; Copy image only needs the flattened PNG.
+      const serialized = JSON.stringify(final);
+      if (action === "upload" || new TextEncoder().encode(serialized).length <= MAX_SCENE_BYTES) {
+        await stageScreenshotScene(pending.id, serialized);
+      }
       const shot = await finishScreenshot(pending.id, png, action);
       if (png) editWrittenRef.current = true;
       if (shot.shareUrl) setLinked(true);

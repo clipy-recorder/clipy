@@ -148,13 +148,28 @@ pnpm install --frozen-lockfile
 pnpm tauri:icon
 pnpm setup:native-deps            # macOS: downloads the FFmpeg framework
 pnpm exec tsc --noEmit
-bash scripts/test-rust.sh --locked --lib  # macOS
-node --test scripts/desktop-packaging.test.mjs scripts/speech-permissions.test.mjs
+pnpm test
+node --test scripts/*.test.mjs    # any OS; macOS-only tests skip elsewhere
 pnpm tauri:dev                    # run the desktop app
+pnpm exec node scripts/tauri-local.mjs build --debug --bundles app  # macOS: Local mode needs a .app bundle (pnpm tauri:dev is unbundled)
 pnpm tauri:build                  # build the app bundle or installer
 ```
 
-The crates in `desktop/src-tauri/crates/` have their own `cargo test`.
+The app's Rust tests need each OS's native setup: `bash scripts/test-rust.sh
+--locked --lib` on macOS only, and on Windows the staging steps and
+`cargo test --locked --lib --bins` in PowerShell. On Linux, CI compiles the app
+(`cargo check --locked`) and does not run its tests. The three crates in
+`desktop/src-tauri/crates/` run on their own, as CI runs them:
+
+```bash
+(cd src-tauri/crates/clipy-local-edition && cargo test --locked)
+(cd src-tauri/crates/clipy-local-moments && cargo test --locked)
+(cd src-tauri/crates/clipy-local-stt && cargo test --locked --no-default-features)
+```
+
+`clipy-local-stt`'s default features build the sherpa-onnx engine, which
+needs its staged archive. [desktop/README.md, "Test it"](desktop/README.md#test-it)
+lists every step per OS.
 
 ## Plugins
 

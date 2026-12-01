@@ -3,6 +3,7 @@ import { after, before, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { createElement as h } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import { IntlProvider } from "use-intl";
 import { createServer } from "vite";
 
 let server;
@@ -81,4 +82,25 @@ test("the compact Settings tablist names and links its single tab stop", () => {
   assert.ok(buttons.every((button) => button.includes('aria-controls="panel"')));
   assert.equal(buttons.filter((button) => button.includes('tabindex="-1"')).length, 3);
   assert.match(buttons[2], /id="panel-preferences".*tabindex="0".*aria-selected="true"/);
+});
+
+test("tab keys follow the list's orientation and wrap", () => {
+  const keys = ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End", "a"];
+  const targets = (i, orientation) => keys.map((key) => ui.tabKeyTarget(key, i, 5, orientation));
+  assert.deepEqual(targets(0, "horizontal"), [4, 1, null, null, 0, 4, null]);
+  assert.deepEqual(targets(4, "vertical"), [null, null, 3, 0, 0, 4, null]);
+});
+
+test("the Settings window renders the linked tabs without a dialog", async () => {
+  const { SettingsSheet } = await server.ssrLoadModule("/src/components/recorder/SettingsSheet.tsx");
+  const english = (await server.ssrLoadModule("/src/vendor/i18n/messages/en/desktop.json")).default;
+  const render = (layout) => renderToStaticMarkup(h(IntlProvider, { locale: "en", timeZone: "UTC", messages: { desktop: english } },
+    h(SettingsSheet, { layout, tab: "shortcuts", onBack() {}, user: null, version: null })));
+  const windowMarkup = render("window");
+  assert.ok(!windowMarkup.includes("<dialog"));
+  assert.match(windowMarkup, /role="tablist" aria-label="[^"]+" aria-orientation="vertical"/);
+  const panel = windowMarkup.match(/<div id="([^"]+)" role="tabpanel" aria-labelledby="([^"]+)"/);
+  assert.ok(panel && windowMarkup.includes(`id="${panel[2]}" aria-controls="${panel[1]}" tabindex="0"`));
+  // There is no sheet layout any more: Settings always renders the window.
+  assert.ok(!render("sheet").includes("<dialog"));
 });

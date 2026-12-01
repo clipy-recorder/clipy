@@ -197,6 +197,8 @@ The full product docs live at [clipy.online/docs](https://clipy.online/docs).
 
 Not sure whether to use hosted or local recording? See the [hosted vs. local AREC comparison](docs/hosted-vs-local.md).
 
+Want to know why a moment was or wasn't picked? See [how Clipy Local picks moments](docs/moments.md).
+
 ## Record with the Clipy app
 
 1. Get Clipy for your device:
@@ -302,7 +304,6 @@ pnpm.
 ```bash
 cd desktop
 pnpm install --frozen-lockfile
-pnpm tauri:icon         # once: generates the app icons
 pnpm setup:native-deps  # macOS, once: downloads the FFmpeg framework
 pnpm tauri:dev          # run it
 pnpm tauri:build        # build the app bundle or installer
@@ -356,7 +357,7 @@ see how `planMoments` is called.
 
 | Path | What it does |
 | --- | --- |
-| `desktop/` | The Clipy desktop app for macOS and Windows. |
+| `desktop/` | The Clipy desktop app for macOS and Windows, including [meeting notes](docs/meetings.md): who said what on a call, a summary, decisions and action items, with no bot in the call. |
 | `packages/moments` | Picks the moments worth a screenshot. Rules on your machine find highlights, drawings, clicks and pauses; with a model it also finds what you pointed at while talking. |
 | `packages/config` | Settings: which model picks spoken moments and how recordings are transcribed, from a config file and env vars. |
 | `packages/capture` | Records the screen with ffmpeg on macOS, Windows and Linux, with a pointer and click sidecar where the OS allows it. |
@@ -379,6 +380,7 @@ running on your machine with Ollama or LM Studio.
 | A model provider (OpenRouter, OpenAI, Gemini, Groq or a custom URL) | The transcript text, the labels of what you clicked, and a bounded sample of pointer and key events go to that provider, under its terms. Video and screenshots do not. With OpenRouter, requests also name the app (`HTTP-Referer: https://clipy.online`, `X-Title: Clipy`), as OpenRouter asks apps to. |
 | On-device transcription | Nothing: the audio stays on your machine. |
 | A transcription key (OpenAI, Groq, Deepgram, AssemblyAI, ElevenLabs, Gemini or Rev.ai) | The audio goes to that provider, under its terms. |
+| Meeting notes from a model provider | The meeting transcript, with speaker names, goes to that provider, under its terms. With Ollama or LM Studio, nothing leaves your machine. See [meeting notes](docs/meetings.md#where-your-data-goes). |
 
 ## Contribute
 

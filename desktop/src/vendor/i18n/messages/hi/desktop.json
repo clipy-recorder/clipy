@@ -2,9 +2,11 @@
   "native": {
     "tray": {
       "openClipy": "Clipy खोलें",
+      "openRecordingsFolder": "रिकॉर्डिंग फ़ोल्डर खोलें",
       "quit": "Clipy बंद करें",
       "whatsNew": "नया क्या है…",
       "settings": "सेटिंग्स…",
+      "localLibrary": "लोकल लाइब्रेरी…",
       "showPointer": "पॉइंटर दिखाएँ ({shortcut})",
       "signIn": "Clipy में साइन इन करें…",
       "startRecording": "रिकॉर्डिंग शुरू करें",
@@ -64,7 +66,14 @@
       "welcome": "Clipy में आपका स्वागत है",
       "notes": "नोट्स",
       "localRecording": "Clipy रिकॉर्डिंग",
+      "localLibrary": "Clipy लोकल लाइब्रेरी",
       "dictation": "Clipy डिक्टेशन"
+    },
+    "localExport": {
+      "saveVideoTitle": "वीडियो सेव करें",
+      "exportZipTitle": "रिकॉर्डिंग को ZIP के रूप में एक्सपोर्ट करें",
+      "videoFilter": "MP4 वीडियो",
+      "zipFilter": "ZIP आर्काइव"
     },
     "agentConsent": {
       "title": "Clipy: क्या AI एजेंट को रिकॉर्ड करने दें?",
@@ -769,7 +778,7 @@
     "failed": "वेबकैम शुरू नहीं हो सका। System Settings > Privacy > Camera जांचें।"
   },
   "areaSelect": {
-    "adjustHint": "आकार बदलने के लिए कोने खींचें, खिसकाने के लिए अंदर से खींचें — पुष्टि के लिए Enter, रद्द करने के लिए Esc",
+    "adjustHint": "आकार बदलने के लिए कोने खींचें, खिसकाने के लिए अंदर से खींचें। पुष्टि के लिए Enter, रद्द करने के लिए Esc",
     "video": {
       "title": "कस्टम साइज़ रिकॉर्डिंग",
       "hint": "ठीक उतना ही रिकॉर्ड करता है जितना आप बनाते हैं। Esc से रद्द करें।",
@@ -1208,7 +1217,7 @@
       "customColor": "कस्टम रंग",
       "strokeWeight": "लाइन की मोटाई",
       "stroke": "{weight} लाइन",
-      "background": "Background",
+      "background": "बैकग्राउंड",
       "backgroundTitle": "बैकग्राउंड, पैडिंग, कोने और शैडो",
       "undo": "पहले जैसा करें",
       "undoTitle": "पहले जैसा करें ({keys})",
@@ -1224,10 +1233,10 @@
     "delete": "डिलीट करें",
     "deleting": "डिलीट हो रहा है…",
     "deleteTitle": "इस स्क्रीनशॉट को कॉपी किए बिना डिलीट करें",
-    "copy": "Copy image",
+    "copy": "इमेज कॉपी करें",
     "copying": "कॉपी हो रहा है…",
     "copyTitle": "इमेज को क्लिपबोर्ड पर कॉपी करें ({keys})",
-    "upload": "Upload",
+    "upload": "अपलोड करें",
     "uploading": "अपलोड हो रहा है…",
     "updateLink": "लिंक अपडेट करें",
     "updating": "अपडेट हो रहा है…",

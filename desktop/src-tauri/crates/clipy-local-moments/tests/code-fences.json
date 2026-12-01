@@ -143,5 +143,50 @@
     "case": "A fence closed mid-line by four backticks, with prose after it",
     "answer": "Here: ```json {} ```` thanks",
     "json": "{}"
+  },
+  {
+    "case": "Reasoning, then plain JSON",
+    "answer": "<think>Maybe [1]?</think>\n{\"moments\":[]}",
+    "json": "\n{\"moments\":[]}"
+  },
+  {
+    "case": "Reasoning, then a fenced block",
+    "answer": "\n<think>\nNo clicks.\n</think>\n\n```json\n{\"moments\":[]}\n```",
+    "json": "{\"moments\":[]}"
+  },
+  {
+    "case": "A fenced draft in the reasoning is not the answer",
+    "answer": "<think>Draft:\n```json\n{\"draft\":1}\n```\n</think>\nHere are the moments:\n```json\n{\"moments\":[]}\n```",
+    "json": "{\"moments\":[]}"
+  },
+  {
+    "case": "An empty reasoning block, then plain JSON",
+    "answer": "<think>\n\n</think>\n\n{}",
+    "json": "\n\n{}"
+  },
+  {
+    "case": "Two reasoning blocks, then plain JSON",
+    "answer": "<think>a</think>\n<think>b</think>{}",
+    "json": "{}"
+  },
+  {
+    "case": "Unicode spaces before the reasoning",
+    "answer": "\u00a0\ufeff<think>a</think>{}",
+    "json": "{}"
+  },
+  {
+    "case": "Reasoning that never ends leaves no answer",
+    "answer": "<think>Draft:\n```json\n{\"draft\":1}\n```",
+    "json": ""
+  },
+  {
+    "case": "Reasoning with no answer after it",
+    "answer": "<think>a</think>",
+    "json": ""
+  },
+  {
+    "case": "Reasoning markers inside plain JSON stay in the JSON",
+    "answer": "{\"r\":\"<think>a</think>\"}",
+    "json": "{\"r\":\"<think>a</think>\"}"
   }
 ]

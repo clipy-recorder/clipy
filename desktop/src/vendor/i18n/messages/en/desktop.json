@@ -6,6 +6,7 @@
       "quit": "Quit Clipy",
       "whatsNew": "What's New…",
       "settings": "Settings…",
+      "localLibrary": "Local Library…",
       "showPointer": "Show Pointer ({shortcut})",
       "signIn": "Sign in to Clipy…",
       "startRecording": "Start Recording",
@@ -65,7 +66,14 @@
       "annotate": "Annotate screenshot",
       "welcome": "Welcome to Clipy",
       "notes": "Notes",
-      "localRecording": "Clipy recording"
+      "localRecording": "Clipy recording",
+      "localLibrary": "Clipy Local library"
+    },
+    "localExport": {
+      "saveVideoTitle": "Save video",
+      "exportZipTitle": "Export recording as ZIP",
+      "videoFilter": "MP4 video",
+      "zipFilter": "ZIP archive"
     },
     "agentConsent": {
       "title": "Clipy: allow AI agents to record?",
@@ -188,9 +196,6 @@
       "loading": "Loading settings…",
       "save": "Save",
       "saving": "Saving…",
-      "shortcuts": {
-        "clearLabel": "Clear shortcut {label}"
-      },
       "megabytes": "{mb} MB",
       "providers": {
         "none": "Rules only",
@@ -238,6 +243,9 @@
           "english-fast": "English, fast (Parakeet TDT-CTC 110M)",
           "multilingual": "All languages (Whisper base)"
         },
+        "remove": "Remove ({size})",
+        "removeLabel": "Remove {label} ({size})",
+        "removing": "Removing…",
         "installed": "Downloaded. Transcribes on this {device}.",
         "verifying": "Checking the download…",
         "downloading": "Downloading {received} of {total}",
@@ -245,7 +253,10 @@
         "button": "Download",
         "buttonLabel": "Download {label}",
         "started": "Downloading {label}",
-        "milestone": "Downloading {label}, {percent, number, percent}"
+        "milestone": "Downloading {label}, {percent, number, percent}",
+        "cancel": "Cancel",
+        "cancelLabel": "Cancel the {label} download",
+        "cancelling": "Cancelling…"
       },
       "privacyNoticeMac": "With no model provider and Apple Speech, nothing leaves this {device}. A model provider receives the transcript text, click labels and a bounded sample of pointer and key events. A transcription key sends the audio to that provider.",
       "privacyNoticeWindows": "With no model provider and a downloaded transcription model, nothing leaves this {device}. A model provider receives the transcript text, click labels and a bounded sample of pointer and key events. A transcription key sends the audio to that provider.",
@@ -276,8 +287,6 @@
       "preferences": "Preferences",
       "shortcuts": "Shortcuts"
     },
-    "openWindow": "Open full settings",
-    "openWindowHint": "Open Settings in its own window, with room for every section",
     "transcriptionTab": {
       "modelTitle": "Speech model",
       "wordsTitle": "Words and spelling"
@@ -510,6 +519,25 @@
         "introWindows": "The recommended English model listens for these words while you talk, and every local transcript spells them exactly as you typed them."
       },
       "introWindows": "Clipy downloads its recommended open-source model by itself, then transcribes your Local recordings and dictation on this PC, so the audio never leaves it. You can pick another model below. Until a model is ready, or with Clipy (online), Clipy transcribes each Local recording after you stop."
+    },
+    "meetings": {
+      "title": "Meeting notes",
+      "enable": {
+        "title": "Meeting notes",
+        "subtitle": "Recordings that capture your computer's audio keep your microphone and the call apart. Afterwards Clipy writes down who said what and asks your model for a summary, decisions and action items. No bot joins the call. Turning this on downloads the voice models (47 MB) once."
+      },
+      "offer": {
+        "title": "Offer to record calls",
+        "subtitle": "When Zoom, Teams, Meet in a browser or another call app starts using your microphone, Clipy asks whether to record. If you say yes, it stops when the call ends."
+      },
+      "transcriber": "Transcribed on this computer with {model}.",
+      "noTranscriber": "Download a transcription model above: meeting transcripts are made on this computer.",
+      "voicesReady": "Voice models installed: the people on the call are told apart.",
+      "voicesDownloading": "Downloading the voice models… {percent}%",
+      "voicesFailed": "The voice models did not download. Turn meeting notes off and on to try again; until then everyone on the call is one speaker.",
+      "voicesMissing": "The voice models ({size}) download when needed.",
+      "writer": "Notes are written by {writer}.",
+      "systemAudio": "Turn on system audio for the recording, so the call is captured."
     }
   },
   "ui": {
@@ -906,6 +934,14 @@
       "confirmTitle": "Sign out on this {device}?",
       "confirmBody": "Your recordings stay in your library. The next person to sign in records to their own account.",
       "cancel": "Cancel"
+    },
+    "meetingOffer": {
+      "call": "A {app} call started. Record it for meeting notes?",
+      "browser": "{app} is using your microphone. Record the call for meeting notes?",
+      "detail": "Clipy records your microphone and the call separately, then writes who said what, a summary, decisions and action items. No bot joins the call.",
+      "record": "Record",
+      "notNow": "Not now",
+      "accepted": "System audio is on. Choose what to share and press Record; Clipy stops when the {app} call ends."
     }
   },
   "notes": {
@@ -1002,7 +1038,7 @@
     "failed": "Could not start webcam. Check System Settings > Privacy > Camera."
   },
   "areaSelect": {
-    "adjustHint": "Drag the corners to resize, drag inside to move — Enter to confirm, Esc to cancel",
+    "adjustHint": "Drag the corners to resize, drag inside to move. Enter to confirm, Esc to cancel",
     "video": {
       "title": "Custom size recording",
       "hint": "Records exactly the size you draw. Esc cancels.",
@@ -1052,6 +1088,11 @@
     "clearSearch": "Clear search",
     "noSpeech": "No speech recognized.",
     "transcribing": "Transcribing…",
+    "saveVideo": "Save video…",
+    "saving": "Saving…",
+    "saved": "Saved",
+    "saveFailed": "Could not save",
+    "allRecordings": "All recordings",
     "shortcuts": {
       "buttonLabel": "Keyboard shortcuts",
       "title": "Keyboard shortcuts",
@@ -1064,6 +1105,114 @@
         "space": "Space",
         "enter": "Enter"
       }
+    },
+    "meeting": {
+      "tab": "Meeting",
+      "recordingTab": "Moments and transcript",
+      "callIn": "Call in {app}",
+      "copy": "Copy notes",
+      "copied": "Copied",
+      "write": "Write notes",
+      "rewrite": "Write notes again",
+      "redoTranscript": "Redo transcript",
+      "transcribing": "Transcribing each side of the call on this computer…",
+      "voices": "Telling the voices on the call apart…",
+      "writing": "Writing notes…",
+      "failed": "The meeting transcript could not be made.",
+      "notes": "Meeting notes",
+      "done": "Done",
+      "playFrom": "Play from {time}",
+      "writtenBy": "Written by {writer} from the transcript. Check anything important against the recording.",
+      "speakers": "Speakers",
+      "you": "You",
+      "others": "Others",
+      "person": "Person {n}",
+      "rename": "Name this speaker",
+      "nameLabel": "Name for {speaker}",
+      "save": "Save",
+      "maybe": "({name}?)",
+      "notSplit": "Everyone on the call is shown as Others: the voice models were not available. They download when meeting notes are turned on.",
+      "transcript": "Who said what",
+      "noSpeech": "No speech was transcribed.",
+      "echoDropped": "{count, plural, one {# line} other {# lines}} heard through your speakers left out of your side."
+    }
+  },
+  "library": {
+    "title": "Local library",
+    "subtitle": "{count, plural, one {# recording} other {# recordings}} · {size} on this {device}",
+    "search": "Search recordings",
+    "untitled": "Recording from {date}",
+    "today": "Today",
+    "yesterday": "Yesterday",
+    "status": {
+      "ready": "Ready",
+      "processing": "Processing",
+      "failed": "Needs attention",
+      "recording": "Recording"
+    },
+    "origin": {
+      "agent": "Recorded by an agent",
+      "talk": "Show take"
+    },
+    "kept": "Kept",
+    "moments": "{count, plural, one {# moment} other {# moments}}",
+    "actions": {
+      "copyArecPath": "Copy AREC path",
+      "copied": "Copied",
+      "saveVideo": "Save video…",
+      "saving": "Saving…",
+      "exportZip": "Export as ZIP…",
+      "exporting": "Exporting…",
+      "showInFinder": "Show in Finder",
+      "showInExplorer": "Show in Explorer",
+      "keep": "Keep",
+      "stopKeeping": "Stop keeping",
+      "keepHint": "Kept recordings never clear by themselves.",
+      "retry": "Retry",
+      "delete": "Delete",
+      "confirmDelete": "Move this recording to the Trash?",
+      "confirmDeleteWindows": "Move this recording to the Recycle Bin?",
+      "moveToTrash": "Move to Trash",
+      "moveToRecycleBin": "Move to Recycle Bin",
+      "cancel": "Cancel"
+    },
+    "saved": "Saved {name}",
+    "player": {
+      "missing": "The video is no longer on this {device}.",
+      "loading": "Loading the recording…"
+    },
+    "keyMoments": {
+      "title": "Key moments",
+      "pending": "Picking key moments…",
+      "empty": "No key moments in this recording."
+    },
+    "transcript": {
+      "title": "Transcript",
+      "copy": "Copy transcript",
+      "pending": "Transcribing…",
+      "empty": "No speech recognized."
+    },
+    "agent": {
+      "title": "Give it to your AI agent",
+      "body": "Paste the path into Claude Code, Codex or Cursor. The agent reads the transcript, key moments and screenshots straight from this {device}."
+    },
+    "sendTo": {
+      "title": "Send it to someone",
+      "body": "Save video gives you one MP4 with a readable name. Save it to your Desktop, or straight into a OneDrive, Dropbox or Google Drive folder, then send it in Teams, Slack or email.",
+      "zip": "Export as ZIP keeps the AREC, screenshots and transcript together, so the other person's agent can read it too."
+    },
+    "processing": "Clipy is finishing this recording on your {device}. It stays here the whole time.",
+    "empty": {
+      "title": "No local recordings yet",
+      "body": "Switch the recorder to Local AI and record. Each recording shows up here with its transcript and key moments, and stays on this {device}."
+    },
+    "noMatch": "No recordings match “{query}”.",
+    "notFound": "This recording is no longer on this {device}.",
+    "cloud": {
+      "title": "Cloud library",
+      "open": "Open your cloud library",
+      "body": "Recordings you uploaded, on clipy.online",
+      "failed": "Could not open the browser. Go to clipy.online/videos."
     }
   },
   "whatsNew": {

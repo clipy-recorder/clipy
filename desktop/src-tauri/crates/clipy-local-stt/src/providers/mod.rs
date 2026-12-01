@@ -21,6 +21,7 @@ mod deepgram;
 mod elevenlabs;
 mod gemini;
 pub(crate) mod http;
+mod language;
 mod openai;
 
 pub use assemblyai::ASSEMBLYAI_BASE_URL;

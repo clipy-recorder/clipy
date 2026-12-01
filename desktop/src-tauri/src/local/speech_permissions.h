@@ -6,7 +6,7 @@
 static inline NSString *ClipySpeechConfigurationError(void) {
     NSBundle *bundle = NSBundle.mainBundle;
     if (![bundle.bundleURL.pathExtension isEqualToString:@"app"]) {
-        return @"Open Clipy from its application bundle to use Local mode. For development, run pnpm run tauri:dev:app from desktop/.";
+        return @"Open Clipy from its application bundle to use Local mode. For development, from desktop/ run pnpm exec node scripts/tauri-local.mjs build --debug --bundles app, then open the Clipy Local.app it writes under src-tauri/target/debug/bundle/macos/.";
     }
     id description = [bundle objectForInfoDictionaryKey:@"NSSpeechRecognitionUsageDescription"];
     if (![description isKindOfClass:NSString.class] ||

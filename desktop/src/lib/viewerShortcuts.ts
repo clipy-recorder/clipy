@@ -33,6 +33,7 @@ export interface ShortcutKeyEventLike {
   shiftKey?: boolean;
   defaultPrevented?: boolean;
   target?: unknown;
+  getModifierState?: (keyArg: string) => boolean;
 }
 
 const TEXT_FIELD_SELECTOR = "input, textarea, select";
@@ -77,21 +78,53 @@ function shouldLetControlHandleSpace(target: unknown): boolean {
   return false;
 }
 
+function hasNonCharacterModifier(event: ShortcutKeyEventLike): boolean {
+  return Boolean(
+    event.metaKey ||
+      event.ctrlKey ||
+      event.altKey ||
+      event.getModifierState?.("AltGraph"),
+  );
+}
+
+/**
+ * Allows layout-required AltGr (Ctrl+Alt or AltGraph) and Option (Alt) when
+ * typing printable shortcuts (`[`, `]`, `?`), while rejecting Cmd and plain Ctrl.
+ */
+function hasDisallowedCharacterModifier(event: ShortcutKeyEventLike): boolean {
+  if (event.metaKey) return true;
+  if (event.ctrlKey && !event.altKey && event.getModifierState?.("AltGraph") !== true) {
+    return true;
+  }
+  return false;
+}
+
 /** Maps a window keydown event in the viewer to its command, or null if ignored. */
 export function resolveViewerShortcut(
   event: ShortcutKeyEventLike,
   options: { helpOpen: boolean },
 ): ViewerShortcutCommand | null {
   if (event.defaultPrevented) return null;
-  if (event.metaKey || event.ctrlKey || event.altKey) return null;
   if (isTextInputTarget(event.target)) return null;
+
+  if (!hasDisallowedCharacterModifier(event)) {
+    if (event.key === "?") {
+      return { type: "toggleHelp" };
+    }
+
+    if (event.key === "[") {
+      return { type: "seekMoment", direction: -1 };
+    }
+
+    if (event.key === "]") {
+      return { type: "seekMoment", direction: 1 };
+    }
+  }
+
+  if (hasNonCharacterModifier(event)) return null;
 
   if (event.key === "Escape" && options.helpOpen) {
     return { type: "closeHelp" };
-  }
-
-  if (event.key === "?") {
-    return { type: "toggleHelp" };
   }
 
   if (event.key === "ArrowLeft" && !event.shiftKey) {
@@ -100,14 +133,6 @@ export function resolveViewerShortcut(
 
   if (event.key === "ArrowRight" && !event.shiftKey) {
     return { type: "seekRelative", deltaMs: SEEK_STEP_MS };
-  }
-
-  if (event.key === "[") {
-    return { type: "seekMoment", direction: -1 };
-  }
-
-  if (event.key === "]") {
-    return { type: "seekMoment", direction: 1 };
   }
 
   if ((event.key === " " || event.code === "Space") && !event.shiftKey) {

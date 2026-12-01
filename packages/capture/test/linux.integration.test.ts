@@ -3,7 +3,7 @@
  * an ffmpeg that has x11grab and libx264; skipped elsewhere.
  */
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -149,7 +149,8 @@ describe.skipIf(!enabled)("Linux capture on a virtual display", () => {
   });
 
   it("pauses and resumes: the pause is cut from the video, times stay on the recorded clock, and no segment files are left behind", async () => {
-    const out = join(dir, "paused.mp4");
+    const recordingDir = mkdtempSync(join(dir, "owner's demo\\take-"));
+    const out = join(recordingDir, "paused.mp4");
     const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
     const t0 = Date.now();
     const session = await startCapture({ outPath: out, xDisplay: display.display, fps: 30 });
@@ -187,7 +188,41 @@ describe.skipIf(!enabled)("Linux capture on a virtual display", () => {
     }
 
     // The scratch directory and its segment files are cleaned up.
-    expect(readdirSync(dir).filter((f) => f.startsWith(".clipy-seg-"))).toEqual([]);
+    expect(readdirSync(recordingDir)).toEqual(["paused.mp4"]);
+  }, 30000);
+
+  it("keeps both good clips and the destination when ffmpeg cannot read the middle segment", async () => {
+    const recordingDir = mkdtempSync(join(dir, "failed-join-"));
+    const out = join(recordingDir, "take.mp4");
+    const session = await startCapture({ outPath: out, xDisplay: display.display });
+    await session.pause();
+    const [scratch] = readdirSync(recordingDir);
+    const recovery = join(recordingDir, scratch);
+    await session.resume();
+    await session.pause();
+    writeFileSync(join(recovery, "seg-1.mp4"), "invalid MP4");
+    writeFileSync(out, "existing destination");
+    await session.resume();
+
+    await expect(session.stop()).rejects.toThrow(recovery);
+    expect(readFileSync(out, "utf8")).toBe("existing destination");
+    expect(readFileSync(join(recovery, "concat.txt"), "utf8")).toBe("file seg-0.mp4\nfile seg-1.mp4\nfile seg-2.mp4\n");
+    expect(decodes(join(recovery, "seg-0.mp4"))).toBe(true);
+    expect(decodes(join(recovery, "seg-2.mp4"))).toBe(true);
+  }, 30000);
+
+  it("keeps a paused clip if its final rename fails", async () => {
+    const recordingDir = mkdtempSync(join(dir, "failed-rename-"));
+    const out = join(recordingDir, "take.mp4");
+    const session = await startCapture({ outPath: out, xDisplay: display.display });
+    await session.pause();
+    const [scratch] = readdirSync(recordingDir);
+    const recovery = join(recordingDir, scratch);
+    mkdirSync(out);
+
+    await expect(session.stop()).rejects.toThrow(recovery);
+    expect(statSync(out).isDirectory()).toBe(true);
+    expect(decodes(join(recovery, "seg-0.mp4"))).toBe(true);
   }, 30000);
 
   it("stops while paused, keeps the output, and then rejects pause()/resume()", async () => {
