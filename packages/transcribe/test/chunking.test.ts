@@ -660,3 +660,16 @@ describe("grouping", () => {
     expect(groupWordsForLanguage(words, language)).toEqual([{ start: 0, end: 1, text: expected, words }]);
   });
 });
+
+describe("speechSecIn", () => {
+  it("does not double-count overlapping or unsorted silence spans", () => {
+    const silences: SilenceSpan[] = [
+      { startSec: 3, endSec: 7 },
+      { startSec: 1, endSec: 5 },
+      { startSec: 2, endSec: 4 },
+    ];
+    expect(speechSecIn(silences, 0, 10)).toBe(4);
+    expect(speechSecIn(silences, 10, 10)).toBe(0);
+    expect(speechSecIn(silences, 10, 5)).toBe(0);
+  });
+});
