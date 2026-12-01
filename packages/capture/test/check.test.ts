@@ -1,7 +1,8 @@
+
 import { describe, expect, it } from "vitest";
 import { checkCapture, hasDevice, hasFilter } from "../src/check.js";
 import { looksLikeMacPermissionError, parseProbeJson } from "../src/capture.js";
-import type { Runner } from "../src/proc.js";
+import { ffmpegPath, type Runner } from "../src/proc.js";
 import { FAKE_FFMPEG, FAKE_FFPROBE } from "./fakeTools.js";
 
 const DEVICES = `Devices:
@@ -30,6 +31,14 @@ describe("ffmpeg feature detection", () => {
     expect(hasDevice(DEVICES, "gdigrab")).toBe(false);
     expect(hasFilter(" ... ddagrab           |->V       Grab Windows Desktop images using Desktop Duplication API\n", "ddagrab")).toBe(true);
     expect(hasFilter(" ... gfxcapture        |->V       Capture\n", "ddagrab")).toBe(false);
+  });
+});
+
+describe("executable path detection", () => {
+  it("accepts an absolute executable path when the target platform differs from the host", () => {
+    expect(
+      ffmpegPath("linux", { CLIPY_FFMPEG: FAKE_FFMPEG }),
+    ).toBe(FAKE_FFMPEG);
   });
 });
 
