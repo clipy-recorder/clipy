@@ -94,6 +94,34 @@ jobs:
       - run: pnpm run typecheck
       - run: pnpm test
 
+  # The same package suites on Windows. A test that builds a path with join()
+  # and then passes platform "linux" only fails here, so this keeps that from
+  # coming back (it happened twice in packages/capture/test/proc.test.ts).
+  packages-windows:
+    name: Packages (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
+
+      - name: Install ffmpeg
+        run: choco install ffmpeg --no-progress -y
+
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm run build
+      - run: pnpm run typecheck
+      - run: pnpm test
+
   local-rust-checks:
     name: Local Rust checks (${{ matrix.crate }})
     runs-on: ubuntu-24.04
