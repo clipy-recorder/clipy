@@ -37,7 +37,7 @@ export { extractAudio, NoAudioTrackError } from "./audio.js";
 export { defaultModelDir, downloadModel, LOCAL_MODELS, modelStatus, ChecksumError, DownloadTooLargeError, ModelWriteError, type LocalModel, type ModelFile } from "./models.js";
 export { ModelNotInstalledError, resolveThreads } from "./local.js";
 export { ProviderError } from "./providers/http.js";
-export { toSrt, toVtt } from "./subtitles.js";
+export { fromSrt, fromVtt, toSrt, toVtt } from "./subtitles.js";
 
 const DIARIZE_PROVIDERS = new Set(["deepgram", "assemblyai"]);
 
