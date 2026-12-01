@@ -552,6 +552,13 @@
       "ready": "AREC ready",
       "failed": "Local processing failed"
     },
+    "micConfirmation": {
+      "title": "Microphone unavailable",
+      "disconnected": "Your selected microphone is disconnected. This recording will have no microphone audio.",
+      "startWithout": "Start without microphone",
+      "choose": "Choose microphone",
+      "cancel": "Cancel"
+    },
     "recoveryAge": {
       "minutes": "{minutes} min ago",
       "hours": "{hours}h ago",

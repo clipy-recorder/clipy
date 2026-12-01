@@ -232,11 +232,11 @@ function sourceHighlightRect(
     const display = sources.displays.find((d) => d.id === source.id);
     return display
       ? {
-          x: display.x,
-          y: display.y,
-          width: display.width,
-          height: display.height,
-        }
+        x: display.x,
+        y: display.y,
+        width: display.width,
+        height: display.height,
+      }
       : null;
   }
 
@@ -254,11 +254,11 @@ function sourceHighlightRect(
   const window = sources.windows.find((w) => w.id === source.id);
   return window
     ? {
-        x: window.x,
-        y: window.y,
-        width: window.width,
-        height: window.height,
-      }
+      x: window.x,
+      y: window.y,
+      width: window.width,
+      height: window.height,
+    }
     : null;
 }
 
@@ -689,6 +689,8 @@ export default function Home({ user, onCloud, initialLocal = false }: Props) {
   cameraOnlyRef.current = cameraOnly;
   const captureSetupComplete = cameraOnly || permissionSetupComplete;
   const [audioDevices, setAudioDevices] = useState<AudioDeviceDto[]>([]);
+  const [micConfirmationOpen, setMicConfirmationOpen] = useState(false);
+  const startWithoutMicRef = useRef(false);
   const [audioOptions, setAudioOptions] = useState<AudioOptionsDto>({
     includeSystemAudio: true,
     includeMic: true,
@@ -793,7 +795,7 @@ export default function Home({ user, onCloud, initialLocal = false }: Props) {
       .then((value) => {
         if (!disposed && typeof value === "string") setNotes(value);
       })
-      .catch(() => {});
+      .catch(() => { });
     const off = settingsStore.onKeyChange<string>(RECORDING_NOTES_KEY, (value) => {
       if (!disposed) setNotes(typeof value === "string" ? value : "");
     });
@@ -847,7 +849,7 @@ export default function Home({ user, onCloud, initialLocal = false }: Props) {
     setShotBusy(true);
     setError(null);
     setLastShot(null);
-    hideSourceHighlight().catch(() => {});
+    hideSourceHighlight().catch(() => { });
     const displayId = fromShortcut
       ? null
       : pendingSelection?.type === "display"
@@ -875,14 +877,14 @@ export default function Home({ user, onCloud, initialLocal = false }: Props) {
   };
   // ⌘⇧2 (and any full-screen key) from anywhere. Rust only sends this while idle; a capture
   // that cannot run yet opens the popover on the screenshot tab instead.
-  const screenshotShortcutRef = useRef<(mode: ScreenshotModeDto) => void>(() => {});
+  const screenshotShortcutRef = useRef<(mode: ScreenshotModeDto) => void>(() => { });
   screenshotShortcutRef.current = (mode) => {
     if (state.phase === "idle" && captureSetupComplete && !gated) {
       void takeScreenshot(mode, true);
     } else {
       setCaptureMode("screenshot");
       setShotMode(mode);
-      showScreenshotPanel().catch(() => {});
+      showScreenshotPanel().catch(() => { });
     }
   };
   useEffect(() => {
@@ -907,7 +909,7 @@ export default function Home({ user, onCloud, initialLocal = false }: Props) {
           display: rows.find((row) => row.action === "screenshot_display")?.hotkey ?? "",
         }),
       )
-      .catch(() => {});
+      .catch(() => { });
   }, [captureMode, activePanel]);
   const openSettings = (tab: SettingsTab = "enhance") => {
     setActivePanel(null);
@@ -918,7 +920,7 @@ export default function Home({ user, onCloud, initialLocal = false }: Props) {
     // auto-open off from its own window. The panel is hidden rather than
     // unmounted between recordings, so without this re-read Settings would
     // show a switch that disagrees with what the app just did.
-    getAppSettings().then(setAppSettings).catch(() => {});
+    getAppSettings().then(setAppSettings).catch(() => { });
   };
   // Live mic level for the microphone row while the panel is open: the
   // native check samples for 1.2s and reports levels; loop it while idle.
@@ -957,7 +959,7 @@ export default function Home({ user, onCloud, initialLocal = false }: Props) {
         applyEntitlement(e);
         if (e.known && e.is_pro) upgradeOpenedRef.current = false;
       })
-      .catch(() => {});
+      .catch(() => { });
   }, [panelVisible, panelFocused, applyEntitlement]);
   // Cleared when Rust re-shows the popover after a recording; set again by
   // any user interaction with the picker. Keeps the post-recording reshow
@@ -1010,7 +1012,7 @@ export default function Home({ user, onCloud, initialLocal = false }: Props) {
         finishPermissionSetup();
       })
       .catch(() => offerOnboardingWindow())
-      .catch(() => {});
+      .catch(() => { });
   }, [state.phase, panelVisible, recordingSettingsLoaded, captureSetupComplete, finishPermissionSetup]);
   useEffect(() => {
     let disposed = false;
@@ -1195,10 +1197,10 @@ export default function Home({ user, onCloud, initialLocal = false }: Props) {
   // popover keeps its copy in `appSettings` so both sheets show one truth.
   const cameraLook: CameraLookDto = appSettings
     ? {
-        touchUpEnabled: appSettings.touchUpEnabled,
-        touchUpStrength: appSettings.touchUpStrength,
-        autoLighting: appSettings.autoLighting,
-      }
+      touchUpEnabled: appSettings.touchUpEnabled,
+      touchUpStrength: appSettings.touchUpStrength,
+      autoLighting: appSettings.autoLighting,
+    }
     : DEFAULT_CAMERA_LOOK;
   const changeCameraLook = async (look: CameraLookDto) => {
     setAppSettings((prev) => (prev ? { ...prev, ...look } : prev));
@@ -1338,7 +1340,7 @@ export default function Home({ user, onCloud, initialLocal = false }: Props) {
   const refreshSources = (options: RefreshSourcesOptions = {}) => {
     if (cameraOnlyRef.current) {
       void refreshWebcamDevices(false);
-      void listAudioInputDevices().then(setAudioDevices).catch(() => {});
+      void listAudioInputDevices().then(setAudioDevices).catch(() => { });
       return;
     }
     setLoadingSources(true);
@@ -1458,9 +1460,9 @@ export default function Home({ user, onCloud, initialLocal = false }: Props) {
   const previewSource = (source: CaptureSourceDto | null) => {
     const rect = sourceHighlightRect(sources, source);
     if (rect) {
-      showSourceHighlight(rect).catch(() => {});
+      showSourceHighlight(rect).catch(() => { });
     } else {
-      hideSourceHighlight().catch(() => {});
+      hideSourceHighlight().catch(() => { });
     }
   };
 
@@ -1518,7 +1520,7 @@ export default function Home({ user, onCloud, initialLocal = false }: Props) {
     if (windowSelecting) return;
     setWindowSelecting(true);
     setSourceTab("window");
-    hideSourceHighlight().catch(() => {});
+    hideSourceHighlight().catch(() => { });
     try {
       const windowId = await pickWindowInteractively();
       if (windowId !== null) {
@@ -1537,7 +1539,7 @@ export default function Home({ user, onCloud, initialLocal = false }: Props) {
       popover
         .isVisible()
         .then((visible) => (visible ? popover.setFocus() : undefined))
-        .catch(() => {});
+        .catch(() => { });
     }
   };
 
@@ -1548,7 +1550,7 @@ export default function Home({ user, onCloud, initialLocal = false }: Props) {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;
       event.preventDefault();
-      cancelWindowPicker().catch(() => {});
+      cancelWindowPicker().catch(() => { });
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
@@ -1561,7 +1563,7 @@ export default function Home({ user, onCloud, initialLocal = false }: Props) {
       setAreaSelecting(false);
       // The fullscreen overlay took focus; the drawn area is the user's
       // choice, so bring focus back and let its highlight show.
-      getCurrentWindow().setFocus().catch(() => {});
+      getCurrentWindow().setFocus().catch(() => { });
       const displayId = areaSelectDisplayRef.current;
       if (displayId === null) return;
       setHighlightArmed(true);
@@ -1583,7 +1585,7 @@ export default function Home({ user, onCloud, initialLocal = false }: Props) {
     });
     onAreaSelectCancelled(() => {
       setAreaSelecting(false);
-      getCurrentWindow().setFocus().catch(() => {});
+      getCurrentWindow().setFocus().catch(() => { });
     }).then((fn) => {
       if (disposed) fn();
       else unlistens.push(fn);
@@ -1672,29 +1674,29 @@ export default function Home({ user, onCloud, initialLocal = false }: Props) {
   });
   useEffect(() => {
     if (!highlightVisible) {
-      hideSourceHighlight().catch(() => {});
+      hideSourceHighlight().catch(() => { });
       if (!pickerOpen && areaSelecting) {
         // Picker closed mid-selection — don't strand a fullscreen overlay.
         setAreaSelecting(false);
-        hideAreaSelect().catch(() => {});
+        hideAreaSelect().catch(() => { });
       }
       return;
     }
     previewSource(pendingSelection);
     return () => {
-      hideSourceHighlight().catch(() => {});
+      hideSourceHighlight().catch(() => { });
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [highlightVisible, pickerOpen, pendingSelection, sources, areaSelecting]);
 
   useEffect(() => {
-    getAppSettings().then(setAppSettings).catch(() => {});
+    getAppSettings().then(setAppSettings).catch(() => { });
     if (!LOCAL_EDITION) getEntitlement()
       .then(applyEntitlement)
-      .catch(() => {});
+      .catch(() => { });
     if (!LOCAL_EDITION) getRecordingGate()
       .then(setGate)
-      .catch(() => {});
+      .catch(() => { });
     getRecordingSettings()
       .then((settings) => {
         recordingSettingsRef.current = settings;
@@ -1741,7 +1743,7 @@ export default function Home({ user, onCloud, initialLocal = false }: Props) {
         setShareScope(settings.shareScope ?? "public");
         setShareDomains(settings.shareDomains ?? []);
       })
-      .catch(() => {})
+      .catch(() => { })
       .finally(() => {
         setRecordingSettingsLoaded(true);
         // Windows has no capture permissions, so setup is complete in the
@@ -1749,7 +1751,7 @@ export default function Home({ user, onCloud, initialLocal = false }: Props) {
         if (isWindows) setPermissionSetupComplete(true);
         if (cameraOnlyRef.current) {
           void refreshWebcamDevices(false);
-          void listAudioInputDevices().then(setAudioDevices).catch(() => {});
+          void listAudioInputDevices().then(setAudioDevices).catch(() => { });
           return;
         }
         // Prefetch sources + thumbnails so the picker opens warm instead
@@ -1769,10 +1771,10 @@ export default function Home({ user, onCloud, initialLocal = false }: Props) {
             setPermissionSetupComplete(ready);
             if (ready && !cameraOnlyRef.current) refreshSources();
           })
-          .catch(() => {});
+          .catch(() => { });
       });
-    getRecordingState().then(applyRecordingState).catch(() => {});
-    getWebcamBubbleState().then((appearance) => setWebcamMirrored(appearance.mirrored)).catch(() => {});
+    getRecordingState().then(applyRecordingState).catch(() => { });
+    getWebcamBubbleState().then((appearance) => setWebcamMirrored(appearance.mirrored)).catch(() => { });
     refreshRecentStudio();
 
     let offState: (() => void) | undefined;
@@ -1808,7 +1810,7 @@ export default function Home({ user, onCloud, initialLocal = false }: Props) {
         const active = rows.find((row) => LOCAL_ACTIVE_STAGES.has(row.stage));
         if (active) setLocalJob((current) => current ?? active);
       })
-      .catch(() => {});
+      .catch(() => { });
 
     // Background-downloaded update staged on disk. Listener registers
     // first, then the mount query — the other order can drop an event
@@ -1823,7 +1825,7 @@ export default function Home({ user, onCloud, initialLocal = false }: Props) {
         .then((version) => {
           if (version) setReadyUpdateVersion(version);
         })
-        .catch(() => {});
+        .catch(() => { });
     });
 
     onRecordingStateChanged(applyRecordingState).then((fn) => {
@@ -1887,7 +1889,7 @@ export default function Home({ user, onCloud, initialLocal = false }: Props) {
         .then((next) => {
           if (!disposed) applyRecordingState(next);
         })
-        .catch(() => {});
+        .catch(() => { });
     };
     const id = window.setInterval(poll, 1000);
     poll();
@@ -1914,7 +1916,7 @@ export default function Home({ user, onCloud, initialLocal = false }: Props) {
   // QA teammate on a shared Mac) lands in their own account in one step.
   const handleSwitchAccount = async () => {
     await handleSignOut();
-    await beginSignIn().catch(() => {});
+    await beginSignIn().catch(() => { });
   };
 
   const handleCheckForUpdates = async () => {
@@ -1975,7 +1977,7 @@ export default function Home({ user, onCloud, initialLocal = false }: Props) {
         // the gate almost certainly changed it too.
         getEntitlement(true)
           .then(applyEntitlement)
-          .catch(() => {});
+          .catch(() => { });
       }
     } catch {
       // Fail-open, same as the preflight.
@@ -2101,15 +2103,15 @@ export default function Home({ user, onCloud, initialLocal = false }: Props) {
     pickerOpeningRef.current = true;
     try {
       setError(null);
-        setMicCheckError(null);
+      setMicCheckError(null);
       setPickerOpen(true);
       refreshWebcamDevices(false);
       getEntitlement()
         .then(applyEntitlement)
-        .catch(() => {});
+        .catch(() => { });
       getRecordingGate()
         .then(setGate)
-        .catch(() => {});
+        .catch(() => { });
       let granted = cameraOnlyRef.current;
       try {
         if (!cameraOnlyRef.current) granted = (await checkDesktopPermissions()).ready;
@@ -2148,8 +2150,8 @@ export default function Home({ user, onCloud, initialLocal = false }: Props) {
   };
 
   const closePicker = () => {
-    persistCurrentRecordingSettings().catch(() => {});
-    hideSourceHighlight().catch(() => {});
+    persistCurrentRecordingSettings().catch(() => { });
+    hideSourceHighlight().catch(() => { });
     setPickerOpen(false);
     // Rust also dismisses the popover when a recording starts; the camera
     // bubble then belongs to the recording and must stay up.
@@ -2166,7 +2168,7 @@ export default function Home({ user, onCloud, initialLocal = false }: Props) {
       setWebcamBusy(false);
       setWebcamOn(false);
       setWebcamError(null);
-      hideWebcamBubble().catch(() => {});
+      hideWebcamBubble().catch(() => { });
     }
   };
   // `endPanelSession` is registered once as a window-event handler, so it
@@ -2244,13 +2246,13 @@ export default function Home({ user, onCloud, initialLocal = false }: Props) {
       .then((visible) => {
         if (!disposed && visible) setPanelVisible(true);
       })
-      .catch(() => {});
+      .catch(() => { });
     getCurrentWindow()
       .isFocused()
       .then((focused) => {
         if (!disposed) setPanelFocused(focused);
       })
-      .catch(() => {});
+      .catch(() => { });
     // Focus loss is debounced: AppKit bounces key status for a few ms when a
     // sibling window is ordered front (the highlight itself, the camera
     // bubble, show_main's always-on-top toggle). Reacting to every blur made
@@ -2281,7 +2283,7 @@ export default function Home({ user, onCloud, initialLocal = false }: Props) {
         if (disposed) fn();
         else unlisten = fn;
       })
-      .catch(() => {});
+      .catch(() => { });
     return () => {
       disposed = true;
       if (blurTimer !== undefined) window.clearTimeout(blurTimer);
@@ -2302,7 +2304,7 @@ export default function Home({ user, onCloud, initialLocal = false }: Props) {
     const now = Date.now();
     if (now - lastUpdateProbeRef.current < UPDATE_PROBE_THROTTLE_MS) return;
     lastUpdateProbeRef.current = now;
-    stageUpdateInBackground().catch(() => {});
+    stageUpdateInBackground().catch(() => { });
   }, [panelVisible]);
 
   // The popover IS the picker now; there is no separate
@@ -2333,7 +2335,12 @@ export default function Home({ user, onCloud, initialLocal = false }: Props) {
   const handleConfirmAndStart = async () => {
     setError(null);
     setMicCheckError(null);
+    if (disconnectedMic && audioOptions.includeMic && !startWithoutMicRef.current) {
+      setMicConfirmationOpen(true);
+      return;
+    }
     if (!cameraOnlyRef.current && !sourceMatchesTab(pendingSelection, sourceTabRef.current)) {
+      startWithoutMicRef.current = false;
       setError(t("home.errors.chooseSource"));
       return;
     }
@@ -2348,11 +2355,18 @@ export default function Home({ user, onCloud, initialLocal = false }: Props) {
     try {
       // Resolved for this recording only; the saved settings keep the
       // preference.
-      const audioForRecording = { ...resolvedAudioOptions(), ...(cameraOnly ? { includeSystemAudio: false } : {}) };
+      const audioForRecording = {
+        ...resolvedAudioOptions(),
+        ...(startWithoutMicRef.current
+          ? { includeMic: false, micDeviceId: null }
+          : {}),
+        ...(cameraOnly ? { includeSystemAudio: false } : {}),
+      };
+      startWithoutMicRef.current = false;
       if (cameraOnly && !webcamDeviceId) {
         throw new Error(t("home.camera.chooseConnected"));
       }
-      hideSourceHighlight().catch(() => {});
+      hideSourceHighlight().catch(() => { });
       const settings = currentRecordingSettings();
       recordingSettingsRef.current = settings;
       shouldRestoreSourceRef.current = false;
@@ -2432,7 +2446,7 @@ export default function Home({ user, onCloud, initialLocal = false }: Props) {
       );
       // Bring the teleprompter up for the take when there is something on it.
       // Unfocused, so it never takes the keyboard from the app being recorded.
-      if (notes.trim()) void showNotesWindow({ focus: false }).catch(() => {});
+      if (notes.trim()) void showNotesWindow({ focus: false }).catch(() => { });
       setActivePanel(null);
     } catch (err) {
       // Only the failure path clears the flag: on success the phase leaves
@@ -2442,7 +2456,7 @@ export default function Home({ user, onCloud, initialLocal = false }: Props) {
       setStartingRecording(false);
       if (webcamOn) {
         setWebcamOn(false);
-        hideWebcamBubble().catch(() => {});
+        hideWebcamBubble().catch(() => { });
       }
       if (isPermissionDeniedError(err) && !cameraOnly) {
         // Never fail silently here. The picker is swapped for the setup card,
@@ -2453,7 +2467,7 @@ export default function Home({ user, onCloud, initialLocal = false }: Props) {
         setPickerOpen(false);
         setPermissionSetupComplete(false);
         setError(permissionBlockedMessage(deniedPermission(err), t));
-        void showOnboardingWindow().catch(() => {});
+        void showOnboardingWindow().catch(() => { });
         return;
       }
       // A refusal the preflight missed (marker set mid-session, quota crossed
@@ -2474,7 +2488,7 @@ export default function Home({ user, onCloud, initialLocal = false }: Props) {
           .then((next) => {
             if (next.gate) setGate(next);
           })
-          .catch(() => {});
+          .catch(() => { });
         return;
       }
       showToast(failure.message, 7000);
@@ -2591,7 +2605,7 @@ export default function Home({ user, onCloud, initialLocal = false }: Props) {
   const micLabel = !audioOptions.includeMic
     ? t("home.mic.off")
     : (resolvedAudioOptions().micDeviceId && audioDevices.find((d) => d.id === resolvedAudioOptions().micDeviceId)?.name) ||
-      (audioDevices.find((d) => d.is_default)?.name ?? t("home.mic.systemDefault"));
+    (audioDevices.find((d) => d.is_default)?.name ?? t("home.mic.systemDefault"));
   /** `openChooser` is the menu's "Select" link: the row alone only switches
    *  mode for Full screen, while Specific window and Custom size always go
    *  on screen to pick. */
@@ -2738,7 +2752,7 @@ export default function Home({ user, onCloud, initialLocal = false }: Props) {
   // last needed.
   useEffect(
     () => () => {
-      void setPopoverHeight(POPOVER_BASE_WINDOW_HEIGHT).catch(() => {});
+      void setPopoverHeight(POPOVER_BASE_WINDOW_HEIGHT).catch(() => { });
     },
     [],
   );
@@ -2786,9 +2800,8 @@ export default function Home({ user, onCloud, initialLocal = false }: Props) {
                 aria-label={m.label}
                 title={m.label}
                 onClick={() => setCaptureMode(m.value)}
-                className={`flex h-9 w-12 items-center justify-center rounded-xl text-ink-text transition-all ${
-                  captureMode === m.value ? "bg-surface shadow-pop" : "opacity-60 hover:opacity-100"
-                }`}
+                className={`flex h-9 w-12 items-center justify-center rounded-xl text-ink-text transition-all ${captureMode === m.value ? "bg-surface shadow-pop" : "opacity-60 hover:opacity-100"
+                  }`}
               >
                 <Icon name={m.icon} size={22} />
               </button>
@@ -2816,9 +2829,8 @@ export default function Home({ user, onCloud, initialLocal = false }: Props) {
                   setRecordingMode(mode.value);
                   activeRecordingModeRef.current = mode.value;
                 }}
-                className={`h-8 rounded-xl px-3 text-[12px] font-semibold transition-all ${
-                  recordingMode === mode.value ? "bg-surface text-ink-text shadow-pop" : "text-ink-secondary hover:text-ink-text"
-                }`}
+                className={`h-8 rounded-xl px-3 text-[12px] font-semibold transition-all ${recordingMode === mode.value ? "bg-surface text-ink-text shadow-pop" : "text-ink-secondary hover:text-ink-text"
+                  }`}
               >
                 {mode.label}
               </button>
@@ -2835,24 +2847,24 @@ export default function Home({ user, onCloud, initialLocal = false }: Props) {
           </div>
         ) : null}
         <div className="flex items-center gap-1">
-        {!LOCAL_EDITION && user && phase === "idle" && (
-          <AccountMenu
-            user={user}
-            isPro={isPro}
-            onOpenRecordings={() => void handleOpenPreviousRecordings()}
-            onEditAccount={() => void open("https://clipy.online/profile").catch((err) => setError(String(err)))}
-            onSignOut={handleSignOut}
-            onSwitchAccount={handleSwitchAccount}
-          />
-        )}
-        <button
-          type="button"
-          onClick={dismissPanel}
-          aria-label={t("home.close")}
-          className="flex h-9 w-9 items-center justify-center rounded-full text-ink-text hover:bg-row"
-        >
-          <Icon name="close" size={22} />
-        </button>
+          {!LOCAL_EDITION && user && phase === "idle" && (
+            <AccountMenu
+              user={user}
+              isPro={isPro}
+              onOpenRecordings={() => void handleOpenPreviousRecordings()}
+              onEditAccount={() => void open("https://clipy.online/profile").catch((err) => setError(String(err)))}
+              onSignOut={handleSignOut}
+              onSwitchAccount={handleSwitchAccount}
+            />
+          )}
+          <button
+            type="button"
+            onClick={dismissPanel}
+            aria-label={t("home.close")}
+            className="flex h-9 w-9 items-center justify-center rounded-full text-ink-text hover:bg-row"
+          >
+            <Icon name="close" size={22} />
+          </button>
         </div>
       </header>
 
@@ -2998,9 +3010,8 @@ export default function Home({ user, onCloud, initialLocal = false }: Props) {
                       setRecordingMode(mode.value);
                       activeRecordingModeRef.current = mode.value;
                     }}
-                    className={`flex min-w-0 items-center gap-2 rounded-[11px] px-2.5 py-1.5 text-left transition-all ${
-                      selected ? "bg-surface text-ink-text shadow-pop" : "text-ink-secondary hover:text-ink-text"
-                    }`}
+                    className={`flex min-w-0 items-center gap-2 rounded-[11px] px-2.5 py-1.5 text-left transition-all ${selected ? "bg-surface text-ink-text shadow-pop" : "text-ink-secondary hover:text-ink-text"
+                      }`}
                   >
                     <Icon name={mode.icon} size={17} className={`shrink-0 ${selected ? "text-flash-500" : ""}`} />
                     <span className="min-w-0">
@@ -3081,11 +3092,11 @@ export default function Home({ user, onCloud, initialLocal = false }: Props) {
             {lastShot ? (
               <div className="rounded-xl bg-row px-3 py-2 text-[12px] text-ink-text">
                 {lastShot.shareUrl ? (
-                  <button type="button" onClick={() => void open(lastShot.shareUrl!).catch(() => {})} className="block w-full truncate text-left font-medium text-sheet-link hover:underline">
+                  <button type="button" onClick={() => void open(lastShot.shareUrl!).catch(() => { })} className="block w-full truncate text-left font-medium text-sheet-link hover:underline">
                     {lastShot.shareUrl}
                   </button>
                 ) : (
-                  <button type="button" onClick={() => void revealScreenshot(lastShot.path).catch(() => {})} className="font-medium text-sheet-link hover:underline">
+                  <button type="button" onClick={() => void revealScreenshot(lastShot.path).catch(() => { })} className="font-medium text-sheet-link hover:underline">
                     {isWindows ? t("home.shot.showInFolder") : t("home.shot.showInFinder")}
                   </button>
                 )}
@@ -3149,121 +3160,121 @@ export default function Home({ user, onCloud, initialLocal = false }: Props) {
                 row stays so Camera only remains reachable without it. */}
             {!captureSetupComplete && <SetupCard onOpen={() => void showOnboardingWindow().catch((err) => setError(String(err)))} />}
             {captureSetupComplete && (<>
-            <div className="relative">
-              <Row
-                icon={cameraArmed ? "camera" : "cameraOff"}
-                label={cameraLabel}
-                onClick={() => setRowMenu("camera")}
-                title={t("home.camera.choose")}
-                trailing={
-                  cameraOnly ? (
-                    <Icon name="chevronDown" size={20} className="text-ink-secondary" />
-                  ) : (
-                    <OnOffPill
-                      on={webcamOn && !windowOnly}
-                      disabled={windowOnly || webcamBusy || startingRecording || !recordingSettingsLoaded}
-                      onClick={() => void toggleWebcam(!webcamOn)}
-                      label={windowOnly ? windowOnlyCameraNote(t) : webcamOn ? t("home.camera.turnOff") : t("home.camera.turnOn")}
-                    />
-                  )
-                }
-              />
-              <Menu<string>
-                open={rowMenu === "camera"}
-                onClose={() => setRowMenu(null)}
-                items={[{ value: "", label: t("home.camera.systemDefault"), icon: "camera" }, ...webcamDevices.map((d) => ({ value: d.id, label: d.name }))]}
-                value={webcamDeviceId ?? ""}
-                onSelect={(v) => setWebcamDeviceId(v || (cameraOnly ? preferredWebcamDeviceId(webcamDevices, null) : null))}
-                ariaLabel={t("home.camera.menuLabel")}
-              />
-            </div>
-            {webcamError && <p className="px-1 text-[12px] leading-snug text-flash-600">{webcamError}</p>}
-
-            <div className="relative">
-              <Row
-                icon={audioOptions.includeMic ? "mic" : "micOff"}
-                label={micLabel}
-                onClick={() => setRowMenu("mic")}
-                title={t("home.mic.choose")}
-                trailing={
-                  <OnOffPill
-                    on={audioOptions.includeMic}
-                    onClick={() =>
-                      setAudioOptions((prev) =>
-                        prev.includeMic ? { ...prev, includeMic: false } : { ...prev, includeMic: true },
-                      )
-                    }
-                    label={audioOptions.includeMic ? t("home.mic.turnOff") : t("home.mic.turnOn")}
-                  />
-                }
-              >
-                {audioOptions.includeMic && (
-                  <div className="clipy-water" style={{ height: `${Math.round(8 + idleMicLevel * 92)}%` }} aria-hidden />
-                )}
-              </Row>
-              <Menu<string>
-                open={rowMenu === "mic"}
-                onClose={() => setRowMenu(null)}
-                items={[
-                  { value: "", label: defaultAudioDevice ? t("home.mic.systemDefaultNamed", { name: defaultAudioDevice.name }) : t("home.mic.systemDefaultMenu"), icon: "mic" },
-                  ...audioDevices.map((d) => ({ value: d.id, label: d.name })),
-                ]}
-                value={resolvedAudioOptions().micDeviceId ?? ""}
-                onSelect={(v) => setAudioOptions((prev) => ({ ...prev, includeMic: true, micDeviceId: v || null }))}
-                ariaLabel={t("home.mic.menuLabel")}
-              />
-            </div>
-            {disconnectedMic && (
-              <p className="px-1 text-[11px] leading-snug text-ink-secondary">{t("home.mic.disconnected", { name: disconnectedMic })}</p>
-            )}
-            {micCheckError && <p className="px-1 text-[12px] leading-snug text-flash-600">{micCheckError}</p>}
-
-            <div className="pt-1">
-              <PrimaryButton
-                onClick={() => void handleConfirmAndStart()}
-                disabled={(cameraOnly ? !webcamDeviceId : !pendingSelection) || micChecking || webcamBusy || startingRecording || localStartBlocked}
-              >
-                {startingRecording ? t("home.starting") : countdownSeconds > 0 ? t("home.startWithCountdown", { label: startLabel, seconds: countdownSeconds }) : startLabel}
-              </PrimaryButton>
-            </div>
-            {(!localJob || localJob.stage === "recording") && (
-              <p className="flex items-center justify-center gap-1.5 px-1 pt-2 text-[11px] text-ink-secondary">
-                <Icon name={recordingMode === "local" ? "lock" : "cloudUpload"} size={12} className="shrink-0" />
-                {recordingMode === "local"
-                  ? t("home.videoStays", { device: deviceName })
-                  : t("home.uploadsWhileRecording")}
-              </p>
-            )}
-            {localJob && localJob.stage !== "recording" && (
-              <div className="flex items-center gap-2 px-1 pt-2">
-                {localJobActive ? (
-                  <span
-                    className="h-3 w-3 shrink-0 animate-spin rounded-full border-2 border-subtle border-t-flash-500"
-                    aria-hidden
-                  />
-                ) : (
-                  <span
-                    className={`h-2 w-2 shrink-0 rounded-full ${localJob.stage === "failed" ? "bg-flash-500" : "bg-emerald-500"}`}
-                    aria-hidden
-                  />
-                )}
-                <p
-                  className={`min-w-0 flex-1 truncate text-[12px] ${localJob.stage === "failed" ? "text-flash-600" : "text-ink-secondary"}`}
-                  title={localJob.message}
-                >
-                  {localStageLabel(localJob, t)}
-                </p>
-                {localJob.stage === "ready" && (
-                  <button
-                    type="button"
-                    onClick={() => void showLocalViewer(localJob.id)}
-                    className="shrink-0 text-[12px] font-medium text-sheet-link hover:underline"
-                  >
-                    {t("home.open")}
-                  </button>
-                )}
+              <div className="relative">
+                <Row
+                  icon={cameraArmed ? "camera" : "cameraOff"}
+                  label={cameraLabel}
+                  onClick={() => setRowMenu("camera")}
+                  title={t("home.camera.choose")}
+                  trailing={
+                    cameraOnly ? (
+                      <Icon name="chevronDown" size={20} className="text-ink-secondary" />
+                    ) : (
+                      <OnOffPill
+                        on={webcamOn && !windowOnly}
+                        disabled={windowOnly || webcamBusy || startingRecording || !recordingSettingsLoaded}
+                        onClick={() => void toggleWebcam(!webcamOn)}
+                        label={windowOnly ? windowOnlyCameraNote(t) : webcamOn ? t("home.camera.turnOff") : t("home.camera.turnOn")}
+                      />
+                    )
+                  }
+                />
+                <Menu<string>
+                  open={rowMenu === "camera"}
+                  onClose={() => setRowMenu(null)}
+                  items={[{ value: "", label: t("home.camera.systemDefault"), icon: "camera" }, ...webcamDevices.map((d) => ({ value: d.id, label: d.name }))]}
+                  value={webcamDeviceId ?? ""}
+                  onSelect={(v) => setWebcamDeviceId(v || (cameraOnly ? preferredWebcamDeviceId(webcamDevices, null) : null))}
+                  ariaLabel={t("home.camera.menuLabel")}
+                />
               </div>
-            )}
+              {webcamError && <p className="px-1 text-[12px] leading-snug text-flash-600">{webcamError}</p>}
+
+              <div className="relative">
+                <Row
+                  icon={audioOptions.includeMic ? "mic" : "micOff"}
+                  label={micLabel}
+                  onClick={() => setRowMenu("mic")}
+                  title={t("home.mic.choose")}
+                  trailing={
+                    <OnOffPill
+                      on={audioOptions.includeMic}
+                      onClick={() =>
+                        setAudioOptions((prev) =>
+                          prev.includeMic ? { ...prev, includeMic: false } : { ...prev, includeMic: true },
+                        )
+                      }
+                      label={audioOptions.includeMic ? t("home.mic.turnOff") : t("home.mic.turnOn")}
+                    />
+                  }
+                >
+                  {audioOptions.includeMic && (
+                    <div className="clipy-water" style={{ height: `${Math.round(8 + idleMicLevel * 92)}%` }} aria-hidden />
+                  )}
+                </Row>
+                <Menu<string>
+                  open={rowMenu === "mic"}
+                  onClose={() => setRowMenu(null)}
+                  items={[
+                    { value: "", label: defaultAudioDevice ? t("home.mic.systemDefaultNamed", { name: defaultAudioDevice.name }) : t("home.mic.systemDefaultMenu"), icon: "mic" },
+                    ...audioDevices.map((d) => ({ value: d.id, label: d.name })),
+                  ]}
+                  value={resolvedAudioOptions().micDeviceId ?? ""}
+                  onSelect={(v) => setAudioOptions((prev) => ({ ...prev, includeMic: true, micDeviceId: v || null }))}
+                  ariaLabel={t("home.mic.menuLabel")}
+                />
+              </div>
+              {disconnectedMic && (
+                <p className="px-1 text-[11px] leading-snug text-ink-secondary">{t("home.mic.disconnected", { name: disconnectedMic })}</p>
+              )}
+              {micCheckError && <p className="px-1 text-[12px] leading-snug text-flash-600">{micCheckError}</p>}
+
+              <div className="pt-1">
+                <PrimaryButton
+                  onClick={() => void handleConfirmAndStart()}
+                  disabled={(cameraOnly ? !webcamDeviceId : !pendingSelection) || micChecking || webcamBusy || startingRecording || localStartBlocked}
+                >
+                  {startingRecording ? t("home.starting") : countdownSeconds > 0 ? t("home.startWithCountdown", { label: startLabel, seconds: countdownSeconds }) : startLabel}
+                </PrimaryButton>
+              </div>
+              {(!localJob || localJob.stage === "recording") && (
+                <p className="flex items-center justify-center gap-1.5 px-1 pt-2 text-[11px] text-ink-secondary">
+                  <Icon name={recordingMode === "local" ? "lock" : "cloudUpload"} size={12} className="shrink-0" />
+                  {recordingMode === "local"
+                    ? t("home.videoStays", { device: deviceName })
+                    : t("home.uploadsWhileRecording")}
+                </p>
+              )}
+              {localJob && localJob.stage !== "recording" && (
+                <div className="flex items-center gap-2 px-1 pt-2">
+                  {localJobActive ? (
+                    <span
+                      className="h-3 w-3 shrink-0 animate-spin rounded-full border-2 border-subtle border-t-flash-500"
+                      aria-hidden
+                    />
+                  ) : (
+                    <span
+                      className={`h-2 w-2 shrink-0 rounded-full ${localJob.stage === "failed" ? "bg-flash-500" : "bg-emerald-500"}`}
+                      aria-hidden
+                    />
+                  )}
+                  <p
+                    className={`min-w-0 flex-1 truncate text-[12px] ${localJob.stage === "failed" ? "text-flash-600" : "text-ink-secondary"}`}
+                    title={localJob.message}
+                  >
+                    {localStageLabel(localJob, t)}
+                  </p>
+                  {localJob.stage === "ready" && (
+                    <button
+                      type="button"
+                      onClick={() => void showLocalViewer(localJob.id)}
+                      className="shrink-0 text-[12px] font-medium text-sheet-link hover:underline"
+                    >
+                      {t("home.open")}
+                    </button>
+                  )}
+                </div>
+              )}
             </>)}
           </div>
         )}
@@ -3445,7 +3456,44 @@ export default function Home({ user, onCloud, initialLocal = false }: Props) {
           onLocal={() => { setUpdatePrompt(null); setRecordingMode("local"); }}
         />
       )}
-
+      {micConfirmationOpen && (
+        <div className="absolute inset-0 z-50 flex items-center justify-center bg-ink-950/30 p-4">
+          <div className="w-full max-w-sm rounded-2xl bg-surface p-5 shadow-modal">
+            <h2 className="text-lg font-bold text-ink-text">
+              {t("home.micConfirmation.title")}
+            </h2>
+            <p className="mt-2 text-sm text-ink-secondary">
+              {t("home.micConfirmation.disconnected")}
+            </p>
+            <div className="mt-5 flex flex-col gap-2">
+              <PrimaryButton
+                onClick={() => {
+                  startWithoutMicRef.current = true;
+                  setMicConfirmationOpen(false);
+                  void handleConfirmAndStart();
+                }}
+              >
+                {t("home.micConfirmation.startWithout")}
+              </PrimaryButton>
+              <button
+                className="rounded-xl bg-row px-4 py-2 text-sm font-semibold text-ink-text"
+                onClick={() => {
+                  setMicConfirmationOpen(false);
+                  setRowMenu("mic");
+                }}
+              >
+                {t("home.micConfirmation.choose")}
+              </button>
+              <button
+                className="rounded-xl px-4 py-2 text-sm text-ink-secondary"
+                onClick={() => setMicConfirmationOpen(false)}
+              >
+                {t("home.micConfirmation.cancel")}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
       {toast && (
         // z-[60] keeps the toast above every in-window layer (picker and
         // settings sit at z-50) — "You're up to date" was getting buried.
@@ -3542,7 +3590,7 @@ export default function Home({ user, onCloud, initialLocal = false }: Props) {
       )}
       {phase === "idle" && windowSelecting && (
         <div className="clipy-sheet">
-          <ScreenHeader title={t("home.selectWindow")} onBack={() => void cancelWindowPicker().catch(() => {})} />
+          <ScreenHeader title={t("home.selectWindow")} onBack={() => void cancelWindowPicker().catch(() => { })} />
           <div className="px-4 pb-4 pt-1">
             <div className="rounded-2xl border border-subtle px-4 py-5 text-center">
               <p className="text-[15px] font-medium text-ink-text">{t("home.hoverToSelect")}</p>
@@ -3659,7 +3707,7 @@ export default function Home({ user, onCloud, initialLocal = false }: Props) {
           onOpenRecordings={() => void handleOpenPreviousRecordings()}
           onSetupGuide={() => void showOnboardingWindow().catch((err) => setError(String(err)))}
           onCheckForUpdates={() => void handleCheckForUpdates()}
-          onSignOut={() => void handleSignOut().catch(() => {})}
+          onSignOut={() => void handleSignOut().catch(() => { })}
           onSignIn={() => { onCloud?.(); }}
           busy={busy}
         />
@@ -3711,9 +3759,8 @@ function PublicPanel({
               role="radio"
               aria-checked={selected}
               onClick={() => onScopeChange(option.value)}
-              className={`flex w-full items-center gap-3 px-4 py-3.5 text-left transition-colors ${
-                selected ? "bg-sheet-link-soft text-sheet-link" : "text-ink-text hover:bg-row-hover"
-              }`}
+              className={`flex w-full items-center gap-3 px-4 py-3.5 text-left transition-colors ${selected ? "bg-sheet-link-soft text-sheet-link" : "text-ink-text hover:bg-row-hover"
+                }`}
             >
               <Icon name={option.icon} size={24} />
               <span className="min-w-0 flex-1 truncate text-[16px] font-medium">{option.label}</span>
