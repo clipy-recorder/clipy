@@ -157,11 +157,22 @@ export function planChunks(silences: SilenceSpan[], totalSec: number, opts: Chun
 
 /** Seconds of [startSec, endSec) not covered by any silence. */
 export function speechSecIn(silences: SilenceSpan[], startSec: number, endSec: number): number {
-  let silent = 0;
+  if (!(endSec > startSec)) return 0;
+  const spans: Array<[number, number]> = [];
   for (const s of silences) {
     const a = Math.max(startSec, s.startSec);
     const b = Math.min(endSec, s.endSec);
-    if (b > a) silent += b - a;
+    if (b > a) spans.push([a, b]);
+  }
+  spans.sort((x, y) => x[0] - y[0]);
+  let silent = 0;
+  let cursor = startSec;
+  for (const [a, b] of spans) {
+    if (a > cursor) cursor = a;
+    if (b > cursor) {
+      silent += b - cursor;
+      cursor = b;
+    }
   }
   return Math.max(0, endSec - startSec - silent);
 }
