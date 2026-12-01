@@ -698,6 +698,8 @@ export default function Home({ user, onCloud, initialLocal = false }: Props) {
   cameraOnlyRef.current = cameraOnly;
   const captureSetupComplete = cameraOnly || permissionSetupComplete;
   const [audioDevices, setAudioDevices] = useState<AudioDeviceDto[]>([]);
+  const [skipMicWarning, setSkipMicWarning] = useState(false);
+  const [showMicWarning, setShowMicWarning] = useState(false);
   const [audioOptions, setAudioOptions] = useState<AudioOptionsDto>({
     includeSystemAudio: true,
     includeMic: true,
@@ -1079,7 +1081,8 @@ export default function Home({ user, onCloud, initialLocal = false }: Props) {
 
   useEffect(() => {
     setMicCheckError(null);
-  }, [audioOptions.includeMic, audioOptions.micDeviceId]);
+    setSkipMicWarning(false);
+  }, [audioOptions.includeMic, audioOptions.micDeviceId, audioDevices]);
 
   useEffect(() => {
     const previousPhase = previousPhaseRef.current;
@@ -2375,11 +2378,20 @@ export default function Home({ user, onCloud, initialLocal = false }: Props) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [panelVisible, startingRecording, state.phase, captureSetupComplete, pickerOpen, gated]);
 
-  const handleConfirmAndStart = async () => {
+  const handleConfirmAndStart = async (skipMicCheck = false) => {
     setError(null);
     setMicCheckError(null);
     if (!cameraOnlyRef.current && !sourceMatchesTab(pendingSelection, sourceTabRef.current)) {
       setError(t("home.errors.chooseSource"));
+      return;
+    }
+    if (
+      !skipMicCheck &&
+      audioOptions.includeMic &&
+      disconnectedMic &&
+      !skipMicWarning
+    ) {
+      setShowMicWarning(true);
       return;
     }
     activeRecordingModeRef.current = recordingMode;
@@ -2393,7 +2405,11 @@ export default function Home({ user, onCloud, initialLocal = false }: Props) {
     try {
       // Resolved for this recording only; the saved settings keep the
       // preference.
-      const audioForRecording = { ...resolvedAudioOptions(), ...(cameraOnly ? { includeSystemAudio: false } : {}) };
+      const audioForRecording = {
+        ...resolvedAudioOptions(),
+        ...((skipMicCheck || skipMicWarning) ? { includeMic: false } : {}),
+        ...(cameraOnly ? { includeSystemAudio: false } : {}),
+      };
       if (cameraOnly && !webcamDeviceId) {
         throw new Error(t("home.camera.chooseConnected"));
       }
@@ -2524,6 +2540,21 @@ export default function Home({ user, onCloud, initialLocal = false }: Props) {
       }
       showToast(failure.message, 7000);
     }
+  };
+
+  const handleStartWithoutMic = () => {
+    setSkipMicWarning(true);
+    setShowMicWarning(false);
+    void handleConfirmAndStart(true);
+  };
+
+  const handleCancelMicWarning = () => {
+    setShowMicWarning(false);
+  };
+
+  const handleChooseMic = () => {
+    setShowMicWarning(false);
+    setRowMenu("mic");
   };
 
   const handleCancel = async () => {
@@ -3774,6 +3805,52 @@ export default function Home({ user, onCloud, initialLocal = false }: Props) {
               onRemoveDomain={(domain) => setShareDomains((prev) => prev.filter((d) => d !== domain))}
             />
           </div>
+        </div>
+      )}
+
+      {showMicWarning && disconnectedMic && (
+        <div
+          className="absolute inset-0 z-[100] flex items-center justify-center bg-black/45 p-4"
+          role="presentation"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget) handleCancelMicWarning();
+          }}
+        >
+          <section
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="mic-warning-title"
+            className="w-full max-w-[320px] rounded-2xl border border-subtle bg-surface p-5 shadow-pop"
+          >
+            <div className="mb-3 flex h-10 w-10 items-center justify-center rounded-full bg-row">
+              <Icon name="micOff" size={21} />
+            </div>
+            <h2 id="mic-warning-title" className="text-[16px] font-semibold text-ink-text">
+              Microphone unavailable
+            </h2>
+            <p className="mt-2 text-[13px] leading-snug text-ink-secondary">
+              {`The selected microphone “${disconnectedMic}” is disconnected. You can choose another microphone or continue without microphone audio.`}
+            </p>
+            <div className="mt-5 flex flex-col gap-2">
+              <PrimaryButton onClick={handleStartWithoutMic}>
+                Start without mic
+              </PrimaryButton>
+              <button
+                type="button"
+                onClick={handleChooseMic}
+                className="w-full rounded-xl border border-subtle px-4 py-2.5 text-[13px] font-medium text-ink-text hover:bg-row"
+              >
+                Choose microphone
+              </button>
+              <button
+                type="button"
+                onClick={handleCancelMicWarning}
+                className="w-full rounded-xl px-4 py-2.5 text-[13px] font-medium text-ink-secondary hover:bg-row"
+              >
+                Cancel
+              </button>
+            </div>
+          </section>
         </div>
       )}
 
