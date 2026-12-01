@@ -232,6 +232,26 @@ describe("transcription presets", () => {
     });
   });
 
+  it.each([
+    ["deepgram", { kind: "deepgram", apiKey: "dg-file", model: "nova-3" }],
+    ["local", { kind: "local", model: "multilingual" }],
+    ["assemblyai", { kind: "assemblyai", apiKey: "aa-file", model: "best" }],
+  ] as const)("rejects a base URL override for saved %s transcription", (_kind, transcription) => {
+    saveConfig({ transcription }, env);
+    const error = errorOf(() => loadConfig({ ...env, CLIPY_TRANSCRIBE_BASE_URL: "http://localhost:8000/v1" }));
+    expect(error.message).toMatch(/CLIPY_TRANSCRIBE_BASE_URL only applies to OpenAI-compatible transcription/);
+  });
+
+  it("moves a saved OpenAI-compatible configuration to a custom base URL", () => {
+    saveConfig({ transcription: { kind: "openai-compatible", baseUrl: "http://old:8000/v1", apiKey: "sk-file", model: "whisper-custom" } }, env);
+    expect(loadConfig({ ...env, CLIPY_TRANSCRIBE_BASE_URL: "http://localhost:8000/v1" }).transcription).toEqual({
+      kind: "openai-compatible",
+      baseUrl: "http://localhost:8000/v1",
+      apiKey: "",
+      model: "whisper-custom",
+    });
+  });
+
   it("picks the multilingual local model", () => {
     saveConfig({ transcription: { kind: "local", model: "multilingual" } }, env);
     expect(loadConfig(env).transcription).toEqual({ kind: "local", model: "multilingual" });
