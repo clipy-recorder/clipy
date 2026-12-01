@@ -18,6 +18,10 @@ mod media;
 /// Local edition: the settings commands of `settings-api.ts`.
 pub mod settings;
 pub mod viewer;
+/// Saving a recording out of its folder: the video, or the whole take as a ZIP.
+mod export;
+/// The Local library window.
+pub mod library;
 
 /// What the UI calls this machine.
 const DEVICE: &str = if cfg!(target_os = "macos") {

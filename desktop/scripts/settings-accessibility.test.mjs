@@ -101,5 +101,6 @@ test("the Settings window renders the linked tabs without a dialog", async () =>
   assert.match(windowMarkup, /role="tablist" aria-label="[^"]+" aria-orientation="vertical"/);
   const panel = windowMarkup.match(/<div id="([^"]+)" role="tabpanel" aria-labelledby="([^"]+)"/);
   assert.ok(panel && windowMarkup.includes(`id="${panel[2]}" aria-controls="${panel[1]}" tabindex="0"`));
-  assert.ok(render("sheet").includes("<dialog"));
+  // There is no sheet layout any more: Settings always renders the window.
+  assert.ok(!render("sheet").includes("<dialog"));
 });

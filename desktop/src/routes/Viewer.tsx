@@ -24,9 +24,12 @@ import {
   readLocalRecording,
   renameLocalRecording,
   revealLocalRecordingFile,
+  saveLocalRecordingVideo,
+  showLocalLibrary,
   updateOpenLocalArec,
   type LocalRecordingDto,
 } from "../lib/bridge";
+import { suggestedName } from "./Library";
 
 function clock(ms: number): string {
   const total = Math.max(0, Math.round(ms / 1000));
@@ -100,6 +103,7 @@ export default function Viewer() {
   const [position, setPosition] = useState(0);
   const [copied, setCopied] = useState(false);
   const [transcriptCopied, setTranscriptCopied] = useState(false);
+  const [saveState, setSaveState] = useState<"idle" | "saving" | "saved" | "failed">("idle");
   const [searchQuery, setSearchQuery] = useState("");
   const [activeMatchIndex, setActiveMatchIndex] = useState(0);
   const [autoOpen, setAutoOpen] = useState<"on" | "turningOff" | "off" | "dismissed">("on");
@@ -350,6 +354,27 @@ export default function Viewer() {
     window.setTimeout(() => setTranscriptCopied(false), 1500);
   };
 
+  // One MP4 with a readable name, wherever the user picks: the way to send
+  // a local recording to someone (Teams, a OneDrive or Dropbox folder).
+  const saveVideo = async () => {
+    if (!recording) return;
+    setSaveState("saving");
+    try {
+      const saved = await saveLocalRecordingVideo(
+        recording.id,
+        suggestedName({ title: recording.title ?? null, updatedAtMs: recording.recordedAtMs || Date.now() }),
+      );
+      setSaveState(saved ? "saved" : "idle");
+      if (saved) {
+        void revealLocalRecordingFile(saved.path).catch(() => {});
+        window.setTimeout(() => setSaveState("idle"), 2500);
+      }
+    } catch {
+      setSaveState("failed");
+      window.setTimeout(() => setSaveState("idle"), 4000);
+    }
+  };
+
   const stopOpening = async () => {
     setAutoOpen("turningOff");
     try {
@@ -501,10 +526,25 @@ export default function Viewer() {
         </button>
         <button
           type="button"
+          onClick={() => void saveVideo()}
+          disabled={saveState === "saving"}
+          className="rounded-full bg-row px-4 py-2 text-[13px] font-semibold hover:bg-row-hover disabled:opacity-50"
+        >
+          {saveState === "saving" ? t("saving") : saveState === "saved" ? t("saved") : saveState === "failed" ? t("saveFailed") : t("saveVideo")}
+        </button>
+        <button
+          type="button"
           onClick={() => void revealLocalRecordingFile(recording.arecPath).catch(() => {})}
           className="rounded-full bg-row px-4 py-2 text-[13px] font-semibold hover:bg-row-hover"
         >
           {isWindows ? t("showInExplorer") : t("showInFinder")}
+        </button>
+        <button
+          type="button"
+          onClick={() => void showLocalLibrary(recording.id).catch(() => {})}
+          className="rounded-full px-3 py-2 text-[13px] font-semibold text-ink-secondary hover:bg-row hover:text-ink-text"
+        >
+          {t("allRecordings")}
         </button>
         <div ref={shortcutsWrapRef} className="relative">
           <button

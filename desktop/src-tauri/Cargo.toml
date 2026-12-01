@@ -46,6 +46,9 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "fs", "io-util", "process", "time", "net"] }
 anyhow = "1"
+# Local library "Export as ZIP". Stored entries only, so no compression
+# features: the same build of the crate the updater already pulls in.
+zip = { version = "4.6", default-features = false }
 thiserror = "2"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }

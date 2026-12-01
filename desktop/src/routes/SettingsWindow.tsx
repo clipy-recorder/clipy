@@ -1,7 +1,6 @@
 import { useEffect, useState } from "react";
-import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useTranslations } from "use-intl";
-import { byeSettingsHost, onSettingsWindowTab } from "../lib/bridge";
+import { onSettingsWindowTab } from "../lib/bridge";
 import { showRecorderFromWhatsNew } from "../lib/whatsNew";
 import { isMacOS } from "../lib/platform";
 import { SettingsSheet, settingsTabOrDefault, type SettingsTab } from "../components/recorder/SettingsSheet";
@@ -14,9 +13,9 @@ function tabFromHash(hash: string): SettingsTab {
 }
 
 /**
- * The full Settings window: the popover's Settings in a resizable window
- * with a sidebar. It renders the same `SettingsSheet`; the settings
- * themselves stay with the popover (see `settingsRemote.ts`).
+ * The Settings window: every Settings entry point in the app opens it. It
+ * renders `SettingsSheet`; the settings themselves stay with the popover's
+ * Home (see `settingsRemote.ts`).
  */
 export default function SettingsWindow() {
   const t = useTranslations("desktop.settings");
@@ -67,13 +66,8 @@ export default function SettingsWindow() {
     <SettingsSheet
       {...data}
       {...handlers}
-      layout="window"
       tab={tab}
       onTabChange={setTab}
-      onBack={() => {
-        void byeSettingsHost().catch(() => {});
-        void getCurrentWindow().close().catch(() => {});
-      }}
     />
   );
 }

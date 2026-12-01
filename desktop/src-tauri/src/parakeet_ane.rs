@@ -353,9 +353,7 @@ pub(crate) fn remove(model: AneModel) -> Result<(), String> {
     let removed = crate::fluidaudio_paths::remove_model_folders(&models, model.folders())?;
     tracing::info!(folders = removed.len(), "Parakeet model folders removed");
     if installed(model) {
-        return Err(
-            "The Parakeet model is still on this Mac. Try again after restarting Clipy.".into(),
-        );
+        return Err("Clipy could not remove the Parakeet model. Try again.".into());
     }
     Ok(())
 }

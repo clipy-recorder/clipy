@@ -182,7 +182,8 @@ private let pinnedRevisions: [String: String] = [
 /// metadata files are left to FluidAudio's size check.
 private let pinnedWeights: [Int32: (folder: String, files: [String: String])] = [
     4: (
-        folder: "parakeet-ultra-coreml",
+        // FluidAudio's `Repo.parakeetUltra.folderName`: the repo name without `-coreml`.
+        folder: "parakeet-ultra",
         files: [
             "Encoder.mlmodelc/weights/weight.bin":
                 "315ba01f33cadbf601d43ac7f5c86208b7aa75fdaa34705c9869d5abe3521c9b",

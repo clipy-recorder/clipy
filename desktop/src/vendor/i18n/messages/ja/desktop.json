@@ -2,9 +2,11 @@
   "native": {
     "tray": {
       "openClipy": "Clipy を開く",
+      "openRecordingsFolder": "録画フォルダを開く",
       "quit": "Clipy を終了",
       "whatsNew": "新機能…",
       "settings": "設定…",
+      "localLibrary": "ローカルライブラリ…",
       "showPointer": "ポインタを表示（{shortcut}）",
       "signIn": "Clipy にサインイン…",
       "startRecording": "録画を開始",
@@ -64,7 +66,14 @@
       "welcome": "Clipy へようこそ",
       "notes": "メモ",
       "localRecording": "Clipy の録画",
+      "localLibrary": "Clipy ローカルライブラリ",
       "dictation": "Clipy 音声入力"
+    },
+    "localExport": {
+      "saveVideoTitle": "動画を保存",
+      "exportZipTitle": "録画を ZIP で書き出す",
+      "videoFilter": "MP4 動画",
+      "zipFilter": "ZIP アーカイブ"
     },
     "agentConsent": {
       "title": "Clipy：AI エージェントによる録画を許可しますか？",
@@ -769,7 +778,7 @@
     "failed": "Web カメラを開始できませんでした。システム設定 > プライバシー > カメラ を確認してください。"
   },
   "areaSelect": {
-    "adjustHint": "角をドラッグしてサイズ変更、内側をドラッグして移動 — Enter で確定、Esc でキャンセル",
+    "adjustHint": "角をドラッグしてサイズ変更、内側をドラッグして移動。Enter で確定、Esc でキャンセル",
     "video": {
       "title": "カスタムサイズで録画",
       "hint": "描いたサイズのとおりに録画します。Esc でキャンセル。",

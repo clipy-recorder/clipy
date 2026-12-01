@@ -6,6 +6,7 @@
       "quit": "Quit Clipy",
       "whatsNew": "What's New…",
       "settings": "Settings…",
+      "localLibrary": "Local Library…",
       "showPointer": "Show Pointer ({shortcut})",
       "signIn": "Sign in to Clipy…",
       "startRecording": "Start Recording",
@@ -65,7 +66,14 @@
       "annotate": "Annotate screenshot",
       "welcome": "Welcome to Clipy",
       "notes": "Notes",
-      "localRecording": "Clipy recording"
+      "localRecording": "Clipy recording",
+      "localLibrary": "Clipy Local library"
+    },
+    "localExport": {
+      "saveVideoTitle": "Save video",
+      "exportZipTitle": "Export recording as ZIP",
+      "videoFilter": "MP4 video",
+      "zipFilter": "ZIP archive"
     },
     "agentConsent": {
       "title": "Clipy: allow AI agents to record?",
@@ -279,8 +287,6 @@
       "preferences": "Preferences",
       "shortcuts": "Shortcuts"
     },
-    "openWindow": "Open full settings",
-    "openWindowHint": "Open Settings in its own window, with room for every section",
     "transcriptionTab": {
       "modelTitle": "Speech model",
       "wordsTitle": "Words and spelling"
@@ -1032,7 +1038,7 @@
     "failed": "Could not start webcam. Check System Settings > Privacy > Camera."
   },
   "areaSelect": {
-    "adjustHint": "Drag the corners to resize, drag inside to move — Enter to confirm, Esc to cancel",
+    "adjustHint": "Drag the corners to resize, drag inside to move. Enter to confirm, Esc to cancel",
     "video": {
       "title": "Custom size recording",
       "hint": "Records exactly the size you draw. Esc cancels.",
@@ -1082,6 +1088,11 @@
     "clearSearch": "Clear search",
     "noSpeech": "No speech recognized.",
     "transcribing": "Transcribing…",
+    "saveVideo": "Save video…",
+    "saving": "Saving…",
+    "saved": "Saved",
+    "saveFailed": "Could not save",
+    "allRecordings": "All recordings",
     "shortcuts": {
       "buttonLabel": "Keyboard shortcuts",
       "title": "Keyboard shortcuts",
@@ -1124,6 +1135,84 @@
       "transcript": "Who said what",
       "noSpeech": "No speech was transcribed.",
       "echoDropped": "{count, plural, one {# line} other {# lines}} heard through your speakers left out of your side."
+    }
+  },
+  "library": {
+    "title": "Local library",
+    "subtitle": "{count, plural, one {# recording} other {# recordings}} · {size} on this {device}",
+    "search": "Search recordings",
+    "untitled": "Recording from {date}",
+    "today": "Today",
+    "yesterday": "Yesterday",
+    "status": {
+      "ready": "Ready",
+      "processing": "Processing",
+      "failed": "Needs attention",
+      "recording": "Recording"
+    },
+    "origin": {
+      "agent": "Recorded by an agent",
+      "talk": "Show take"
+    },
+    "kept": "Kept",
+    "moments": "{count, plural, one {# moment} other {# moments}}",
+    "actions": {
+      "copyArecPath": "Copy AREC path",
+      "copied": "Copied",
+      "saveVideo": "Save video…",
+      "saving": "Saving…",
+      "exportZip": "Export as ZIP…",
+      "exporting": "Exporting…",
+      "showInFinder": "Show in Finder",
+      "showInExplorer": "Show in Explorer",
+      "keep": "Keep",
+      "stopKeeping": "Stop keeping",
+      "keepHint": "Kept recordings never clear by themselves.",
+      "retry": "Retry",
+      "delete": "Delete",
+      "confirmDelete": "Move this recording to the Trash?",
+      "confirmDeleteWindows": "Move this recording to the Recycle Bin?",
+      "moveToTrash": "Move to Trash",
+      "moveToRecycleBin": "Move to Recycle Bin",
+      "cancel": "Cancel"
+    },
+    "saved": "Saved {name}",
+    "player": {
+      "missing": "The video is no longer on this {device}.",
+      "loading": "Loading the recording…"
+    },
+    "keyMoments": {
+      "title": "Key moments",
+      "pending": "Picking key moments…",
+      "empty": "No key moments in this recording."
+    },
+    "transcript": {
+      "title": "Transcript",
+      "copy": "Copy transcript",
+      "pending": "Transcribing…",
+      "empty": "No speech recognized."
+    },
+    "agent": {
+      "title": "Give it to your AI agent",
+      "body": "Paste the path into Claude Code, Codex or Cursor. The agent reads the transcript, key moments and screenshots straight from this {device}."
+    },
+    "sendTo": {
+      "title": "Send it to someone",
+      "body": "Save video gives you one MP4 with a readable name. Save it to your Desktop, or straight into a OneDrive, Dropbox or Google Drive folder, then send it in Teams, Slack or email.",
+      "zip": "Export as ZIP keeps the AREC, screenshots and transcript together, so the other person's agent can read it too."
+    },
+    "processing": "Clipy is finishing this recording on your {device}. It stays here the whole time.",
+    "empty": {
+      "title": "No local recordings yet",
+      "body": "Switch the recorder to Local AI and record. Each recording shows up here with its transcript and key moments, and stays on this {device}."
+    },
+    "noMatch": "No recordings match “{query}”.",
+    "notFound": "This recording is no longer on this {device}.",
+    "cloud": {
+      "title": "Cloud library",
+      "open": "Open your cloud library",
+      "body": "Recordings you uploaded, on clipy.online",
+      "failed": "Could not open the browser. Go to clipy.online/videos."
     }
   },
   "whatsNew": {

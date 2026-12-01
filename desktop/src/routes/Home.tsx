@@ -126,13 +126,13 @@ import { nativeCameraId, type CameraDevice } from "../lib/windowsCamera";
 import { WhatsNewCard } from "../components/WhatsNewCard";
 import { ModelDownloadNotice } from "../components/ModelDownloadNotice";
 import { MeetingOfferBanner } from "../components/MeetingOfferBanner";
-import { captureScreenshot, getRecorderShortcuts, onScreenshotFinished, onScreenshotShortcut, revealScreenshot, SCREENSHOT_EDITOR_BUSY, offerOnboardingWindow, showNotesWindow, showOnboardingWindow, showScreenshotPanel, showSettingsWindow, updateScreenshotEditor, type ScreenshotDto, type ScreenshotModeDto } from "../lib/bridge";
+import { captureScreenshot, getRecorderShortcuts, onScreenshotFinished, onScreenshotShortcut, revealScreenshot, SCREENSHOT_EDITOR_BUSY, offerOnboardingWindow, showNotesWindow, showOnboardingWindow, showScreenshotPanel, showLocalLibrary, showSettingsWindow, updateScreenshotEditor, type ScreenshotDto, type ScreenshotModeDto } from "../lib/bridge";
 import { hotkeyKeycaps } from "../lib/hotkey";
 import { recoveryErrorMessage } from "../lib/recoveryError";
 import { EffectsSheet } from "../components/recorder/EffectsSheet";
 import LocalModePanel from "../components/LocalModePanel";
 import { TranscribePanel } from "../components/TranscribePanel";
-import { SettingsSheet, type SettingsTab, type UpdateCheckView } from "../components/recorder/SettingsSheet";
+import type { SettingsTab, UpdateCheckView } from "../components/recorder/SettingsSheet";
 import { showRecorderFromWhatsNew } from "../lib/whatsNew";
 import { useSettingsWindowHost, type SettingsHostProps } from "../components/recorder/settingsRemote";
 import { AccountMenu } from "../components/recorder/AccountMenu";
@@ -782,7 +782,6 @@ export default function Home({ user, onCloud, initialLocal = false }: Props) {
   // The last "Check for updates" from Settings, for the Settings window: it
   // cannot see the popover's update dialog or toast.
   const [settingsUpdateCheck, setSettingsUpdateCheck] = useState<UpdateCheckView | null>(null);
-  const [settingsOpen, setSettingsOpen] = useState(false);
   const [activePanel, setActivePanel] = useState<PanelKey | null>(null);
   // The Local library sheet only exists in Local AI mode; leaving the mode
   // must not leave an invisible panel hiding the recorder.
@@ -815,7 +814,6 @@ export default function Home({ user, onCloud, initialLocal = false }: Props) {
       void off.then((fn) => fn());
     };
   }, []);
-  const [settingsTab, setSettingsTab] = useState<SettingsTab>("enhance");
   // The second mode: screenshots. Full screen or a drag-selected area,
   // captured natively on macOS and Windows; copied, saved, and shared when signed in.
   const [captureMode, setCaptureMode] = useState<CaptureMode>("video");
@@ -922,16 +920,15 @@ export default function Home({ user, onCloud, initialLocal = false }: Props) {
       )
       .catch(() => {});
   }, [captureMode, activePanel]);
-  const openSettings = (tab: SettingsTab = "enhance") => {
+  // Every Settings entry point opens the full Settings window: the popover
+  // no longer has a compact Settings sheet of its own.
+  // With no tab, an open window keeps the tab it is on and a new one opens
+  // on Enhance. The window asks for fresh app settings when it connects
+  // (`onHello` below), so nothing has to be re-read here.
+  const openSettings = (tab?: SettingsTab) => {
     setActivePanel(null);
     setDesktopChooser(null);
-    setSettingsTab(tab);
-    setSettingsOpen(true);
-    // These were read once at mount, and the AREC viewer can switch
-    // auto-open off from its own window. The panel is hidden rather than
-    // unmounted between recordings, so without this re-read Settings would
-    // show a switch that disagrees with what the app just did.
-    getAppSettings().then(setAppSettings).catch(() => {});
+    void showSettingsWindow(tab ?? null).catch((err) => setError(String(err)));
   };
   // Live mic level for the microphone row while the panel is open: the
   // native check samples for 1.2s and reports levels; loop it while idle.
@@ -1625,8 +1622,7 @@ export default function Home({ user, onCloud, initialLocal = false }: Props) {
       pickerOpen &&
       audioOptions.includeMic &&
       !micChecking &&
-      !startingRecording &&
-      !settingsOpen;
+      !startingRecording;
     if (!live) {
       setIdleMicLevel(0);
       return;
@@ -1649,7 +1645,7 @@ export default function Home({ user, onCloud, initialLocal = false }: Props) {
       void started.then((generation) => (generation === null ? undefined : stopMicMonitor(generation))).catch(() => undefined);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [state.phase, panelVisible, pickerOpen, audioOptions.includeMic, audioOptions.micDeviceId, micChecking, startingRecording, settingsOpen]);
+  }, [state.phase, panelVisible, pickerOpen, audioOptions.includeMic, audioOptions.micDeviceId, micChecking, startingRecording]);
 
   // Camera on by default: the first time the picker opens for a
   // screen recording, show the bubble unless the user turned it off last time.
@@ -2227,7 +2223,6 @@ export default function Home({ user, onCloud, initialLocal = false }: Props) {
   // the window on its own for the tray toggle and for recording start, so
   // this has to be callable without hiding again.
   const endPanelSession = useCallback(() => {
-    setSettingsOpen(false);
     panelVisibleRef.current = false;
     setPanelVisible(false);
     // A fresh session next time is a user-opened one.
@@ -2790,9 +2785,8 @@ export default function Home({ user, onCloud, initialLocal = false }: Props) {
   );
 
 
-  // What Settings shows, for the popover's sheet and the full Settings
-  // window alike: `useSettingsWindowHost` sends it to the window and runs
-  // the window's changes through these same handlers.
+  // What the Settings window shows: `useSettingsWindowHost` sends it to the
+  // window and runs the window's changes through these same handlers.
   const settingsSheetProps: SettingsHostProps | null = appSettings
     ? {
         user: user,
@@ -2879,7 +2873,7 @@ export default function Home({ user, onCloud, initialLocal = false }: Props) {
       }
     : null;
   // A recording setting changed in the Settings window is saved straight
-  // away. The popover's sheet saves these when the picker closes or a
+  // away. The popover saves its own changes when the picker closes or a
   // recording starts, and neither happens when the window is used with the
   // popover hidden (opened from the tray), so quitting would lose them.
   // Saved from an effect, after the render that holds the new value.
@@ -2892,21 +2886,17 @@ export default function Home({ user, onCloud, initialLocal = false }: Props) {
     void persistRecordingSettingsRef.current().catch(() => {});
   }, [windowSettingsSaves, recordingSettingsLoaded]);
   useSettingsWindowHost(settingsSheetProps, {
-    // As opening the sheet does: the AREC viewer can change these meanwhile.
+    // The AREC viewer can change these while the window is closed.
     onHello: () => {
       getAppSettings().then(setAppSettings).catch(() => {});
     },
     onRecordingSettingChanged: () => setWindowSettingsSaves((n) => n + 1),
     onClose: () => setWindowSettingsSaves((n) => n + 1),
   });
-  const openSettingsWindow = (tab: SettingsTab) => {
-    setSettingsOpen(false);
-    void showSettingsWindow(tab).catch((err) => setError(String(err)));
-  };
-  // ⌘, (Ctrl+, on Windows), the usual Settings shortcut, opens the full
+  // ⌘, (Ctrl+, on Windows), the usual Settings shortcut, opens the
   // Settings window from the popover. Rust refuses it during a recording.
-  const settingsShortcutRef = useRef(() => openSettingsWindow(settingsTab));
-  settingsShortcutRef.current = () => openSettingsWindow(settingsTab);
+  const settingsShortcutRef = useRef(() => openSettings());
+  settingsShortcutRef.current = () => openSettings();
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== "," || event.altKey || event.shiftKey) return;
@@ -3585,7 +3575,7 @@ export default function Home({ user, onCloud, initialLocal = false }: Props) {
         )}
       </div>
 
-      {showUpgrade && !settingsOpen && (
+      {showUpgrade && (
         <UpgradeBanner onUpgrade={() => void handleUpgrade("banner")} />
       )}
 
@@ -3594,7 +3584,15 @@ export default function Home({ user, onCloud, initialLocal = false }: Props) {
           <StripButton icon="effects" label={t("home.strip.effects")} active={activePanel === "effects"} marked={false} onClick={() => setActivePanel((p) => (p === "effects" ? null : "effects"))} />
           <StripButton icon="notes" label={t("home.strip.notes")} active={false} marked={Boolean(notes.trim())} onClick={() => void showNotesWindow().catch((err) => setError(String(err)))} />
           {LOCAL_EDITION || recordingMode === "local" ? (
-            <StripButton icon="library" label={t("home.strip.localLibrary")} active={activePanel === "library"} marked={false} onClick={() => setActivePanel((p) => (p === "library" ? null : "library"))} />
+            <StripButton
+              icon="library"
+              label={t("home.strip.localLibrary")}
+              active={activePanel === "library"}
+              marked={false}
+              // The full library window; the compact sheet stays as the
+              // fallback when the window cannot open.
+              onClick={() => void showLocalLibrary().catch(() => setActivePanel((p) => (p === "library" ? null : "library")))}
+            />
           ) : (
             <StripButton icon="library" label={t("home.strip.library")} active={false} marked={false} onClick={() => void handleOpenPreviousRecordings()} />
           )}
@@ -3620,7 +3618,7 @@ export default function Home({ user, onCloud, initialLocal = false }: Props) {
               />
             </div>
           )}
-          <StripButton icon="more" label={t("home.strip.more")} active={settingsOpen} marked={recoverableRecordings.length > 0} onClick={() => openSettings("enhance")} />
+          <StripButton icon="more" label={t("home.strip.more")} active={false} marked={recoverableRecordings.length > 0} onClick={() => openSettings()} />
         </nav>
       )}
 
@@ -3787,14 +3785,6 @@ export default function Home({ user, onCloud, initialLocal = false }: Props) {
         </div>
       )}
 
-      {settingsOpen && settingsSheetProps && (
-        <SettingsSheet
-          {...settingsSheetProps}
-          onBack={() => setSettingsOpen(false)}
-          initialTab={settingsTab}
-          onOpenWindow={openSettingsWindow}
-        />
-      )}
     </main>
   );
 }
