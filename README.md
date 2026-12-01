@@ -248,9 +248,8 @@ clipy models download english-fast          # on-device speech, one-time downloa
 clipy speech install                        # the engine that runs it (about 35 MB)
 clipy record --local --mic --max 120        # press Enter or Ctrl-C to stop
 ```
+Use --mic to include your microphone for spoken transcription. Omit --mic for a recording without microphone audio (default).
 
-Use `--mic` to include your microphone for spoken transcription. Omit it for
-a recording without microphone audio.
 
 The last line prints the path of `recording.arec`. Give that path to your
 agent. `clipy context import demo.mov --local` does the same for a video file,
