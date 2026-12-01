@@ -28,6 +28,7 @@ pub use plan::{
     SPOKEN_MOMENTS_MAX,
 };
 pub use provider::{
-    plan_with_provider, ConfigError, PlannerError, Preset, ProviderConfig, ATTEMPTS,
-    ATTEMPT_TIMEOUT, DEFAULT_OPENROUTER_MODEL, MAX_COMPLETION_BYTES, RETRY_DELAYS, SYSTEM_PROMPT,
+    complete_text, plan_with_provider, ConfigError, PlannerError, Preset, ProviderConfig, ATTEMPTS,
+    ATTEMPT_TIMEOUT, DEFAULT_OPENROUTER_MODEL, MAX_COMPLETION_BYTES, MAX_TEXT_ANSWER_CHARS,
+    RETRY_DELAYS, SYSTEM_PROMPT,
 };

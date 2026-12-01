@@ -1,0 +1,19 @@
+[package]
+name = "clipy-local-meetings"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.82"
+license = "Apache-2.0"
+description = "Meeting notes on this computer: the mic and call tracks, who said what, the notes prompt and its answer, links from notes to the transcript, and which app is in a call."
+publish = false
+
+# Its own workspace root, so `cargo test` in this folder never picks up the
+# desktop app's manifest. The app uses it as a path dependency.
+[workspace]
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[dev-dependencies]
+tempfile = "3"

@@ -18,6 +18,8 @@
     "screenshot-editor",
     "onboarding",
     "whats-new",
+    "settings",
+    "local-library",
     "viewer-*"
   ],
   "permissions": [

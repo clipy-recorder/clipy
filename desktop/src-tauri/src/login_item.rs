@@ -1,7 +1,14 @@
-//! One-time default registration; macOS remains the source of truth afterward.
+//! Launch at login. macOS registers a one-time default; Linux uses an opt-in XDG entry.
 use tauri::AppHandle;
+#[cfg(target_os = "linux")]
+use tauri::Manager;
+#[cfg(target_os = "macos")]
 use tauri_plugin_store::StoreExt;
 
+#[cfg(target_os = "linux")]
+mod linux;
+
+#[cfg(target_os = "macos")]
 const INITIALIZED_KEY: &str = "login_item_initialized";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
@@ -33,14 +40,38 @@ fn decode_status(status: std::ffi::c_int) -> Result<LoginItemStatus, String> {
 }
 
 #[tauri::command]
-pub fn get_login_item_status() -> Result<LoginItemStatus, String> {
+pub fn get_login_item_status(app: AppHandle) -> Result<LoginItemStatus, String> {
+    #[cfg(not(target_os = "linux"))]
+    let _ = app;
     #[cfg(target_os = "macos")]
     // SAFETY: the native function takes no pointers and owns its autorelease pool.
     return decode_status(unsafe { clipy_login_item_status() });
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
+    return linux::is_enabled(&linux_entry_path(&app)?)
+        .map(|enabled| {
+            if enabled {
+                LoginItemStatus::Enabled
+            } else {
+                LoginItemStatus::Disabled
+            }
+        })
+        .map_err(|error| format!("Could not read the launch at login setting: {error}"));
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     Ok(LoginItemStatus::Unavailable)
 }
 
+#[cfg(target_os = "linux")]
+fn linux_entry_path(app: &AppHandle) -> Result<std::path::PathBuf, String> {
+    let directory = app
+        .path()
+        .config_dir()
+        .map_err(|error| format!("Could not find the Linux configuration directory: {error}"))?;
+    Ok(directory
+        .join("autostart")
+        .join(format!("{}.desktop", app.config().identifier)))
+}
+
+#[cfg(target_os = "macos")]
 fn mark_initialized(app: &AppHandle) -> Result<(), String> {
     let store = app
         .store(crate::commands::SETTINGS_STORE)
@@ -51,31 +82,54 @@ fn mark_initialized(app: &AppHandle) -> Result<(), String> {
 
 #[tauri::command]
 pub fn set_launch_at_login(app: AppHandle, enabled: bool) -> Result<LoginItemStatus, String> {
-    if get_login_item_status()? == LoginItemStatus::Unavailable {
-        return Err("Move Clipy to Applications to change launch at login.".into());
-    }
-    // Save BEFORE changing the OS setting so a later launch never undoes an opt-out.
-    mark_initialized(&app)?;
     #[cfg(target_os = "macos")]
-    // SAFETY: only a boolean integer crosses the native boundary.
-    return decode_status(unsafe { clipy_login_item_set_enabled(i32::from(enabled)) });
-    #[cfg(not(target_os = "macos"))]
     {
-        let _ = enabled;
-        Ok(LoginItemStatus::Unavailable)
+        if get_login_item_status(app.clone())? == LoginItemStatus::Unavailable {
+            return Err("Move Clipy to Applications to change launch at login.".into());
+        }
+        // Save BEFORE changing the OS setting so a later launch never undoes an opt-out.
+        mark_initialized(&app)?;
+        // SAFETY: only a boolean integer crosses the native boundary.
+        return decode_status(unsafe { clipy_login_item_set_enabled(i32::from(enabled)) });
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let entry = linux_entry_path(&app)?;
+        if enabled {
+            // The mounted executable inside an AppImage disappears on exit.
+            let executable = app
+                .env()
+                .appimage
+                .map(std::path::PathBuf::from)
+                .map_or_else(std::env::current_exe, Ok)
+                .map_err(|error| format!("Could not locate the Clipy executable: {error}"))?;
+            linux::enable(&entry, &executable)
+                .map_err(|error| format!("Could not enable launch at login: {error}"))?;
+            return Ok(LoginItemStatus::Enabled);
+        }
+        linux::disable(&entry)
+            .map_err(|error| format!("Could not disable launch at login: {error}"))?;
+        Ok(LoginItemStatus::Disabled)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        let _ = (app, enabled);
+        Err("Move Clipy to Applications to change launch at login.".into())
     }
 }
 
+#[cfg(any(target_os = "macos", test))]
 fn should_register_default(debug: bool, initialized: bool, status: LoginItemStatus) -> bool {
     !debug && !initialized && status == LoginItemStatus::Disabled
 }
 
+#[cfg(target_os = "macos")]
 pub fn initialize(app: &AppHandle) -> Result<(), String> {
     // Never register a development executable or consume the first-release default.
     if cfg!(debug_assertions) {
         return Ok(());
     }
-    let status = get_login_item_status()?;
+    let status = get_login_item_status(app.clone())?;
     if status == LoginItemStatus::Unavailable {
         return Ok(());
     }
@@ -94,6 +148,11 @@ pub fn initialize(app: &AppHandle) -> Result<(), String> {
         // Respect existing registration or an OS approval/denial state on upgrades.
         mark_initialized(app)?;
     }
+    Ok(())
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn initialize(_app: &AppHandle) -> Result<(), String> {
     Ok(())
 }
 

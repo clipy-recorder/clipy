@@ -3,7 +3,7 @@
 //! Every distinct message is reported once per recording. Repeats are counted
 //! and produce logarithmically spaced logs; new messages always fail open.
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 
 const MAX_TRACKED_ERRORS: usize = 64;
 const MAX_MESSAGE_BYTES: usize = 4_096;
@@ -17,7 +17,7 @@ pub enum ErrorReport {
 
 #[derive(Default)]
 pub struct RepeatErrorTracker {
-    counts: HashMap<String, u64>,
+    counts: BTreeMap<String, u64>,
 }
 
 impl RepeatErrorTracker {
@@ -38,6 +38,9 @@ impl RepeatErrorTracker {
         ErrorReport::First
     }
 
+    /// The messages seen more than once, in lexicographic order, so a
+    /// recording's summary reads the same on every run whatever order the
+    /// failures arrived in or the map hashed them into.
     pub fn repeated(&self) -> impl Iterator<Item = (&str, u64)> {
         self.counts
             .iter()
@@ -123,5 +126,44 @@ mod tests {
         assert_eq!(tracker.observe(&message), ErrorReport::First);
         assert_eq!(tracker.observe(&message), ErrorReport::First);
         assert!(tracker.counts.is_empty());
+    }
+
+    #[test]
+    fn repeated_reports_every_message_in_lexicographic_order() {
+        let mut tracker = RepeatErrorTracker::default();
+        // Inserted in the exact reverse of the expected order, so a summary
+        // that followed insertion or hash order cannot pass this test.
+        let messages = [
+            "system_audio_frame: input/output error",
+            "queue_video: invalid argument",
+            "queue_video (shutdown fill): invalid argument",
+            "queue_video (drain): invalid argument",
+            "queue_system_audio: broken pipe",
+            "queue_mic_audio: device not configured",
+            "queue_mic_audio (drain): device not configured",
+            "mic_audio_frame: stream format not found",
+        ];
+        for message in messages {
+            tracker.observe(message);
+            tracker.observe(message);
+        }
+        // A third observation must change the count, not the position.
+        tracker.observe("queue_system_audio: broken pipe");
+
+        let summary: Vec<(&str, u64)> = tracker.repeated().collect();
+        assert_eq!(summary.len(), messages.len());
+        assert_eq!(
+            summary,
+            vec![
+                ("mic_audio_frame: stream format not found", 2),
+                ("queue_mic_audio (drain): device not configured", 2),
+                ("queue_mic_audio: device not configured", 2),
+                ("queue_system_audio: broken pipe", 3),
+                ("queue_video (drain): invalid argument", 2),
+                ("queue_video (shutdown fill): invalid argument", 2),
+                ("queue_video: invalid argument", 2),
+                ("system_audio_frame: input/output error", 2),
+            ]
+        );
     }
 }

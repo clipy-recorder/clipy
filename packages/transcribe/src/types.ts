@@ -1,3 +1,10 @@
+/** One word within a segment, in milliseconds from the start of the recording. */
+export interface TranscriptWord {
+  startMs: number;
+  endMs: number;
+  text: string;
+}
+
 /** One spoken stretch, in milliseconds from the start of the recording. */
 export interface TranscriptSegment {
   startMs: number;
@@ -5,9 +12,27 @@ export interface TranscriptSegment {
   text: string;
   /** Speaker label when `diarize` is enabled and the provider reports one. */
   speaker?: string;
+  /**
+   * Per-word times, when the engine reports them. Every word lies within the
+   * segment's [startMs, endMs] and the words stay in order. Unset for engines
+   * that give no word-level times.
+   */
+  words?: TranscriptWord[];
 }
 
 export type LocalModelId = "english-fast" | "multilingual";
+
+export interface HostedProviderConfig {
+  apiKey: string;
+  model?: string;
+  baseUrl?: string;
+  language?: string;
+}
+
+export interface OpenAICompatibleConfig extends HostedProviderConfig {
+  model: string;
+  baseUrl: string;
+}
 
 /**
  * Where the transcript comes from. `local` runs a downloaded model on this
@@ -16,17 +41,14 @@ export type LocalModelId = "english-fast" | "multilingual";
  *
  * `baseUrl` on the hosted providers is optional and only needed for a
  * regional endpoint, a proxy or a test server.
+ * `language` is the spoken language as a lowercase ISO 639-1 code. Omit it
+ * to use the engine's usual language selection.
  */
 export type TranscriptionConfig =
   | { kind: "none" }
-  | { kind: "local"; model: LocalModelId }
-  | { kind: "openai-compatible"; baseUrl: string; apiKey: string; model: string }
-  | {
-      kind: "deepgram" | "assemblyai" | "elevenlabs" | "gemini" | "revai";
-      apiKey: string;
-      model?: string;
-      baseUrl?: string;
-    };
+  | { kind: "local"; model: LocalModelId; language?: string }
+  | ({ kind: "openai-compatible" } & OpenAICompatibleConfig)
+  | ({ kind: "deepgram" | "assemblyai" | "elevenlabs" | "gemini" | "revai" } & HostedProviderConfig);
 
 export interface TranscriptGap {
   startMs: number;
@@ -38,7 +60,14 @@ export interface TranscribeResult {
   segments: TranscriptSegment[];
   /** Which engine produced the segments, e.g. `local:english-fast` or `deepgram:nova-3`. */
   engine: string;
-  /** Language code when the engine reports one. */
+  /**
+   * The requested language, or else the engine's reported one. Either way a
+   * lowercase ISO 639-1 code (`"en"`, `"zh"`), or for a language that has
+   * none, its ISO 639-3 code (`"yue"`). Every engine reports this one form,
+   * whatever its provider returned (`"english"`, `"eng"`, `"en_us"`). Absent
+   * when no language was requested and the engine reports none or one that
+   * cannot be recognised.
+   */
   language?: string;
   /** Stretches of the recording that have no transcript, and why. */
   gaps: TranscriptGap[];

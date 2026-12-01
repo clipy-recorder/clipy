@@ -24,7 +24,11 @@ test("Windows adds DLLs beside the executable and stages before Rust dev/build",
   const config = readConfig("tauri.windows.conf.json");
   assert.equal(config.bundle.resources["ffmpeg-bin/*.dll"], "./");
   assert.equal(config.bundle.resources["segmentation/*"], "segmentation/");
-  const stage = "node scripts/stage-ffmpeg-dlls.mjs && node scripts/stage-segmentation-assets.mjs";
+  // On-device transcription (Settings → Transcription, Dictate) is in the
+  // official Windows app too, so it ships the verified sherpa-onnx DLLs.
+  assert.equal(config.bundle.resources["sherpa-bin/*.dll"], "./");
+  const stage =
+    "node scripts/stage-ffmpeg-dlls.mjs && node scripts/stage-segmentation-assets.mjs && node scripts/stage-sherpa-onnx.mjs";
   assert.equal(config.build.beforeBuildCommand, `${stage} && pnpm run build`);
   assert.equal(config.build.beforeDevCommand, `${stage} && pnpm run dev`);
   assert.equal(config.build.beforeBundleCommand, undefined);
@@ -226,7 +230,7 @@ function sherpaFixture(t) {
   const archives = path.join(root, "archives");
   mkdirSync(archives);
   // The real staging script; only host detection is substituted.
-  const run = (platform, archiveDir = archives) => spawnSync(process.execPath, [
+  const run = (platform, archiveDir = archives, targetDir = "", extraEnv = {}) => spawnSync(process.execPath, [
     "--input-type=module", "-e",
     `import { syncBuiltinESMExports } from 'node:module';
      Object.defineProperty(process, 'platform', { value: ${JSON.stringify(platform)} });
@@ -236,7 +240,7 @@ function sherpaFixture(t) {
      catch (error) { console.error(error.message); process.exit(1); }`,
   ], {
     cwd: root,
-    env: { ...process.env, SHERPA_ONNX_ARCHIVE_DIR: archiveDir, CARGO_TARGET_DIR: "" },
+    env: { ...process.env, SHERPA_ONNX_ARCHIVE_DIR: archiveDir, CARGO_TARGET_DIR: targetDir, ...extraEnv },
     encoding: "utf8",
   });
   return { root, archives, run };
@@ -264,20 +268,49 @@ test("sherpa-onnx staging refuses an archive that does not match the pinned chec
 // The real archive is 8 MB; set SHERPA_ONNX_TEST_ARCHIVE_DIR to a folder that
 // holds it to run the full staging path.
 const realArchives = process.env.SHERPA_ONNX_TEST_ARCHIVE_DIR;
-test("sherpa-onnx staging verifies, scrubs the build cache and stages two DLLs", {
+test("sherpa-onnx staging restores verified import libraries at Cargo's cached link path", {
   skip: !realArchives || !existsSync(path.join(realArchives ?? "", SHERPA_ARCHIVE)),
 }, (t) => {
   const { root, run } = sherpaFixture(t);
-  const cache = path.join(root, "src-tauri/target/sherpa-onnx-prebuilt");
+  const targetDir = path.join(root, "shared-target");
+  const cache = path.join(targetDir, "sherpa-onnx-prebuilt");
   const stem = SHERPA_ARCHIVE.replace(/\.tar\.bz2$/, "");
-  mkdirSync(path.join(cache, stem, "lib"), { recursive: true });
+  const libDir = path.join(cache, stem, "lib");
+  mkdirSync(libDir, { recursive: true });
+  writeFileSync(path.join(libDir, "stale.lib"), "unverified extracted file");
   writeFileSync(path.join(cache, SHERPA_ARCHIVE), "unverified download");
-  const result = run("win32", realArchives);
+  const result = run("win32", realArchives, targetDir);
   assert.equal(result.status, 0, result.stderr);
   const staged = JSON.parse(result.stdout.trim().split("\n").at(-1));
   assert.equal(staged.archiveDir, path.resolve(realArchives));
   assert.deepEqual(staged.dlls, ["onnxruntime.dll", "sherpa-onnx-c-api.dll"]);
   assert.deepEqual(readdirSync(path.join(root, "src-tauri/sherpa-bin")).sort(), staged.dlls);
   assert.equal(existsSync(path.join(cache, SHERPA_ARCHIVE)), false, "unverified cached archive removed");
-  assert.equal(existsSync(path.join(cache, stem)), false, "copy unpacked from it removed");
+  assert.equal(existsSync(path.join(libDir, "stale.lib")), false, "unverified extracted file removed");
+  for (const lib of ["sherpa-onnx-c-api.lib", "onnxruntime.lib"]) {
+    assert.ok(existsSync(path.join(libDir, lib)), `verified ${lib} staged for the linker`);
+  }
+
+  // A restored Rust cache can contain build artifacts without the native archive.
+  rmSync(path.join(libDir, "sherpa-onnx-c-api.lib"));
+  const restaged = run("win32", realArchives, targetDir);
+  assert.equal(restaged.status, 0, restaged.stderr);
+  assert.ok(existsSync(path.join(libDir, "sherpa-onnx-c-api.lib")));
+});
+
+// Git Bash and MSYS2 put GNU tar first on PATH; it reads `C:\...` as a
+// remote host and cannot unpack the archive. A decoy `tar.exe` that fails
+// stands in for it, so the staging must not depend on which `tar` is first.
+test("sherpa-onnx staging on Windows does not use the first tar on PATH", {
+  skip: process.platform !== "win32" || !realArchives || !existsSync(path.join(realArchives ?? "", SHERPA_ARCHIVE)),
+}, (t) => {
+  const { root, run } = sherpaFixture(t);
+  const decoy = path.join(root, "decoy-bin");
+  mkdirSync(decoy);
+  // where.exe exits with an error for tar's arguments, as GNU tar does here.
+  copyFileSync(path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "where.exe"), path.join(decoy, "tar.exe"));
+  const pathKey = Object.keys(process.env).find((key) => key.toUpperCase() === "PATH") ?? "PATH";
+  const result = run("win32", realArchives, "", { [pathKey]: `${decoy}${path.delimiter}${process.env[pathKey] ?? ""}` });
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(readdirSync(path.join(root, "src-tauri/sherpa-bin")).sort(), ["onnxruntime.dll", "sherpa-onnx-c-api.dll"]);
 });

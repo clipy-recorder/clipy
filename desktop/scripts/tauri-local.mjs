@@ -18,10 +18,79 @@
  */
 
 import { spawnSync } from "node:child_process";
-import path from "node:path";
+import { chmodSync, existsSync, lstatSync, mkdirSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import path, { dirname, join, resolve } from "node:path";
 import { argv, env, exit, platform } from "node:process";
+import { fileURLToPath } from "node:url";
 
 import { stageSherpaOnnx } from "./stage-sherpa-onnx.mjs";
+
+const scriptsDir = dirname(fileURLToPath(import.meta.url));
+const tauriTargetDir = resolve(scriptsDir, "..", "src-tauri", "target");
+
+/**
+ * macOS with only Xcode Command Line Tools (no full Xcode.app): `cidre`'s build
+ * script invokes `xcodebuild` for `pomace.xcodeproj`, which fails under CLT.
+ * Put a wrapper around `scripts/xcodebuild-cidre-shims.sh` first on PATH when
+ * `/usr/bin/xcodebuild -version` fails.
+ */
+function ensureMacosXcodebuildShim(childEnv) {
+  if (platform !== "darwin") return;
+  const probe = spawnSync("/usr/bin/xcodebuild", ["-version"], { stdio: "ignore" });
+  if (probe.status === 0) return;
+
+  const shimDir = join(tauriTargetDir, "xcodebuild-shim");
+  const shimBin = join(shimDir, "xcodebuild");
+  const shimScript = join(scriptsDir, "xcodebuild-cidre-shims.sh");
+  mkdirSync(shimDir, { recursive: true });
+  writeFileSync(shimBin, `#!/bin/bash\nexec /bin/bash "${shimScript}" "$@"\n`, "utf8");
+  chmodSync(shimBin, 0o755);
+  childEnv.PATH = `${shimDir}:${childEnv.PATH ?? ""}`;
+  console.log("[tauri-local] Xcode.app not found; using Command Line Tools cidre shim for xcodebuild");
+}
+
+/**
+ * macOS `tauri dev` runs `target/debug/clipy-desktop` outside an `.app` bundle,
+ * so `@executable_path/../Frameworks/Spacedrive.framework` resolves to
+ * `target/Frameworks/Spacedrive.framework`. Symlink it to the unpacked native
+ * FFmpeg framework (SIP strips `DYLD_FALLBACK_LIBRARY_PATH` across shells).
+ */
+function ensureMacosFfmpegFrameworkLink() {
+  if (platform !== "darwin") return;
+  const frameworkSrc = join(tauriTargetDir, "native-deps", "Spacedrive.framework");
+  if (!existsSync(frameworkSrc)) return;
+  const frameworksDir = join(tauriTargetDir, "Frameworks");
+  const frameworkLink = join(frameworksDir, "Spacedrive.framework");
+  mkdirSync(frameworksDir, { recursive: true });
+  try {
+    if (lstatSync(frameworkLink).isSymbolicLink()) unlinkSync(frameworkLink);
+    else return;
+  } catch {
+    // Link does not exist yet.
+  }
+  symlinkSync(join("..", "native-deps", "Spacedrive.framework"), frameworkLink);
+}
+
+/**
+ * The app icons are generated from `src-tauri/app-icon.svg`, not committed.
+ * Generate them on the first run, so `pnpm tauri:dev` and `pnpm tauri:build`
+ * work without running `pnpm tauri:icon` first.
+ */
+function ensureIcons(childEnv) {
+  const icons = resolve(scriptsDir, "..", "src-tauri", "icons");
+  const needed = ["32x32.png", "128x128.png", "128x128@2x.png", "icon.icns", "icon.ico"];
+  if (needed.every((name) => existsSync(join(icons, name)))) return;
+  console.log("[tauri-local] generating the app icons from src-tauri/app-icon.svg");
+  const generated = spawnSync("tauri", ["icon", "src-tauri/app-icon.svg"], {
+    stdio: "inherit",
+    env: childEnv,
+    shell: platform === "win32",
+  });
+  if (generated.status !== 0) {
+    console.error("[tauri-local] could not generate the app icons: run `pnpm tauri:icon` and try again");
+    exit(1);
+  }
+}
 
 const [command, ...extra] = argv.slice(2);
 if (command !== "dev" && command !== "build") {
@@ -35,6 +104,9 @@ const CARGO_ARGS = [];
 // tauri.conf.json is the local edition's config in this repository.
 const configs = [];
 const childEnv = { ...env };
+ensureMacosXcodebuildShim(childEnv);
+ensureIcons(childEnv);
+ensureMacosFfmpegFrameworkLink();
 if (platform === "win32") {
   try {
     const staged = await stageSherpaOnnx();

@@ -88,7 +88,7 @@ public func clipy_sa_set_context(_ json: UnsafePointer<CChar>?) {
 private func speechConfigurationError() -> String? {
     let bundle = Bundle.main
     if bundle.bundleURL.pathExtension != "app" {
-        return "Open Clipy from its application bundle to use Local mode. For development, run pnpm run tauri:dev:app from desktop/."
+        return "Open Clipy from its application bundle to use Local mode. For development, from desktop/ run pnpm exec node scripts/tauri-local.mjs build --debug --bundles app, then open the Clipy Local.app it writes under src-tauri/target/debug/bundle/macos/."
     }
     let description = bundle.object(forInfoDictionaryKey: "NSSpeechRecognitionUsageDescription") as? String
     if description?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true {
