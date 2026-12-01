@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { toSrt, toVtt } from "../src/index.js";
+import { fromSrt, fromVtt, toSrt, toVtt } from "../src/index.js";
 import { subtitleTime } from "../src/subtitles.js";
 
 const two = [
@@ -119,5 +119,55 @@ describe("toVtt", () => {
 
   it("escapes markup and the cue arrow so speech stays plain text", () => {
     expect(toVtt([{ startMs: 0, endMs: 1000, text: "a <b> & c --> d" }])).toBe("WEBVTT\n\n00:00:00.000 --> 00:00:01.000\na &lt;b&gt; &amp; c --&gt; d\n");
+  });
+});
+
+describe("fromSrt", () => {
+  it("round-trips toSrt output", () => {
+    expect(fromSrt(toSrt(two))).toEqual(two);
+  });
+
+  it("handles BOM, CRLF, multi-line cues, and trailing coordinates", () => {
+    const srt = "\uFEFF1\r\n00:00:01,050 --> 00:00:02,500 X1:10 X2:90\r\nLine one\r\nLine two\r\n\r\n2\r\n01:02:03,400 --> 01:02:03,100\r\nClamped\r\n";
+    expect(fromSrt(srt)).toEqual([
+      { startMs: 1050, endMs: 2500, text: "Line one\nLine two" },
+      { startMs: 3_723_400, endMs: 3_723_400, text: "Clamped" },
+    ]);
+  });
+
+  it("skips empty or malformed cues", () => {
+    expect(fromSrt("")).toEqual([]);
+    expect(fromSrt("1\nnot-a-timestamp\nhello\n\n2\n00:00:00,000 --> 00:00:01,000\n   \n")).toEqual([]);
+  });
+});
+
+describe("fromVtt", () => {
+  it("round-trips toVtt output including escaped entities", () => {
+    const segs = [{ startMs: 0, endMs: 1000, text: "a <b> & c --> d" }];
+    expect(fromVtt(toVtt(segs))).toEqual(segs);
+    expect(fromVtt(toVtt(two))).toEqual(two);
+  });
+
+  it("skips WEBVTT header, NOTE/STYLE/REGION blocks, cue ids, and cue settings", () => {
+    const vtt = [
+      "WEBVTT - Title",
+      "",
+      "NOTE This is a comment",
+      "spanning two lines",
+      "",
+      "STYLE",
+      "::cue { color: white; }",
+      "",
+      "intro",
+      "00:05.500 --> 00:08.250 align:start position:0%",
+      "Short timestamp",
+      "",
+      "01:00:00.5 --> 01:00:02.000",
+      "Padded ms",
+    ].join("\n");
+    expect(fromVtt(vtt)).toEqual([
+      { startMs: 5500, endMs: 8250, text: "Short timestamp" },
+      { startMs: 3_600_500, endMs: 3_602_000, text: "Padded ms" },
+    ]);
   });
 });
