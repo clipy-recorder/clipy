@@ -31,6 +31,7 @@ export type {
   TranscriptGap,
   TranscriptionConfig,
   TranscriptSegment,
+  TranscriptWord,
 } from "./types.js";
 export { extractAudio, NoAudioTrackError } from "./audio.js";
 export { defaultModelDir, downloadModel, LOCAL_MODELS, modelStatus, ChecksumError, DownloadTooLargeError, ModelWriteError, type LocalModel, type ModelFile } from "./models.js";

@@ -68,6 +68,8 @@ export {
   audioMixFilter,
   buildFfmpegArgs,
   checkGain,
+  inputThreadQueue,
+  parseFfmpegMajorVersion,
   pickH264Encoder,
   supportsAmixNormalize,
   videoFilter,

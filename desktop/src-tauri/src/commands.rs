@@ -1638,8 +1638,9 @@ async fn run_native_studio_export(
             repo_root = %repo_root.display(),
             "native Studio export using dev renderer"
         );
+        let npm_bin = if cfg!(windows) { "npm.cmd" } else { "npm" };
         tokio::task::spawn_blocking(move || {
-            std::process::Command::new("npm")
+            std::process::Command::new(npm_bin)
                 .current_dir(&repo_root)
                 .args([
                     "exec",
@@ -1654,6 +1655,8 @@ async fn run_native_studio_export(
         .map_err(|e| format!("export task panicked: {e}"))?
         .map_err(|e| format!("start local export: {e}"))?
     };
+
+    let _ = std::fs::remove_file(&payload_path);
 
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);

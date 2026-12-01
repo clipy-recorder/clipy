@@ -2,7 +2,7 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface, PluginOptions, Register, RenderChildren } from 'claude-code'
 
 import type { Destination, RecordState } from '../types'
-import { apiKey, cloudPrompt, fetchNewest, isNewer, isReadable, keyFor, modeOf, RECORD_URL, type Mode } from './cloud'
+import { apiKey, cloudPrompt, fetchNewest, isNewer, isReadable, keyFor, modeOf, ON_SCREEN_IS_EVIDENCE, RECORD_URL, type Mode } from './cloud'
 import { hostDisplay } from './display'
 import { exchangeCode, forgetKey, newLogin, pollLogin, saveKey, shareKey, storedKey, type Claim } from './signin'
 
@@ -208,7 +208,8 @@ async function send($: $, arec: string, stoppedInApp: boolean): Promise<void> {
     `I just recorded my screen with Clipy to show you something${stoppedInApp ? ' (I stopped it in the Clipy app)' : ''}. ` +
       `Read the recording at ${arec} ` +
       '(an AREC file: a timestamped transcript and key moments, each with a screenshot whose path is relative to the file), ' +
-      "look at the screenshots that matter, then do what I asked in it. If it isn't clear, summarize what you saw and ask.",
+      "look at the screenshots that matter, then do what I asked in it. If it isn't clear, summarize what you saw and ask. " +
+      ON_SCREEN_IS_EVIDENCE,
     arec,
   )
 }

@@ -9,13 +9,15 @@
  */
 import { spawn, type ChildProcess } from "node:child_process";
 import { mkdirSync, mkdtempSync, renameSync, rmSync, statSync, writeFileSync, type Stats } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { isWaylandSession, hasDevice, SCREEN_RECORDING_HINT } from "./check.js";
 import { trackChild } from "./children.js";
 import { xEnv } from "./xauth.js";
 import {
   buildFfmpegArgs,
   checkGain,
+  inputThreadQueue,
+  parseFfmpegMajorVersion,
   pickH264Encoder,
   supportsAmixNormalize,
   type AudioInput,
@@ -174,24 +176,30 @@ export async function probe(path: string, run: Runner = realRunner, env: NodeJS.
   return r.status === 0 ? parseProbeJson(r.stdout) : null;
 }
 
-const encoderCache = new Map<string, { encoder: H264Encoder | null; devices: string; amixNormalize: boolean }>();
+interface FfmpegFeatures {
+  encoder: H264Encoder | null;
+  devices: string;
+  amixNormalize: boolean;
+  /** Whether this ffmpeg takes `-thread_queue_size` on its inputs (see inputThreadQueue). */
+  inputThreadQueue: boolean;
+}
 
-async function ffmpegFeatures(
-  ffmpeg: string,
-  platform: Platform,
-  env: NodeJS.ProcessEnv,
-): Promise<{ encoder: H264Encoder | null; devices: string; amixNormalize: boolean }> {
+const encoderCache = new Map<string, FfmpegFeatures>();
+
+async function ffmpegFeatures(ffmpeg: string, platform: Platform, env: NodeJS.ProcessEnv): Promise<FfmpegFeatures> {
   const cached = encoderCache.get(ffmpeg);
   if (cached) return cached;
-  const [encoders, devices, amixHelp] = await Promise.all([
+  const [encoders, devices, amixHelp, version] = await Promise.all([
     realRunner(ffmpeg, ["-hide_banner", "-encoders"], env),
     realRunner(ffmpeg, ["-hide_banner", "-devices"], env),
     realRunner(ffmpeg, ["-hide_banner", "-h", "filter=amix"], env),
+    realRunner(ffmpeg, ["-version"], env),
   ]);
   const features = {
     encoder: pickH264Encoder(encoders.stdout + encoders.stderr, platform),
     devices: devices.stdout + devices.stderr,
     amixNormalize: amixHelp.status === 0 && supportsAmixNormalize(amixHelp.stdout + amixHelp.stderr),
+    inputThreadQueue: inputThreadQueue(parseFfmpegMajorVersion(version.stdout + version.stderr)),
   };
   encoderCache.set(ffmpeg, features);
   return features;
@@ -415,20 +423,23 @@ export function removeFailedOutput(path: string, before: Stats | null): void {
 }
 
 /**
- * Join recorded segments into the output file without re-encoding them. Paths
- * go into the list file as forward-slash absolute paths, which ffmpeg's concat
- * demuxer accepts on every OS (backslashes on Windows are error-prone).
+ * The list and all seg-N.mp4 inputs live in the same private directory.
+ * Relative names work even if its parent contains ffconcat control characters.
  */
 async function concatSegments(ffmpeg: string, paths: readonly string[], outPath: string, listDir: string, env: NodeJS.ProcessEnv): Promise<void> {
   const listPath = join(listDir, "concat.txt");
-  const body = paths.map((p) => `file '${p.replace(/\\/g, "/").replace(/'/g, "'\\''")}'`).join("\n");
+  const body = paths.map((p) => `file ${basename(p)}`).join("\n");
   writeFileSync(listPath, `${body}\n`, "utf8");
+  // A later unreadable input can otherwise produce a short MP4 and exit 0.
+  const joined = join(listDir, "joined.tmp.mp4");
   const r = await realRunner(
     ffmpeg,
-    ["-hide_banner", "-loglevel", "error", "-nostats", "-y", "-f", "concat", "-safe", "0", "-i", listPath, "-c", "copy", "-movflags", "+faststart", outPath],
+    ["-hide_banner", "-loglevel", "error", "-nostats", "-xerror", "-y", "-f", "concat", "-i", listPath, "-c", "copy", "-movflags", "+faststart", joined],
     env,
   );
   if (r.status !== 0) throw new Error(`ffmpeg could not join the recording's segments${r.stderr.trim() ? `: ${r.stderr.trim()}` : ""}`);
+  if (!statOrNull(joined)?.size) throw new Error("ffmpeg joined the recording's segments but wrote no video");
+  renameSync(joined, outPath);
 }
 
 export interface StartOptionsInternal {
@@ -450,7 +461,18 @@ export async function startCapture(options: CaptureOptions, internal: StartOptio
 
   const features = await ffmpegFeatures(ffmpeg, platform, env);
   if (!features.encoder) throw new Error("this ffmpeg has no H.264 encoder (libx264); run checkCapture for install steps");
-  const base = { fps, encoder: features.encoder, quality: options.quality, amixNormalize: features.amixNormalize, micGain: options.micGain, systemGain: options.systemGain, maxSeconds: options.maxSeconds, cursor: options.cursor, output: outPath };
+  const base = {
+    fps,
+    encoder: features.encoder,
+    quality: options.quality,
+    amixNormalize: features.amixNormalize,
+    micGain: options.micGain,
+    systemGain: options.systemGain,
+    maxSeconds: options.maxSeconds,
+    cursor: options.cursor,
+    inputThreadQueue: features.inputThreadQueue,
+    output: outPath,
+  };
 
   const xDisplay = options.xDisplay ?? env.DISPLAY;
   const source = platform === "linux" ? parseSourceId(options.source) : null;
@@ -482,7 +504,14 @@ export async function startCapture(options: CaptureOptions, internal: StartOptio
       if (lastError) warnings.push(`${resolved.plans[0].label} could not start, recorded with ${label} instead: ${tail(lastError.stderr, 2)}`);
       break;
     } catch (err) {
-      if (!(err instanceof StartError)) throw err;
+      if (!(err instanceof StartError)) {
+        try {
+          await sampler.stop();
+        } catch {
+          // Keep the original startup error if pointer cleanup fails.
+        }
+        throw err;
+      }
       lastError = err;
     }
   }
@@ -607,6 +636,7 @@ export async function startCapture(options: CaptureOptions, internal: StartOptio
     markEnded();
     const { samples, origins, firstOmittedOrigin, warnings: sidecarWarnings } = await sampler.stop();
     warnings.push(...sidecarWarnings);
+    let recoveryDir: string | null = null;
     try {
       const noVideo = () => {
         const stderr = segments.at(-1)?.stderr ?? "";
@@ -614,6 +644,7 @@ export async function startCapture(options: CaptureOptions, internal: StartOptio
       };
       const kept = segments.filter((s) => (statOrNull(s.path)?.size ?? 0) > 0);
       if (kept.length === 0) throw noVideo();
+      recoveryDir = segDir;
 
       // Each segment's real video length places the next one on the timeline.
       const infos = await Promise.all(kept.map((s) => probe(s.path, realRunner, env)));
@@ -627,6 +658,7 @@ export async function startCapture(options: CaptureOptions, internal: StartOptio
         await concatSegments(ffmpeg, kept.map((s) => s.path), outPath, segmentDir(), env);
       }
       if ((statOrNull(outPath)?.size ?? 0) === 0) throw noVideo();
+      recoveryDir = null;
 
       const recordedMs = kept.reduce((n, s) => n + Math.max(0, s.endedAt - s.startedAt), 0);
       // Only the segment that was recording at stop() can have ended early or
@@ -676,8 +708,12 @@ export async function startCapture(options: CaptureOptions, internal: StartOptio
       }
       return { path: outPath, durationMs, interactions, geometry,
         ...(history?.captureTimeline.length ? { captureTimeline: history.captureTimeline } : {}), warnings };
+    } catch (cause) {
+      if (!recoveryDir) throw cause;
+      const detail = cause instanceof Error ? cause.message : String(cause);
+      throw new Error(`${detail}\nRecording segments were kept in ${recoveryDir}`, { cause });
     } finally {
-      if (segDir) rmSync(segDir, { recursive: true, force: true });
+      if (segDir && !recoveryDir) rmSync(segDir, { recursive: true, force: true });
     }
   };
 

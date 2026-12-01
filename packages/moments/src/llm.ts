@@ -116,7 +116,24 @@ const FIRST_FENCE = /```(?:json)?\s*([\s\S]*?)\s*`{3,}[^\S\n]*(?:\n|$)/i;
 const FIRST_FENCE_INLINE = /```(?:json)?\s*([\s\S]*?)\s*```/i;
 
 /**
- * The JSON inside a ```json fence, or the text itself:
+ * The answer after any `<think>` reasoning it opens with, or the text itself
+ * when there is none. Reasoning that never ends leaves no answer, so a draft
+ * in it is not read as one.
+ */
+function afterReasoning(text: string): string {
+  let answer = text;
+  for (;;) {
+    const trimmed = answer.trimStart();
+    if (!trimmed.startsWith("<think>")) return answer;
+    const end = trimmed.indexOf("</think>");
+    if (end < 0) return "";
+    answer = trimmed.slice(end + "</think>".length);
+  }
+}
+
+/**
+ * The JSON inside a ```json fence, or the text itself, after any `<think>`
+ * reasoning the answer opens with:
  * - the whole answer is one fence: its inside;
  * - the answer starts with `{` or `[`: plain JSON, unchanged (even when a
  *   string in it holds backticks);
@@ -128,7 +145,8 @@ const FIRST_FENCE_INLINE = /```(?:json)?\s*([\s\S]*?)\s*```/i;
  * strip_code_fence in the Rust crate (clipy-local-moments) does the same; both
  * are tested against one list of cases in its tests/code-fences.json.
  */
-export function stripCodeFence(text: string): string {
+export function stripCodeFence(answer: string): string {
+  const text = afterReasoning(answer);
   const whole = WHOLE_FENCE.exec(text);
   if (whole) return whole[1];
   if (/^\s*[{[]/.test(text)) return text;
@@ -143,6 +161,15 @@ export async function chatJSON<T = unknown>(opts: ChatOptions): Promise<{ parsed
     // Rules only. The planner's schema accepts an empty list.
     return { parsed: { moments: [] } as T, raw: { text: "" } };
   }
+  let parsedUrl: URL | null = null;
+  try {
+    parsedUrl = new URL(provider.baseUrl);
+  } catch {
+    // Not a URL at all: reported below.
+  }
+  if (parsedUrl?.protocol !== "http:" && parsedUrl?.protocol !== "https:") {
+    throw new LLMError({ message: "Model provider baseUrl must be an http:// or https:// URL", transient: false });
+  }
   // Every request carries the same transcript and credentials to the same endpoint.
   const url = `${provider.baseUrl.replace(/\/+$/, "")}/chat/completions`;
   const headers = {
@@ -150,8 +177,11 @@ export async function chatJSON<T = unknown>(opts: ChatOptions): Promise<{ parsed
     ...(provider.apiKey ? { Authorization: `Bearer ${provider.apiKey}` } : {}),
     ...provider.headers,
   };
+  // Redirects are never followed: the request carries the transcript and the
+  // key. "manual" hands the 3xx back (with "error", Node reports it as
+  // "fetch failed", which reads as a network error and is retried).
   const send = (request: Record<string, unknown>) =>
-    fetch(url, { method: "POST", redirect: "error", signal: opts.signal, headers, body: JSON.stringify(request) });
+    fetch(url, { method: "POST", redirect: "manual", signal: opts.signal, headers, body: JSON.stringify(request) });
   let request: Record<string, unknown> = {
     model: provider.model,
     messages: opts.messages.map((message) => ({ ...message })),
@@ -178,6 +208,11 @@ export async function chatJSON<T = unknown>(opts: ChatOptions): Promise<{ parsed
       break;
     }
     res = await send(request);
+  }
+  if (res.type === "opaqueredirect" || (res.status >= 300 && res.status < 400)) {
+    // Asking again will not help: the base URL needs changing.
+    await res.body?.cancel().catch(() => undefined);
+    throw new LLMError({ message: MODEL_ERROR.redirect, transient: false, upstreamStatus: res.status });
   }
   if (!res.ok) {
     // The body can echo the transcript, so it is not included in the message.
@@ -237,6 +272,7 @@ export const MODEL_ERROR = {
   noCompletion: "Model provider returned no completion",
   unparseable: "Model provider JSON parse failed",
   tooLarge: "Model provider answer was too large",
+  redirect: "Model provider answered with a redirect, which is not followed: check the base URL",
 } as const;
 
 async function readCapped(res: Response, maxBytes: number): Promise<string> {

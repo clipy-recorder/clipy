@@ -14,7 +14,81 @@ export function clipKindLabel(kind: ClipKind, t: DesktopT = englishT): string {
 }
 
 const HEX_COLOR = /^#(?:[0-9a-f]{3}|[0-9a-f]{4}|[0-9a-f]{6}|[0-9a-f]{8})$/i;
-const CSS_COLOR = /^(?:rgba?|hsla?)\(\s*[\d.%\s,/]+\)$/i;
+const CSS_COLOR_FN = /^([a-z-]+)\(([\s\S]*)\)$/i;
+const NUM_RE = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i;
+const PCT_RE = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?%$/i;
+const ANGLE_RE = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?(?:deg|rad|grad|turn)$/i;
+const COLOR_SPACES = new Set([
+  "srgb",
+  "srgb-linear",
+  "display-p3",
+  "display-p3-linear",
+  "a98-rgb",
+  "prophoto-rgb",
+  "rec2020",
+  "xyz",
+  "xyz-d50",
+  "xyz-d65",
+]);
+
+const isNumber = (s: string) => NUM_RE.test(s);
+const isPercent = (s: string) => PCT_RE.test(s);
+const isNumOrPct = (s: string) => isNumber(s) || isPercent(s);
+const isHue = (s: string) => isNumber(s) || ANGLE_RE.test(s);
+const isNone = (s: string) => s.toLowerCase() === "none";
+const isComponent = (s: string, hue = false) => isNone(s) || (hue ? isHue(s) : isNumOrPct(s));
+const isAlpha = (s: string, allowNone: boolean) => (allowNone && isNone(s)) || isNumOrPct(s);
+
+/** Validates legacy (CSS Color 3) and modern (CSS Color 4) color functions. */
+function isCssColor(text: string): boolean {
+  const match = CSS_COLOR_FN.exec(text);
+  if (!match) return false;
+
+  const fn = match[1].toLowerCase();
+  const body = match[2].trim();
+  if (!body) return false;
+
+  if (body.includes(",")) {
+    if (body.includes("/")) return false;
+    const parts = body.split(",").map((p) => p.trim());
+    if (parts.length !== 3 && parts.length !== 4) return false;
+    if (parts.length === 4 && !isAlpha(parts[3], false)) return false;
+    if (fn === "rgb" || fn === "rgba") {
+      return parts.slice(0, 3).every(isNumber) || parts.slice(0, 3).every(isPercent);
+    }
+    if (fn === "hsl" || fn === "hsla") {
+      return isHue(parts[0]) && isPercent(parts[1]) && isPercent(parts[2]);
+    }
+    return false;
+  }
+
+  const slashParts = body.split("/");
+  if (slashParts.length > 2) return false;
+  if (slashParts.length === 2) {
+    const alpha = slashParts[1].trim();
+    if (!alpha || !isAlpha(alpha, true)) return false;
+  }
+
+  const tokens = slashParts[0].trim().split(/\s+/);
+  switch (fn) {
+    case "rgb":
+    case "rgba":
+    case "lab":
+    case "oklab":
+      return tokens.length === 3 && tokens.every((t) => isComponent(t));
+    case "hsl":
+    case "hsla":
+    case "hwb":
+      return tokens.length === 3 && isComponent(tokens[0], true) && isComponent(tokens[1]) && isComponent(tokens[2]);
+    case "lch":
+    case "oklch":
+      return tokens.length === 3 && isComponent(tokens[0]) && isComponent(tokens[1]) && isComponent(tokens[2], true);
+    case "color":
+      return tokens.length === 4 && COLOR_SPACES.has(tokens[0].toLowerCase()) && tokens.slice(1).every((t) => isComponent(t));
+    default:
+      return false;
+  }
+}
 const LINK = /^https?:\/\/[^\s]+$/i;
 const EMAIL = /^[^\s@]+@[^\s@]+\.[a-z]{2,}$/i;
 // A shell command, or text with the punctuation code is made of. Prose has
@@ -31,7 +105,7 @@ export function clipKind(entry: Pick<ClipEntryDto, "text" | "image">): ClipKind 
     if (LINK.test(text)) return "link";
     if (EMAIL.test(text)) return "email";
   }
-  if (CSS_COLOR.test(text)) return "color";
+  if (isCssColor(text)) return "color";
   if (SHELL.test(text) || CODE_MARKS.test(text)) return "code";
   return "text";
 }

@@ -508,12 +508,12 @@ body,
   overflow-y: auto;
   overflow-x: hidden;
 }
-/* Inset the outline on full-width rows so the scrolling sheet cannot clip it. */
+/* Inset the outline on full-width rows and tabs so a scrolling parent cannot clip it. */
 .clipy-settings :is(button, input, [role="group"][tabindex="-1"]):focus-visible {
   outline: 2px solid rgb(var(--rc-link));
   outline-offset: 2px;
 }
-.clipy-settings button.w-full:focus-visible {
+.clipy-settings :is(button.w-full, [role="tab"]):focus-visible {
   outline-offset: -3px;
 }
 .clipy-fade-in {

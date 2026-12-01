@@ -53,7 +53,9 @@ fn openai_compatible_sends_verbose_json_form_with_bearer_key() {
     };
     let t = transcribe_with_provider(&pcm, &config, &cancel).unwrap();
     assert_eq!(t.engine, "openai-compatible:whisper-1");
-    assert_eq!(t.language.as_deref(), Some("english"));
+    // Whisper's own name ("english"), normalized to its ISO 639-1 code so
+    // cleanup's is_english() (which only knows "en"/"eng") recognizes it.
+    assert_eq!(t.language.as_deref(), Some("en"));
     assert_eq!(
         t.segments,
         vec![Segment {
@@ -519,6 +521,49 @@ fn assemblyai_reports_a_failed_job() {
         "assemblyai transcription failed: the provider reported an error for this audio"
     );
     assert_no_secret(&e);
+}
+
+#[test]
+fn assemblyai_gives_up_at_the_deadline_while_polling_or_waiting() {
+    // A short poll interval leaves a pending poll at the deadline; a long one
+    // puts the deadline before the next poll, which is then never sent.
+    for (poll_ms, polls) in [(10, 1), (5_000, 0)] {
+        // Every status poll takes 2 s to answer: a slow or stalled server.
+        let server = TestServer::start(|r| match (r.method.as_str(), r.url.as_str()) {
+            ("POST", "/v2/upload") => Reply::json(200, json!({ "upload_url": "u" })),
+            ("POST", "/v2/transcript") => {
+                Reply::json(200, json!({ "id": "j", "status": "queued" }))
+            }
+            _ => {
+                std::thread::sleep(Duration::from_secs(2));
+                Reply::json(200, json!({ "id": "j", "status": "processing" }))
+            }
+        });
+        let pcm = audio(1.0, &[]);
+        let cancel = CancelToken::new();
+        let input = AudioInput::new(&pcm, &cancel);
+        let limits = assemblyai::Limits {
+            poll_interval: Duration::from_millis(poll_ms),
+            timeout: Duration::from_millis(300),
+        };
+        let started = std::time::Instant::now();
+        let e =
+            assemblyai::transcribe(&input, KEY, None, Some(&server.base()), &limits).unwrap_err();
+        let took = started.elapsed();
+        assert!(
+            took < Duration::from_secs(1),
+            "a 300 ms deadline took {took:?}"
+        );
+        assert_eq!(
+            e.to_string(),
+            "assemblyai transcription failed: timed out waiting for the transcript"
+        );
+        assert_eq!(
+            server.requests().len(),
+            2 + polls,
+            "poll interval {poll_ms} ms"
+        );
+    }
 }
 
 #[test]

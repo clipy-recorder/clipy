@@ -4,7 +4,7 @@ import { readFile } from "node:fs/promises";
 import type { HostedProviderConfig } from "../types.js";
 import { joinUrl, ProviderError, requestJson } from "./http.js";
 import { groupWordsForLanguage, toTimeline, type TimedWord } from "../chunking.js";
-import { languageCode, uploadProgress, type AudioInput, type EngineOutput } from "./common.js";
+import { languageCode, uploadProgress, wholePieceSegment, type AudioInput, type EngineOutput } from "./common.js";
 
 export const ELEVENLABS_BASE_URL = "https://api.elevenlabs.io";
 export const ELEVENLABS_DEFAULT_MODEL = "scribe_v2";
@@ -17,7 +17,8 @@ const Answer = z
       .array(z.object({ text: z.string(), start: z.number().nullish(), end: z.number().nullish(), type: z.string().optional() }).passthrough())
       .optional(),
   })
-  .passthrough();
+  .passthrough()
+  .refine((a) => a.text !== undefined || a.words !== undefined, "expected text or words");
 
 export async function transcribeElevenLabs(
   input: AudioInput,
@@ -55,9 +56,13 @@ export async function transcribeElevenLabs(
       spacing = "";
     }
   }
+  const segments =
+    words.length > 0
+      ? groupWordsForLanguage(words, config.language || parsed.data.language_code, parsed.data.text)
+      : wholePieceSegment(parsed.data.text ?? "", input.info.durationSec);
   input.onProgress?.(1);
   return {
-    segments: toTimeline(groupWordsForLanguage(words, parsed.data.language_code, parsed.data.text), input.info.durationSec),
+    segments: toTimeline(segments, input.info.durationSec),
     language: config.language ?? languageCode(parsed.data.language_code),
     engine: `elevenlabs:${model}`,
     gaps: [],

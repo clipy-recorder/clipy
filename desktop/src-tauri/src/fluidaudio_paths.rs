@@ -8,7 +8,8 @@
 //! only ever delete the folders of the models Clipy itself downloads: the
 //! Parakeet TDT 0.6B v2, v3 or Ultra folder, and for the English model the
 //! Parakeet CTC 110M keyword spotter. Folder names are FluidAudio 0.18.5's
-//! `Repo.folderName` (`Sources/FluidAudio/ModelNames.swift`), and the
+//! `Repo.folderName` (`Sources/FluidAudio/ModelNames.swift`): the repo name
+//! with `-coreml` dropped, except the CTC 110M spotter, which keeps it. The
 //! `Models` folder is what `AsrModels.defaultCacheDirectory` and
 //! `CtcModels.defaultCacheDirectory` resolve to. Anything else in there,
 //! another app's models included, is left alone, and a folder that is a
@@ -18,11 +19,11 @@
 use std::path::{Path, PathBuf};
 
 /// Parakeet TDT 0.6B v2 (English), FluidAudio's `Repo.parakeetV2`.
-pub const TDT_V2: &str = "parakeet-tdt-0.6b-v2-coreml";
+pub const TDT_V2: &str = "parakeet-tdt-0.6b-v2";
 /// Parakeet TDT 0.6B v3 (25 languages), FluidAudio's `Repo.parakeetV3`.
-pub const TDT_V3: &str = "parakeet-tdt-0.6b-v3-coreml";
+pub const TDT_V3: &str = "parakeet-tdt-0.6b-v3";
 /// Parakeet Ultra (25 languages), FluidAudio's `Repo.parakeetUltra`.
-pub const TDT_ULTRA: &str = "parakeet-ultra-coreml";
+pub const TDT_ULTRA: &str = "parakeet-ultra";
 /// Parakeet CTC 110M, the keyword spotter for vocabulary boosting,
 /// FluidAudio's `Repo.parakeetCtc110m`.
 pub const CTC_110M: &str = "parakeet-ctc-110m-coreml";
@@ -170,8 +171,8 @@ mod tests {
             [
                 "README",
                 "kokoro-82m-coreml",
-                "parakeet-tdt-0.6b-v3-coreml",
-                "parakeet-ultra-coreml",
+                "parakeet-tdt-0.6b-v3",
+                "parakeet-ultra",
                 "silero-vad-coreml"
             ]
         );
@@ -188,8 +189,8 @@ mod tests {
                 "README",
                 "kokoro-82m-coreml",
                 "parakeet-ctc-110m-coreml",
-                "parakeet-tdt-0.6b-v2-coreml",
-                "parakeet-ultra-coreml",
+                "parakeet-tdt-0.6b-v2",
+                "parakeet-ultra",
                 "silero-vad-coreml"
             ]
         );
@@ -206,8 +207,8 @@ mod tests {
                 "README",
                 "kokoro-82m-coreml",
                 "parakeet-ctc-110m-coreml",
-                "parakeet-tdt-0.6b-v2-coreml",
-                "parakeet-tdt-0.6b-v3-coreml",
+                "parakeet-tdt-0.6b-v2",
+                "parakeet-tdt-0.6b-v3",
                 "silero-vad-coreml"
             ]
         );
@@ -238,7 +239,8 @@ mod tests {
             ".",
             "..",
             "../Models",
-            "parakeet-tdt-0.6b-v2-coreml/..",
+            "parakeet-tdt-0.6b-v2/..",
+            "parakeet-tdt-0.6b-v2-coreml",
         ] {
             assert!(removable(&models, name).is_err(), "{name:?}");
         }

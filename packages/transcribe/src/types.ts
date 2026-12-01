@@ -1,3 +1,10 @@
+/** One word within a segment, in milliseconds from the start of the recording. */
+export interface TranscriptWord {
+  startMs: number;
+  endMs: number;
+  text: string;
+}
+
 /** One spoken stretch, in milliseconds from the start of the recording. */
 export interface TranscriptSegment {
   startMs: number;
@@ -5,6 +12,12 @@ export interface TranscriptSegment {
   text: string;
   /** Speaker label when `diarize` is enabled and the provider reports one. */
   speaker?: string;
+  /**
+   * Per-word times, when the engine reports them. Every word lies within the
+   * segment's [startMs, endMs] and the words stay in order. Unset for engines
+   * that give no word-level times.
+   */
+  words?: TranscriptWord[];
 }
 
 export type LocalModelId = "english-fast" | "multilingual";

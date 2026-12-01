@@ -381,8 +381,30 @@ struct RequestForm {
     object_schema: bool,
 }
 
+/// What one chat completions request asks for.
+#[derive(Clone, Copy, Debug)]
+struct Ask<'a> {
+    system: &'a str,
+    content: &'a str,
+    /// Ask for a JSON object (`response_format`); otherwise plain text.
+    json: bool,
+    max_tokens: u32,
+}
+
+impl<'a> Ask<'a> {
+    fn moments(content: &'a str) -> Self {
+        Self {
+            system: SYSTEM_PROMPT,
+            content,
+            json: true,
+            max_tokens: 4096,
+        }
+    }
+}
+
 /// The chat completions request.
-fn request_body(model: &str, content: &str, form: RequestForm) -> String {
+fn request_body_for(model: &str, ask: &Ask, form: RequestForm) -> String {
+    let content = ask.content;
     let message = |role: &str, text: &str| {
         Json::obj()
             .with("role", Json::Str(role.into()))
@@ -404,17 +426,22 @@ fn request_body(model: &str, content: &str, form: RequestForm) -> String {
     let body = Json::obj().with("model", Json::Str(model.into())).with(
         "messages",
         Json::Arr(vec![
-            message("system", SYSTEM_PROMPT),
+            message("system", ask.system),
             message("user", content),
         ]),
     );
+    let tokens = Json::Num(f64::from(ask.max_tokens));
     let body = if form.reasoning {
-        body.with("max_completion_tokens", Json::Num(4096.0))
+        body.with("max_completion_tokens", tokens)
     } else {
         body.with("temperature", Json::Num(0.0))
-            .with("max_tokens", Json::Num(4096.0))
+            .with("max_tokens", tokens)
     };
-    body.with("response_format", format).to_json_string()
+    if ask.json {
+        body.with("response_format", format).to_json_string()
+    } else {
+        body.to_json_string()
+    }
 }
 
 fn headers(config: &ProviderConfig) -> Result<HeaderMap, PlannerError> {
@@ -459,8 +486,11 @@ async fn spoken_cues(
     // Learned from the first 400 that asks for it, and kept for later attempts.
     let mut form = RequestForm::default();
     loop {
-        let result = match one_attempt(&client, &url, &headers, config, content, &mut form).await {
-            Ok(value) => parse_spoken_cues(&value, duration_ms),
+        let ask = Ask::moments(content);
+        let result = match one_attempt(&client, &url, &headers, config, &ask, &mut form).await {
+            Ok((text, status)) => serde_json::from_str::<Value>(strip_code_fence(&text))
+                .map_err(|_| PlannerError::Unparseable { status })
+                .and_then(|value| parse_spoken_cues(&value, duration_ms)),
             Err(e) => Err(e),
         };
         match result {
@@ -504,15 +534,15 @@ async fn one_attempt(
     url: &str,
     headers: &HeaderMap,
     config: &ProviderConfig,
-    content: &str,
+    ask: &Ask<'_>,
     form: &mut RequestForm,
-) -> Result<Value, PlannerError> {
+) -> Result<(String, u16), PlannerError> {
     let send = |form, timeout| {
         client
             .post(url)
             .headers(headers.clone())
             .timeout(timeout)
-            .body(request_body(&config.model, content, form))
+            .body(request_body_for(&config.model, ask, form))
             .send()
     };
     let started = Instant::now();
@@ -568,7 +598,69 @@ async fn one_attempt(
         }
         _ => return Err(PlannerError::Unparseable { status }),
     };
-    serde_json::from_str(strip_code_fence(text)).map_err(|_| PlannerError::Unparseable { status })
+    Ok((text.to_string(), status))
+}
+
+/// Largest plain-text answer kept from [`complete_text`].
+pub const MAX_TEXT_ANSWER_CHARS: usize = 200_000;
+
+/// A plain-text answer to one system and user message, with the same client
+/// rules as the moment planner: no redirects, the key only in a sensitive
+/// header, nothing read from an error body, retries on a blip, and the
+/// request re-sent in the form a 400 asks for. Reasoning a model opens its
+/// answer with (`<think>`) is removed. Used for meeting notes.
+pub async fn complete_text(
+    config: &ProviderConfig,
+    system: &str,
+    user: &str,
+    max_tokens: u32,
+) -> Result<String, PlannerError> {
+    if !is_http_url(&config.base_url) {
+        return Err(PlannerError::InvalidConfig(
+            "the base URL must be an http:// or https:// URL".into(),
+        ));
+    }
+    let url = format!("{}/chat/completions", config.base_url.trim_end_matches('/'));
+    let headers = headers(config)?;
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|_| PlannerError::InvalidConfig("could not start an HTTP client".into()))?;
+    let ask = Ask {
+        system,
+        content: user,
+        json: false,
+        max_tokens,
+    };
+    let mut attempt = 1;
+    let mut form = RequestForm::default();
+    loop {
+        let result = one_attempt(&client, &url, &headers, config, &ask, &mut form)
+            .await
+            .and_then(|(text, status)| {
+                let answer = after_reasoning(&text).trim();
+                if answer.is_empty() {
+                    Err(PlannerError::EmptyCompletion { status })
+                } else {
+                    Ok(answer.chars().take(MAX_TEXT_ANSWER_CHARS).collect())
+                }
+            });
+        match result {
+            Ok(text) => return Ok(text),
+            Err(error) => {
+                if attempt >= ATTEMPTS || !error.is_retryable() {
+                    return Err(error);
+                }
+                let delay = config
+                    .retry_delays
+                    .get(attempt as usize - 1)
+                    .copied()
+                    .unwrap_or_default();
+                sleep(delay).await;
+                attempt += 1;
+            }
+        }
+    }
 }
 
 /// Largest 400 body read to classify it.
@@ -637,7 +729,24 @@ async fn read_capped(
     Ok(bytes)
 }
 
-/// The JSON inside a ```json fence, or the text itself (`stripCodeFence`):
+/// The answer after any `<think>` reasoning it opens with, or the text itself
+/// when there is none. Reasoning that never ends leaves no answer, so a draft
+/// in it is not read as one.
+fn after_reasoning(text: &str) -> &str {
+    let mut answer = text;
+    while let Some(reasoning) = answer
+        .trim_start_matches(js::is_space)
+        .strip_prefix("<think>")
+    {
+        answer = reasoning
+            .split_once("</think>")
+            .map_or("", |(_, rest)| rest);
+    }
+    answer
+}
+
+/// The JSON inside a ```json fence, or the text itself, after any `<think>`
+/// reasoning the answer opens with (`stripCodeFence`):
 /// - the whole answer is one fence: its inside;
 /// - the answer starts with `{` or `[`: plain JSON, unchanged (even when a
 ///   string in it holds backticks);
@@ -647,7 +756,8 @@ async fn read_capped(
 ///   or else at the next ```.
 ///
 /// Both implementations are tested against tests/code-fences.json.
-fn strip_code_fence(text: &str) -> &str {
+fn strip_code_fence(answer: &str) -> &str {
+    let text = after_reasoning(answer);
     if let Some(inner) = whole_fence(text) {
         return inner;
     }

@@ -394,3 +394,45 @@ describe.skipIf(!hasFfmpeg)("an input ffmpeg cannot read", () => {
     });
   });
 });
+
+// ffmpeg quotes the file name and the metadata in its header dump, so an
+// error phrase there is not ffmpeg failing to open the file.
+describe.skipIf(!hasFfmpeg)("a file name or title that reads like an ffmpeg error", () => {
+  const named = tempDir();
+  const live = (name: string, title?: string) => {
+    const out = join(named, name);
+    // A live Matroska file stores no duration, so probeMedia has to decode it.
+    ff(["-f", "lavfi", "-i", "color=s=64x64:r=10:d=2", "-c:v", "mpeg4", "-live", "1", ...(title ? ["-metadata", `title=${title}`] : []), out]);
+    return out;
+  };
+  const silent = (name: string, title?: string) => {
+    const out = join(named, name);
+    ff(["-f", "lavfi", "-i", "color=s=64x64:r=10:d=2", "-c:v", "mpeg4", ...(title ? ["-metadata", `title=${title}`] : []), out]);
+    return out;
+  };
+
+  it.each([
+    ["in the file name", "Permission denied on save.mkv", undefined],
+    ["in the title", "titled.mkv", "Bug: No such file or directory"],
+  ])("probes a file with no stored duration and an error phrase %s", async (_where, name, title) => {
+    const control = await probeMedia(live("take.mkv"));
+    expect(control.durationSec).toBeGreaterThan(1.5);
+    const file = live(name, title);
+    expect(await probeMedia(file)).toEqual(control);
+    const r = await transcribe(file, { kind: "none" });
+    expect(r.gaps).toEqual([{ startMs: 0, endMs: Math.round(control.durationSec! * 1000), reason: "transcription off" }]);
+  });
+
+  it.each([
+    ["in the file name", "Permission denied.mp4", undefined],
+    ["in the title", "titled-silent.mp4", "Error opening input"],
+  ])("counts no audio tracks in a silent file with an error phrase %s", async (_where, name, title) => {
+    const file = silent(name, title);
+    expect(await countAudioTracks(file)).toBe(0);
+    // Nothing is sent: a file with no audio stops before the request (nothing listens on port 9).
+    const config = { kind: "openai-compatible", baseUrl: "http://127.0.0.1:9", apiKey: "k", model: "m" } as const;
+    const r = await transcribe(file, config, { audioTrack: 0 });
+    expect(r.segments).toEqual([]);
+    expect(r.gaps).toEqual([{ startMs: 0, endMs: 2000, reason: "no audio track" }]);
+  });
+});

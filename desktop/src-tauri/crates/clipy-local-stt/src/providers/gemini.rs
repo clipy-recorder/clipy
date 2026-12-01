@@ -183,7 +183,13 @@ pub(crate) fn transcribe(
                 }
             })
             .collect();
-        Ok(PieceOutput { segments, language })
+        // Gemini is asked for an ISO 639-1 code but is a general model, not a
+        // speech recognizer, and sometimes answers with a name instead;
+        // normalize it the same way every other provider's value is.
+        Ok(PieceOutput {
+            segments,
+            language: super::language::language_code(language.as_deref()),
+        })
     })?;
     Ok(Transcript {
         segments,

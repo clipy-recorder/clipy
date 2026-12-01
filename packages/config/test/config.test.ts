@@ -115,6 +115,28 @@ describe("presets", () => {
     expect(error.message).toMatch(/Ollama needs a model name/);
     expect(error.message).toContain(file);
   });
+
+  it("rejects non-HTTP(S) model base URLs and names the setting without leaking secrets", () => {
+    for (const badUrl of ["not-a-url", "127.0.0.1:8080/v1", "ftp://example.com/v1", "file:///tmp/socket"]) {
+      expect(errorOf(() => presetProvider("custom", "sk-secret-123", "m", badUrl)).message).toMatch(
+        /http:\/\/ or https:\/\/ URL.*CLIPY_MODEL_BASE_URL.*"model\.baseUrl"/,
+      );
+      const error = errorOf(() =>
+        loadConfig({
+          ...env,
+          CLIPY_MODEL_PROVIDER: "custom",
+          CLIPY_MODEL_BASE_URL: badUrl,
+          CLIPY_MODEL_API_KEY: "sk-secret-123",
+          CLIPY_MODEL: "m",
+        }),
+      );
+      expect(error.message, badUrl).toContain("http:// or https:// URL");
+      expect(error.message, badUrl).toContain("CLIPY_MODEL_BASE_URL");
+      expect(error.message, badUrl).toContain(file);
+      expect(error.message, badUrl).not.toContain("sk-secret-123");
+      expect(error.stack ?? "", badUrl).not.toContain("sk-secret-123");
+    }
+  });
 });
 
 describe("env vars override the file", () => {

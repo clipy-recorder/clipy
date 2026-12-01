@@ -2,9 +2,11 @@
   "native": {
     "tray": {
       "openClipy": "打开 Clipy",
+      "openRecordingsFolder": "打开录制文件夹",
       "quit": "退出 Clipy",
       "whatsNew": "新功能…",
       "settings": "设置…",
+      "localLibrary": "本地资源库…",
       "showPointer": "显示指针（{shortcut}）",
       "signIn": "登录 Clipy…",
       "startRecording": "开始录制",
@@ -64,7 +66,14 @@
       "welcome": "欢迎使用 Clipy",
       "notes": "笔记",
       "localRecording": "Clipy 录制内容",
+      "localLibrary": "Clipy 本地资源库",
       "dictation": "Clipy 听写"
+    },
+    "localExport": {
+      "saveVideoTitle": "保存视频",
+      "exportZipTitle": "将录制导出为 ZIP",
+      "videoFilter": "MP4 视频",
+      "zipFilter": "ZIP 压缩包"
     },
     "agentConsent": {
       "title": "Clipy：允许 AI 智能体录制吗？",
@@ -769,7 +778,7 @@
     "failed": "无法启动摄像头。请检查“系统设置 > 隐私 > 摄像头”。"
   },
   "areaSelect": {
-    "adjustHint": "拖动四角调整大小，拖动内部移动 — 按 Enter 确认，按 Esc 取消",
+    "adjustHint": "拖动四角调整大小，拖动内部移动。按 Enter 确认，按 Esc 取消",
     "video": {
       "title": "自定义大小录制",
       "hint": "精确录制你画出的尺寸。按 Esc 取消。",

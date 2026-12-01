@@ -76,6 +76,10 @@ pub struct Disclosure {
     /// bounded sample of pointer and key events.
     #[serde(default)]
     pub text: Vec<Recipient>,
+    /// Model providers that received the meeting transcript (who said what)
+    /// to write meeting notes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<Recipient>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spoken: Option<SpokenOutcome>,
 }
@@ -105,6 +109,14 @@ impl Disclosure {
     pub fn add_text(&mut self, recipient: Recipient) {
         if !self.text.contains(&recipient) {
             self.text.push(recipient);
+        }
+    }
+
+    /// Record that the meeting transcript is about to go to `recipient` for
+    /// meeting notes.
+    pub fn add_notes(&mut self, recipient: Recipient) {
+        if !self.notes.contains(&recipient) {
+            self.notes.push(recipient);
         }
     }
 
@@ -140,7 +152,26 @@ impl Disclosure {
                 list(&on_device)
             ));
         }
-        if self.audio.is_empty() && remote.is_empty() {
+        let notes_remote: Vec<&Recipient> = self
+            .notes
+            .iter()
+            .filter(|r| !r.is_this_computer())
+            .collect();
+        let notes_here: Vec<&Recipient> =
+            self.notes.iter().filter(|r| r.is_this_computer()).collect();
+        if !notes_remote.is_empty() {
+            out.push_str(&format!(
+                " The meeting transcript, with speaker names, was sent to {} to write meeting notes.",
+                list(&notes_remote)
+            ));
+        }
+        if !notes_here.is_empty() {
+            out.push_str(&format!(
+                " A model running on this computer, {}, read the meeting transcript to write meeting notes.",
+                list(&notes_here)
+            ));
+        }
+        if self.audio.is_empty() && remote.is_empty() && notes_remote.is_empty() {
             out.push_str(" Nothing from this recording left this computer.");
         }
         out
@@ -309,6 +340,33 @@ mod tests {
             "Video, audio and screenshots stay on this PC. The transcript text, click labels and a bounded sample of pointer and key events were sent to OpenRouter (openrouter.ai) to pick spoken moments."
         );
         assert_house_style(&text);
+    }
+
+    #[test]
+    fn meeting_notes_recipients_are_named_with_what_they_received() {
+        let mut d = Disclosure::default();
+        d.add_notes(r("Ollama", "localhost"));
+        let text = d.evidence_boundary("Mac");
+        assert!(text.contains(" A model running on this computer, Ollama (localhost), read the meeting transcript to write meeting notes."));
+        assert!(text.ends_with("Nothing from this recording left this computer."));
+        assert_house_style(&text);
+        d.add_notes(r("OpenAI", "api.openai.com"));
+        d.add_notes(r("OpenAI", "api.openai.com"));
+        let text = d.evidence_boundary("Mac");
+        assert!(text.contains(" The meeting transcript, with speaker names, was sent to OpenAI (api.openai.com) to write meeting notes."));
+        assert!(!text.contains("Nothing from this recording left"));
+        assert_house_style(&text);
+        let back = Disclosure::from_bytes(Some(&d.to_bytes()));
+        assert_eq!(back, d);
+    }
+
+    #[test]
+    fn an_old_record_without_notes_still_reads() {
+        let d = Disclosure::from_bytes(Some(br#"{"audio":[],"text":[]}"#));
+        assert!(d.notes.is_empty());
+        assert!(!String::from_utf8(Disclosure::default().to_bytes())
+            .unwrap()
+            .contains("notes"));
     }
 
     #[test]

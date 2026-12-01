@@ -308,6 +308,37 @@ describe("mergePieces", () => {
     expect(merged).toEqual([{ startMs: 2000, endMs: 3000, text: "inside" }]);
   });
 
+  it("shifts and clamps a piece's words like its segment", () => {
+    const plan: ChunkPlan = { index: 1, extractStartSec: 100, extractDurSec: 10, keepStartSec: 100, keepEndSec: 110, hardCut: false };
+    const merged = mergePieces([
+      {
+        plan,
+        segments: [
+          {
+            start: 2,
+            end: 5,
+            text: "hello world",
+            words: [
+              { start: 2, end: 3, text: "hello" },
+              { start: 3, end: 5, text: "world" },
+            ],
+          },
+        ],
+      },
+    ]);
+    expect(merged).toEqual([
+      {
+        startMs: 102000,
+        endMs: 105000,
+        text: "hello world",
+        words: [
+          { startMs: 102000, endMs: 103000, text: "hello" },
+          { startMs: 103000, endMs: 105000, text: "world" },
+        ],
+      },
+    ]);
+  });
+
   it("drops a zero-length or reversed segment that lies wholly outside its piece's audio", () => {
     const plan = planChunks([], 4, LOCAL_CHUNKING["english-fast"]);
     const merged = mergePieces([
@@ -464,9 +495,34 @@ describe("grouping", () => {
       { start: 6.5, end: 7, text: "pause" },
     ];
     expect(groupWordsIntoSegments(words)).toEqual([
-      { start: 0, end: 3.2, text: "This is first." },
-      { start: 3.3, end: 4, text: "Then more" },
-      { start: 6, end: 7, text: "after pause" },
+      {
+        start: 0,
+        end: 3.2,
+        text: "This is first.",
+        words: [
+          { start: 0, end: 0.5, text: "This" },
+          { start: 0.5, end: 1, text: "is" },
+          { start: 1, end: 3.2, text: "first." },
+        ],
+      },
+      {
+        start: 3.3,
+        end: 4,
+        text: "Then more",
+        words: [
+          { start: 3.3, end: 3.6, text: "Then" },
+          { start: 3.6, end: 4, text: "more" },
+        ],
+      },
+      {
+        start: 6,
+        end: 7,
+        text: "after pause",
+        words: [
+          { start: 6, end: 6.5, text: "after" },
+          { start: 6.5, end: 7, text: "pause" },
+        ],
+      },
     ]);
   });
 
@@ -495,8 +551,26 @@ describe("grouping", () => {
       { start: 1.25, end: 1.6, text: "Alex.", speaker: "B" },
     ];
     expect(groupWordsIntoSegments(words)).toEqual([
-      { start: 0, end: 0.8, text: "Hello team.", speaker: "A" },
-      { start: 0.85, end: 1.6, text: "Hi Alex.", speaker: "B" },
+      {
+        start: 0,
+        end: 0.8,
+        text: "Hello team.",
+        speaker: "A",
+        words: [
+          { start: 0, end: 0.4, text: "Hello" },
+          { start: 0.45, end: 0.8, text: "team." },
+        ],
+      },
+      {
+        start: 0.85,
+        end: 1.6,
+        text: "Hi Alex.",
+        speaker: "B",
+        words: [
+          { start: 0.85, end: 1.2, text: "Hi" },
+          { start: 1.25, end: 1.6, text: "Alex." },
+        ],
+      },
     ]);
   });
 
@@ -508,9 +582,18 @@ describe("grouping", () => {
       { start: 1.6, end: 2.0, text: "Outro" },
     ];
     expect(groupWordsIntoSegments(words)).toEqual([
-      { start: 0, end: 0.5, text: "Intro" },
-      { start: 0.6, end: 1.5, text: "Hello there.", speaker: "A" },
-      { start: 1.6, end: 2.0, text: "Outro" },
+      { start: 0, end: 0.5, text: "Intro", words: [{ start: 0, end: 0.5, text: "Intro" }] },
+      {
+        start: 0.6,
+        end: 1.5,
+        text: "Hello there.",
+        speaker: "A",
+        words: [
+          { start: 0.6, end: 1, text: "Hello" },
+          { start: 1.1, end: 1.5, text: "there." },
+        ],
+      },
+      { start: 1.6, end: 2.0, text: "Outro", words: [{ start: 1.6, end: 2, text: "Outro" }] },
     ]);
   });
 
@@ -546,15 +629,23 @@ describe("grouping", () => {
       { start: 3.3, end: 3.8, text: "次" },
     ];
     expect(groupWordsForLanguage(words, "ja-JP")).toEqual([
-      { start: 0.1, end: 3.2, text: "まだです" + mark },
-      { start: 3.3, end: 3.8, text: "次" },
+      {
+        start: 0.1,
+        end: 3.2,
+        text: "まだです" + mark,
+        words: [
+          { start: 0.1, end: 1.1, text: "まだ" },
+          { start: 1.1, end: 3.2, text: "です" + mark },
+        ],
+      },
+      { start: 3.3, end: 3.8, text: "次", words: [{ start: 3.3, end: 3.8, text: "次" }] },
     ]);
   });
 
   it("uses timed tokens if the full transcript disagrees, even after a matching prefix", () => {
     const words = ["省", "下", "8", "0", "%"].map((text, i) => ({ text, start: i / 5, end: (i + 1) / 5 }));
     for (const language of ["ZH_hant", "cmn", "yue"]) {
-      expect(groupWordsForLanguage(words, language, "省 下80%额外")).toEqual([{ start: 0, end: 1, text: "省下80%" }]);
+      expect(groupWordsForLanguage(words, language, "省 下80%额外")).toEqual([{ start: 0, end: 1, text: "省下80%", words }]);
     }
   });
 
@@ -566,6 +657,6 @@ describe("grouping", () => {
     ["und", "read", "on", "read on"],
   ])("groups bare words for %s", (language, first, second, expected) => {
     const words = [{ start: 0, end: 0.5, text: first }, { start: 0.5, end: 1, text: second }];
-    expect(groupWordsForLanguage(words, language)).toEqual([{ start: 0, end: 1, text: expected }]);
+    expect(groupWordsForLanguage(words, language)).toEqual([{ start: 0, end: 1, text: expected, words }]);
   });
 });

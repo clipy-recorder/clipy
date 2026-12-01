@@ -2,9 +2,11 @@
   "native": {
     "tray": {
       "openClipy": "Abrir Clipy",
+      "openRecordingsFolder": "Abrir carpeta de grabaciones",
       "quit": "Salir de Clipy",
       "whatsNew": "Novedades…",
       "settings": "Configuración…",
+      "localLibrary": "Biblioteca local…",
       "showPointer": "Mostrar puntero ({shortcut})",
       "signIn": "Iniciar sesión en Clipy…",
       "startRecording": "Empezar a grabar",
@@ -64,7 +66,14 @@
       "welcome": "Te damos la bienvenida a Clipy",
       "notes": "Notas",
       "localRecording": "Grabación de Clipy",
+      "localLibrary": "Biblioteca local de Clipy",
       "dictation": "Dictado de Clipy"
+    },
+    "localExport": {
+      "saveVideoTitle": "Guardar vídeo",
+      "exportZipTitle": "Exportar grabación como ZIP",
+      "videoFilter": "Vídeo MP4",
+      "zipFilter": "Archivo ZIP"
     },
     "agentConsent": {
       "title": "Clipy: ¿permitir que agentes de IA graben?",
@@ -769,7 +778,7 @@
     "failed": "No se pudo iniciar la cámara web. Revisa Ajustes del Sistema > Privacidad > Cámara."
   },
   "areaSelect": {
-    "adjustHint": "Arrastra las esquinas para cambiar el tamaño o arrastra dentro para mover — Intro para confirmar, Esc para cancelar",
+    "adjustHint": "Arrastra las esquinas para cambiar el tamaño o arrastra dentro para mover. Intro para confirmar, Esc para cancelar",
     "video": {
       "title": "Grabación de tamaño personalizado",
       "hint": "Graba exactamente el tamaño que dibujes. Esc cancela.",

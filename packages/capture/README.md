@@ -248,6 +248,18 @@ await session.resume(); // starts the next segment
 const result = await session.stop(); // joins the segments
 ```
 
+If `stop()` cannot save a paused recording, its error includes the directory
+containing the recorded clips (`seg-0.mp4`, `seg-1.mp4`, and so on). You can
+play or copy each usable clip individually. If the directory contains
+`concat.txt` and all its clips are intact, run this from that directory to
+retry the join without re-encoding:
+
+```sh
+ffmpeg -n -xerror -f concat -i concat.txt -c copy -movflags +faststart ../recovered.mp4
+```
+
+After checking the recovered video, you can remove the segment directory.
+
 **CaptureResult**
 
 The result contains:

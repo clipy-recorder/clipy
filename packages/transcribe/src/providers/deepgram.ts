@@ -16,7 +16,9 @@ const Word = z
 const Answer = z.object({
   results: z
     .object({
-      utterances: z.array(z.object({ start: z.number(), end: z.number(), transcript: z.string(), speaker: SpeakerId }).passthrough()).nullish(),
+      utterances: z
+        .array(z.object({ start: z.number(), end: z.number(), transcript: z.string(), speaker: SpeakerId, words: z.array(Word).optional() }).passthrough())
+        .nullish(),
       channels: z
         .array(
           z
@@ -62,7 +64,13 @@ export async function transcribeDeepgram(
   let segments: RelativeSegment[];
   const utterances = parsed.data.results.utterances;
   if (utterances && utterances.length > 0) {
-    segments = utterances.map((u) => ({ start: u.start, end: u.end, text: u.transcript, ...speakerField(u.speaker, config.diarize) }));
+    segments = utterances.map((u) => ({
+      start: u.start,
+      end: u.end,
+      text: u.transcript,
+      ...speakerField(u.speaker, config.diarize),
+      ...(u.words ? { words: u.words.map((w) => ({ start: w.start, end: w.end, text: w.punctuated_word ?? w.word })) } : {}),
+    }));
   } else {
     const alternative = channel?.alternatives?.[0];
     const words = (alternative?.words ?? []).map((w) => ({
@@ -75,7 +83,7 @@ export async function transcribeDeepgram(
     const transcript = alternative?.transcript?.trim();
     segments = groupWordsForLanguage(
       words,
-      channel?.detected_language,
+      config.language || channel?.detected_language,
       transcript && transcript !== words.map((w) => w.text).join(" ") ? transcript : undefined,
     );
   }

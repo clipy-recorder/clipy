@@ -25,7 +25,7 @@ import { createServer } from "node:http";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const pkg = join(dirname(fileURLToPath(import.meta.url)), "..");
 const oss = join(pkg, "..", "..");
@@ -45,7 +45,8 @@ execFileSync(process.execPath, [join(oss, "scripts", "sync-from-monorepo.mjs")],
 const tsc = createRequire(join(pkg, "package.json")).resolve("typescript/bin/tsc");
 execFileSync(process.execPath, [tsc, "-p", join(pkg, "tsconfig.json")], { stdio: "inherit" });
 
-const { planMoments } = await import(join(pkg, "dist", "index.js"));
+const { planMoments } = await import(pathToFileURL(join(pkg, "dist", "index.js")).href);
+
 const SELECTION = "bounded sample; full stream retained locally";
 
 // ---------------------------------------------------------------------------

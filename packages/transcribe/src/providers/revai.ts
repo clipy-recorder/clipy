@@ -2,7 +2,7 @@
 import { z } from "zod";
 import { readFile } from "node:fs/promises";
 import { throwIfAborted } from "../audio.js";
-import { groupWordsIntoSegments, toTimeline, type TimedWord } from "../chunking.js";
+import { groupWordsForLanguage, toTimeline, type TimedWord } from "../chunking.js";
 import type { HostedProviderConfig } from "../types.js";
 import { languageCode, type AudioInput, type EngineOutput } from "./common.js";
 import { joinUrl, ProviderError, requestJson, sleep, tryPollJson } from "./http.js";
@@ -16,8 +16,30 @@ const Job = z
     id: z.string().min(1),
     status: z.string(),
     language: z.string().nullish(),
+    failure: z.unknown().optional(),
   })
   .passthrough();
+
+/**
+ * Rev.ai's `failure` is one of a fixed set of codes, so a known one can be
+ * turned into advice without echoing the provider. `failure_detail` is free
+ * text and is never used.
+ */
+const FAILURE_MESSAGES: Record<string, string> = {
+  download_failure: "the provider could not read the uploaded audio",
+  invalid_media: "the audio format is not supported",
+  empty_media: "the recording has no audio",
+  duration_exceeded: "the recording is longer than the provider accepts",
+  duration_too_short: "the recording is shorter than the provider accepts",
+  insufficient_balance: "the account is out of credit",
+  invoicing_limit_exceeded: "the account has reached its invoicing limit",
+  custom_vocabulary: "the provider rejected the custom vocabulary",
+};
+
+export function revaiFailureMessage(failure: unknown): string {
+  const known = typeof failure === "string" && Object.hasOwn(FAILURE_MESSAGES, failure) ? FAILURE_MESSAGES[failure] : undefined;
+  return known ?? "the provider reported an error for this audio";
+}
 
 const TranscriptElement = z
   .object({
@@ -117,7 +139,7 @@ export async function transcribeRevAI(
   const pollFailures = { count: 0 };
   try {
     while (job.status !== "transcribed") {
-      if (job.status === "failed") throw new ProviderError(provider, undefined, "the provider reported an error for this audio");
+      if (job.status === "failed") throw new ProviderError(provider, undefined, revaiFailureMessage(job.failure));
       if (clock.signal.aborted || Date.now() - started >= timeoutMs) {
         throw new ProviderError(provider, undefined, "timed out waiting for the transcript");
       }
@@ -153,7 +175,7 @@ export async function transcribeRevAI(
   const words = extractWords(transcript.data.monologues);
   input.onProgress?.(1);
   return {
-    segments: toTimeline(groupWordsIntoSegments(words), input.info.durationSec),
+    segments: toTimeline(groupWordsForLanguage(words, config.language || job.language), input.info.durationSec),
     language: config.language ?? languageCode(job.language),
     engine: `revai${model ? `:${model}` : ""}`,
     gaps: [],

@@ -1016,13 +1016,7 @@ pub fn reveal_screenshot(path: String) -> Result<(), String> {
     }
     #[cfg(target_os = "windows")]
     {
-        // Explorer reports its own exit code inconsistently, so only the
-        // spawn is checked.
-        std::process::Command::new("explorer.exe")
-            .arg(format!("/select,{path}"))
-            .spawn()
-            .map_err(|e| e.to_string())?;
-        Ok(())
+        crate::local::viewer::select_in_explorer(std::path::Path::new(&path))
     }
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {

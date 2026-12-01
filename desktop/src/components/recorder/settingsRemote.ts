@@ -56,7 +56,7 @@ export const SETTINGS_HANDLERS = [
 
 type HandlerName = (typeof SETTINGS_HANDLERS)[number];
 /** Props each side sets for itself: never sent between the two. */
-type LocalProp = "onBack" | "initialTab" | "layout" | "tab" | "onTabChange" | "onOpenWindow";
+type LocalProp = "initialTab" | "tab" | "onTabChange";
 
 export type SettingsSheetHandlers = Pick<SettingsSheetProps, HandlerName>;
 export type SettingsSheetData = Omit<SettingsSheetProps, HandlerName | LocalProp>;
@@ -90,7 +90,7 @@ export const RECORDING_SETTING_HANDLERS: ReadonlySet<string> = new Set<HandlerNa
   "onWebcamDevice",
 ]);
 
-const LOCAL_PROPS: ReadonlySet<string> = new Set<LocalProp>(["onBack", "initialTab", "layout", "tab", "onTabChange", "onOpenWindow"]);
+const LOCAL_PROPS: ReadonlySet<string> = new Set<LocalProp>(["initialTab", "tab", "onTabChange"]);
 const HANDLER_NAMES: ReadonlySet<string> = new Set<string>(SETTINGS_HANDLERS);
 
 /** The sheet's data props: everything but handlers and local props. */

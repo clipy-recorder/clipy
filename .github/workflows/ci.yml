@@ -36,7 +36,7 @@ jobs:
     outputs:
       desktop: ${{ steps.filter.outputs.desktop }}
     steps:
-      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
@@ -101,12 +101,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        crate: [clipy-local-edition, clipy-local-moments, clipy-local-stt]
+        crate: [clipy-local-edition, clipy-local-meetings, clipy-local-moments, clipy-local-stt]
     defaults:
       run:
         working-directory: desktop/src-tauri/crates/${{ matrix.crate }}
     steps:
-      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
@@ -194,6 +194,7 @@ jobs:
       - name: Local crates
         run: |
           (cd src-tauri/crates/clipy-local-edition && cargo test --locked)
+          (cd src-tauri/crates/clipy-local-meetings && cargo test --locked)
           (cd src-tauri/crates/clipy-local-moments && cargo test --locked)
           # Without its on-device engine: the macOS app uses Apple Speech, and
           # the engine's build script would download an unchecked archive.
@@ -214,15 +215,15 @@ jobs:
       run:
         working-directory: desktop
     steps:
-      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5.0.0
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           package_json_file: desktop/package.json
 
-      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
           cache: pnpm
@@ -232,7 +233,7 @@ jobs:
         with:
           toolchain: stable
 
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: desktop/src-tauri -> target
           save-if: ${{ github.ref == 'refs/heads/main' }}
@@ -354,6 +355,10 @@ jobs:
 
       - name: Test clipy-local-edition
         working-directory: desktop/src-tauri/crates/clipy-local-edition
+        run: cargo test --locked
+
+      - name: Test clipy-local-meetings
+        working-directory: desktop/src-tauri/crates/clipy-local-meetings
         run: cargo test --locked
 
       - name: Test clipy-local-moments

@@ -16,6 +16,9 @@ moment selection.
 It is a port of the rules-only and model paths of `planMoments` in
 `@clipy/moments` (`packages/moments`), held to its output by golden files.
 
+[How Clipy Local picks moments](../../../../docs/moments.md) explains each rule
+and its thresholds for people recording.
+
 ## API
 
 ```rust
@@ -93,7 +96,8 @@ and offers `json_schema` (LM Studio), with a schema for a JSON object instead.
 Each change is made once, the second request shares the attempt's deadline,
 and later attempts in the same plan keep the changed form. A code-fenced answer
 is accepted, also with prose before or after the fence ("Here are the
-moments:" and then a ```` ```json ```` block); a plain JSON answer is read as is.
+moments:" and then a ```` ```json ```` block); a plain JSON answer is read as is. A `<think>` block the answer opens with
+is skipped.
 Each attempt has 45 s (including reading the answer); there are 3 attempts,
 1 s and then 3 s apart, on network errors, timeouts, 408, 429, 5xx, an empty or
 unparseable completion, and output that fails validation. Other 4xx answers

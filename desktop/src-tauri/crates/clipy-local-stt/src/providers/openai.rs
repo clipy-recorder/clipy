@@ -160,7 +160,10 @@ pub(crate) fn transcribe(
         };
         Ok(PieceOutput {
             segments,
-            language: parsed.language,
+            // verbose_json's "language" is Whisper's own name ("english"),
+            // not an ISO code; normalize it the same way the TS package
+            // does, or filler cleanup never recognizes an English transcript.
+            language: super::language::language_code(parsed.language.as_deref()),
         })
     })?;
     Ok(Transcript {
@@ -259,6 +262,37 @@ mod tests {
             assert!(!body.contains("verbose_json"));
             assert!(!body.contains("timestamp_granularities[]"));
         }
+    }
+
+    #[test]
+    fn normalizes_whisper_s_english_language_name_to_an_iso_code() {
+        // verbose_json's "language" field is Whisper's own name for the
+        // language ("english", "spanish", ...), not an ISO 639-1 code (see
+        // the module doc and the TypeScript package's languageCode, which
+        // this must match): is_english() downstream only recognizes "en" or
+        // "eng", so a raw "english" silently turns off filler-word cleanup
+        // for a transcript that actually is English.
+        let server = TestServer::start(|_req| {
+            Reply::json(
+                200,
+                json!({
+                    "language": "english",
+                    "segments": [{"start": 0.0, "end": 1.0, "text": "hello"}]
+                }),
+            )
+        });
+        let pcm = tone(1.0, &[]);
+        let transcript = transcribe_with_provider(
+            &pcm,
+            &ProviderConfig::OpenAiCompatible {
+                base_url: server.base(),
+                api_key: "sk-test".into(),
+                model: "whisper-1".into(),
+            },
+            &CancelToken::new(),
+        )
+        .unwrap();
+        assert_eq!(transcript.language.as_deref(), Some("en"));
     }
 
     #[test]
