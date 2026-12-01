@@ -110,7 +110,7 @@ function thinEdges<T>(events: readonly T[], edges: number[], budget: number): nu
       kept.push(i);
     } else if ((e.kind === "key_down" || e.kind === "key_up") && typeof code === "number" && CONTROL_KEYCODES.has(code)) {
       kept.push(i);
-      held = e.kind === "key_down" ? held + 1 : 0;
+      held = e.kind === "key_down" ? held + 1 : Math.max(0, held - 1);
     } else if (e.kind === "key_down" && held > 0 && typeof code === "number" && !isModifierKeycode(code)) {
       kept.push(i);
       if (!openKeys.has(code)) openKeys.set(code, []);
@@ -171,8 +171,7 @@ export function boundInteractions<T>(events: readonly T[], limit = MAX_PLANNER_I
   const keptEdges = thinEdges(events, edges, limit);
   const keptScrolls = evenly(scrolls, limit - keptEdges.length);
   const keptRest = evenly(rest, limit - keptEdges.length - keptScrolls.length);
-  const keep = new Set([...keptEdges, ...keptScrolls, ...keptRest]);
-  return events.filter((_e, i) => keep.has(i));
+  return [...keptEdges, ...keptScrolls, ...keptRest].sort((a, b) => a - b).map((i) => events[i]);
 }
 
 /** The planner's limit on one transcript segment's text, in UTF-16 code units. */
