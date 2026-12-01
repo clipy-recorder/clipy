@@ -51,6 +51,9 @@ export function parseSilencedetectOutput(output: string, totalSec?: number): Sil
   return spans;
 }
 
+/** Upper bound on pieces in one plan; far above any real recording, far below running out of memory. */
+export const MAX_PLAN_PIECES = 10_000;
+
 export interface ChunkPlanOptions {
   /** Preferred length of a piece. */
   targetSec: number;
@@ -93,6 +96,12 @@ export function planChunks(silences: SilenceSpan[], totalSec: number, opts: Chun
   // An inner piece carries overlap on both sides, the first and last on one.
   const innerCore = maxSec - 2 * overlapSec;
   if (!(innerCore > 0)) throw new Error("chunk overlap leaves no room for audio");
+  // A tiny positive target is not an infinite loop, but it is as good as one: every
+  // pass adds one cut, so the plan (and the heap) grows with totalSec / targetSec.
+  const step = Math.min(targetSec, innerCore);
+  if (totalSec / step > MAX_PLAN_PIECES) {
+    throw new Error(`chunk target is too small: ${totalSec}s would need more than ${MAX_PLAN_PIECES} pieces`);
+  }
 
   const mids = silences
     .filter((s) => s.endSec > s.startSec)
@@ -131,8 +140,11 @@ export function planChunks(silences: SilenceSpan[], totalSec: number, opts: Chun
       after <= hi &&
       (best === null || Math.abs(after - target) < Math.abs(best - target))
     ) best = after;
-    const at = best ?? target;
-    cuts.push({ at, hard: best === null });
+    // A silence at (or before) the current cut would leave `pos` where it is (minSec <= 0
+    // lets that happen), so such a cut counts as no silence and falls back to the target.
+    const useSilence = best !== null && best > pos;
+    const at = useSilence ? (best as number) : target;
+    cuts.push({ at, hard: !useSilence });
     pos = at;
   }
 

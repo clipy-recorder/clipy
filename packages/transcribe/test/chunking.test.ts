@@ -129,6 +129,25 @@ describe("planChunks", () => {
     expect(() => planChunks([], 200, { ...parakeet, targetSec: -1 })).toThrow("chunk target must be a positive finite number");
   });
 
+  it("rejects a tiny positive target instead of building a plan that never fits in memory", () => {
+    expect(() => planChunks([], 3600, { ...parakeet, targetSec: 1e-20 })).toThrow("chunk target is too small");
+    expect(() => planChunks([], 3600, { ...parakeet, targetSec: 0.001 })).toThrow("chunk target is too small");
+    // The real configs are nowhere near the cap.
+    for (const opts of Object.values(LOCAL_CHUNKING)) {
+      expect(() => planChunks([], 24 * 3600, opts)).not.toThrow();
+    }
+  });
+
+  it("always moves forward, even with minSec 0 and a silence sitting on the previous cut", () => {
+    // mid 100 is the first cut; with minSec 0 it is also the nearest silence for the next one.
+    const silences: SilenceSpan[] = [{ startSec: 90, endSec: 110 }];
+    const opts = { targetSec: 150, maxSec: 300, overlapSec: 0, minSec: 0 };
+    const plan = planChunks(silences, 1000, opts);
+    assertTiles(plan, 1000, opts.maxSec);
+    expect(plan.length).toBeLessThan(20);
+    for (let i = 0; i + 1 < plan.length; i++) expect(plan[i].keepEndSec).toBeGreaterThan(plan[i].keepStartSec);
+  });
+
   it("cuts inside the silence nearest the target", () => {
     const silences: SilenceSpan[] = [
       { startSec: 60, endSec: 61 },
