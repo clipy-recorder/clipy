@@ -62,13 +62,16 @@ export default function Viewer() {
 
   useEffect(() => {
     let disposed = false;
+    let timerId: number | undefined;
     const load = () => {
       readLocalRecording(id)
         .then((value) => {
           if (disposed) return;
           setRecording(value);
           setError(null);
-          if (value.stage !== "ready" && value.stage !== "failed") window.setTimeout(load, 3000);
+          if (value.stage !== "ready" && value.stage !== "failed") {
+            timerId = window.setTimeout(load, 3000);
+          }
         })
         .catch((err) => {
           if (!disposed) setError(String(err));
@@ -77,6 +80,7 @@ export default function Viewer() {
     load();
     return () => {
       disposed = true;
+      window.clearTimeout(timerId);
     };
   }, [id]);
 
