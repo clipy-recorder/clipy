@@ -548,6 +548,61 @@ fn section_of(heading: &str) -> Section {
         Section::Other
     }
 }
+/// Recognises section headings written in common Markdown formats.
+/// Keeps the existing section aliases and level-two heading behaviour.
+fn named_section(heading: &str) -> Section {
+    match heading
+        .trim()
+        .trim_end_matches(':')
+        .trim()
+        .to_lowercase()
+        .as_str()
+    {
+        "summary" | "overview" => Section::Summary,
+        "decision" | "decisions" => Section::Decisions,
+        "action item" | "action items" | "actions" | "next step" | "next steps" | "to-do"
+        | "to-dos" => Section::Actions,
+        "discussion" => Section::Discussion,
+        _ => Section::Other,
+    }
+}
+fn section_heading(line: &str) -> Option<(&str, Section)> {
+    let line = line.trim();
+
+    let level = line.bytes().take_while(|&b| b == b'#').count();
+
+    if (1..=6).contains(&level) {
+        if let Some(heading) = line[level..].strip_prefix(' ') {
+            let heading = heading.trim();
+            if level == 2 {
+                return Some((heading, section_of(heading)));
+            }
+
+            let section = named_section(heading);
+            if section != Section::Other {
+                return Some((heading, section));
+            }
+        }
+    }
+
+    if let Some(heading) = line.strip_prefix("**").and_then(|h| h.strip_suffix("**")) {
+        let heading = heading.trim();
+
+        let section = match heading.trim_end_matches(':').trim().to_lowercase().as_str() {
+            "summary" | "overview" => Section::Summary,
+            "decisions" | "decision" => Section::Decisions,
+            "action items" | "actions" | "next steps" | "to-do" => Section::Actions,
+            "discussion" => Section::Discussion,
+            _ => Section::Other,
+        };
+
+        if section != Section::Other {
+            return Some((heading, section));
+        }
+    }
+
+    None
+}
 
 /// Adds the carried items the notes left out to the end of their section,
 /// creating the section when it is missing, and removes a "None recorded"
@@ -592,9 +647,9 @@ fn ensure_items(markdown: &str, section: Section, items: &[String]) -> String {
         _ => "## Decisions",
     };
     let lines: Vec<&str> = markdown.lines().collect();
-    let start = lines.iter().position(|l| {
-        l.trim_start().starts_with("## ") && section_of(l.trim_start_matches('#')) == section
-    });
+    let start = lines
+        .iter()
+        .position(|l| section_heading(l).is_some_and(|(_, found)| found == section));
     let Some(start) = start else {
         let mut out = markdown.trim_end().to_string();
         out.push_str(&format!("\n\n{heading}\n"));
@@ -606,7 +661,7 @@ fn ensure_items(markdown: &str, section: Section, items: &[String]) -> String {
     };
     let end = lines[start + 1..]
         .iter()
-        .position(|l| l.trim_start().starts_with("## "))
+        .position(|l| section_heading(l).is_some())
         .map_or(lines.len(), |i| start + 1 + i);
     let mut out: Vec<String> = Vec::new();
     out.extend(lines[..=start].iter().map(|l| l.to_string()));
@@ -671,9 +726,9 @@ pub fn parse(markdown: &str) -> Parsed {
         if line.is_empty() {
             continue;
         }
-        if let Some(h) = line.strip_prefix("## ") {
-            section = section_of(h);
-            heading = h.trim().to_string();
+        if let Some((h, next_section)) = section_heading(line) {
+            section = next_section;
+            heading = h.to_string();
             continue;
         }
         if let Some(h) = line.strip_prefix("### ") {
@@ -1007,5 +1062,77 @@ mod tests {
     fn missing_sections_are_added() {
         let out = ensure_items("## Summary\nS", Section::Actions, &["**A**: do it".into()]);
         assert!(out.ends_with("## Action items\n- [ ] **A**: do it\n"));
+    }
+    #[test]
+    fn alternate_action_heading_levels() {
+        for heading in [
+            "# Action items",
+            "## Action items",
+            "### Action items",
+            "**Action items:**",
+        ] {
+            let markdown = format!("{heading}\n- [ ] **Elena**: Send the deck");
+            let parsed = parse(&markdown);
+            assert_eq!(parsed.action_items.len(), 1, "{heading}");
+            assert_eq!(parsed.action_items[0].task, "Send the deck");
+        }
+    }
+
+    #[test]
+    fn decisions_do_not_leak_into_actions() {
+        let parsed = parse("## Action items\n- [ ] Send the deck\n# Decisions\n- Ship on Friday.");
+        assert_eq!(parsed.action_items.len(), 1);
+        assert_eq!(parsed.decisions, ["Ship on Friday."]);
+    }
+
+    #[test]
+    fn discussion_subheadings_are_preserved() {
+        let parsed = parse("## Discussion\n### Roadmap\n- Discussed the release.");
+        assert_eq!(parsed.lines.len(), 1);
+        assert_eq!(parsed.lines[0].section, Section::Discussion);
+        assert_eq!(parsed.lines[0].heading, "Roadmap");
+        assert!(parsed.action_items.is_empty());
+    }
+    #[test]
+    fn discussion_topics_with_section_words_are_preserved() {
+        let parsed = parse("## Discussion\n### Action plan for the release\n- Discussed options.");
+
+        assert_eq!(parsed.lines[0].section, Section::Discussion);
+        assert!(parsed.action_items.is_empty());
+    }
+
+    #[test]
+    fn alternate_section_aliases_are_recognised() {
+        for heading in ["# Next steps", "### To-do", "**Action Items:**"] {
+            let parsed = parse(&format!("{heading}\n- Send the deck"));
+            assert_eq!(parsed.action_items.len(), 1);
+        }
+    }
+
+    #[test]
+    fn ordinary_bold_content_is_preserved() {
+        let parsed = parse("## Discussion\n**Important context**\n- Reviewed options.");
+
+        assert_eq!(parsed.lines.len(), 2);
+        assert_eq!(parsed.lines[0].text, "**Important context**");
+        assert!(parsed.action_items.is_empty());
+    }
+
+    #[test]
+    fn carried_items_respect_alternate_section_boundaries() {
+        let markdown = "# Action items\n- None recorded.\n\n**Decisions:**\n- Ship Friday.";
+
+        let updated = ensure_items(
+            markdown,
+            Section::Actions,
+            &["**Elena**: Send the deck".into()],
+        );
+
+        let parsed = parse(&updated);
+
+        assert_eq!(parsed.action_items.len(), 1);
+        assert_eq!(parsed.action_items[0].task, "Send the deck");
+        assert_eq!(parsed.decisions, ["Ship Friday."]);
+        assert!(!updated.contains("None recorded."));
     }
 }
