@@ -34,14 +34,19 @@ reproducible setup is below. Linux compiles but does not record yet (see
 ```bash
 cd desktop
 pnpm install --frozen-lockfile
-pnpm tauri:icon       # once: generates the app icons from src-tauri/app-icon.svg
 pnpm setup:native-deps  # once: macOS downloads the FFmpeg framework, Linux links the system FFmpeg
 pnpm tauri:dev        # run it
 pnpm tauri:build      # build the app bundle or installer
 ```
 
 On macOS, `pnpm tauri:build` writes `Clipy Local.app` and the `.dmg` installer
-under `src-tauri/target/release/bundle/`.
+under `src-tauri/target/release/bundle/`. Open the `.dmg` and drag Clipy Local
+to Applications to use it day to day. `pnpm tauri:dev` runs the app outside a
+bundle, so macOS asks for Screen Recording and microphone access on behalf of
+your terminal instead of Clipy Local.
+
+The first `pnpm tauri:dev` or `pnpm tauri:build` generates the app icons from
+`src-tauri/app-icon.svg`; `pnpm tauri:icon` does it on its own.
 
 The local edition is the default: `cargo build` and `pnpm tauri:build` need no
 feature flags, and `src-tauri/tauri.conf.json` is the local edition's config

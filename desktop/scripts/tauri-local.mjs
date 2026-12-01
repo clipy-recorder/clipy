@@ -71,6 +71,27 @@ function ensureMacosFfmpegFrameworkLink() {
   symlinkSync(join("..", "native-deps", "Spacedrive.framework"), frameworkLink);
 }
 
+/**
+ * The app icons are generated from `src-tauri/app-icon.svg`, not committed.
+ * Generate them on the first run, so `pnpm tauri:dev` and `pnpm tauri:build`
+ * work without running `pnpm tauri:icon` first.
+ */
+function ensureIcons(childEnv) {
+  const icons = resolve(scriptsDir, "..", "src-tauri", "icons");
+  const needed = ["32x32.png", "128x128.png", "128x128@2x.png", "icon.icns", "icon.ico"];
+  if (needed.every((name) => existsSync(join(icons, name)))) return;
+  console.log("[tauri-local] generating the app icons from src-tauri/app-icon.svg");
+  const generated = spawnSync("tauri", ["icon", "src-tauri/app-icon.svg"], {
+    stdio: "inherit",
+    env: childEnv,
+    shell: platform === "win32",
+  });
+  if (generated.status !== 0) {
+    console.error("[tauri-local] could not generate the app icons: run `pnpm tauri:icon` and try again");
+    exit(1);
+  }
+}
+
 const [command, ...extra] = argv.slice(2);
 if (command !== "dev" && command !== "build") {
   console.error("usage: node scripts/tauri-local.mjs <dev|build> [tauri args]");
@@ -84,6 +105,7 @@ const CARGO_ARGS = [];
 const configs = [];
 const childEnv = { ...env };
 ensureMacosXcodebuildShim(childEnv);
+ensureIcons(childEnv);
 ensureMacosFfmpegFrameworkLink();
 if (platform === "win32") {
   try {

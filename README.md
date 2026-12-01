@@ -304,7 +304,6 @@ pnpm.
 ```bash
 cd desktop
 pnpm install --frozen-lockfile
-pnpm tauri:icon         # once: generates the app icons
 pnpm setup:native-deps  # macOS, once: downloads the FFmpeg framework
 pnpm tauri:dev          # run it
 pnpm tauri:build        # build the app bundle or installer
