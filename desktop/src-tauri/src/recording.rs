@@ -6953,19 +6953,27 @@ async fn start_capture<R: Runtime>(
             // the share dialog is skipped, and keep the new one it hands out.
             #[cfg(target_os = "linux")]
             crate::capture::linux::load_wayland_restore_tokens(app);
-            let started = WinScreenCapturer::start(FPS, source, video.max_height)
-                .await
-                .map_err(|e| {
-                    CaptureFailure::tag(
-                        "screen_capture_failed",
-                        e.context("start Windows screen capture"),
-                    )
-                })?;
+            #[cfg(target_os = "windows")]
+            let started =
+                WinScreenCapturer::start(FPS, source, video.max_height, video.window_capture).await;
+            #[cfg(not(target_os = "windows"))]
+            let started = WinScreenCapturer::start(FPS, source, video.max_height).await;
+            let started = started.map_err(|e| {
+                CaptureFailure::tag(
+                    "screen_capture_failed",
+                    e.context("start Windows screen capture"),
+                )
+            })?;
             #[cfg(target_os = "linux")]
             crate::capture::linux::save_wayland_restore_tokens(app);
             started
         }
     };
+    // Only the Windows capturer records a window by itself here.
+    #[cfg(target_os = "windows")]
+    let window_only_hwnd = handles.window_only;
+    #[cfg(not(target_os = "windows"))]
+    let window_only_hwnd: Option<isize> = None;
     let WinScreenCaptureHandles {
         mut video_rx,
         width,
@@ -6973,7 +6981,13 @@ async fn start_capture<R: Runtime>(
         crop,
         capture: cursor_capture,
         started_at: capture_anchor,
+        ..
     } = handles;
+    // A window recorded by itself (Settings, Video & audio, Window recording:
+    // Window). Its frames are fitted onto the canvas, and where its pixels sit
+    // on it is shared with the cursor tracker so clicks map onto them.
+    let window_only = window_only_hwnd.is_some();
+    let window_content: crate::cursor_track::SharedContentPlacement = Default::default();
 
     crate::mic_monitor::stop_and_wait().await;
     let (mic, mic_rx, mic_error) = if audio.include_mic {
@@ -7111,6 +7125,7 @@ async fn start_capture<R: Runtime>(
 
     let pump_counters = Arc::new(CaptureCounters::new(Instant::now()));
     let pump_recording_id = recording_id.clone();
+    let pump_window_content = Arc::clone(&window_content);
     let pump_include_mic = audio.include_mic;
     let pump_include_system_audio = audio.include_system_audio;
     // Whether the mic opened at Start; a supervisor that is still retrying
@@ -7132,6 +7147,14 @@ async fn start_capture<R: Runtime>(
         // Sized from the encoder config, NOT from whatever WGC happens to
         // deliver — WGC always delivers the monitor's native resolution.
         let mut video_scaler = WinVideoScaler::new(width, height);
+        if window_only {
+            video_scaler = video_scaler.fit_with_bars(Arc::clone(&pump_window_content));
+        }
+        // A window-only take gets no frames while its window is minimised, and
+        // none after it closes. The last picture is held to the end of the take
+        // so the video lasts as long as the audio instead of stopping early.
+        #[cfg(target_os = "windows")]
+        let mut last_frame: Option<WinVideoFrame> = None;
         // One cursor per source: mic and loopback are independent device
         // streams and must each advance by their own sample count.
         let mut mic_lane = WinAudioLane::new("mic", LanePolicy::Continuous)
@@ -7232,6 +7255,10 @@ async fn start_capture<R: Runtime>(
                     Err(e) => tracing::error!("queue_win_video (first frame): {e:#}"),
                 }
                 video_frames += 1;
+                #[cfg(target_os = "windows")]
+                if window_only {
+                    last_frame = Some(f);
+                }
                 anchor
             }
             // Capture ended before a single frame arrived; keep the original
@@ -7276,6 +7303,10 @@ async fn start_capture<R: Runtime>(
                             Err(e) => tracing::error!("queue_win_video (drain): {e:#}"),
                         }
                         video_frames += 1;
+                        #[cfg(target_os = "windows")]
+                        if window_only {
+                            last_frame = Some(f);
+                        }
                     }
                     if let Some(rx) = mic_rx.as_mut() {
                         while let Ok(mut c) = rx.try_recv() {
@@ -7456,6 +7487,10 @@ async fn start_capture<R: Runtime>(
                                 Err(e) => tracing::error!("queue_win_video: {e:#}"),
                             }
                             video_frames += 1;
+                            #[cfg(target_os = "windows")]
+                            if window_only {
+                                last_frame = Some(f);
+                            }
                         }
                         // The source ended by itself (the screen share was
                         // stopped from the desktop, the display or camera
@@ -7473,6 +7508,24 @@ async fn start_capture<R: Runtime>(
                         #[cfg(not(target_os = "linux"))]
                         None => break,
                     }
+                }
+            }
+        }
+
+        #[cfg(target_os = "windows")]
+        if let Some(mut last) = last_frame.take() {
+            let now = Instant::now();
+            if !pump_pause.captured_while_paused(now) && now > last.captured_at {
+                last.captured_at = now;
+                if let Err(e) = queue_win_video(
+                    &mut encoder,
+                    &mut video_scaler,
+                    crop,
+                    &last,
+                    capture_anchor,
+                    &pump_pause,
+                ) {
+                    tracing::warn!("queue_win_video (hold last window frame): {e:#}");
                 }
             }
         }
@@ -7659,8 +7712,21 @@ async fn start_capture<R: Runtime>(
         }
         _ => None,
     };
-    #[cfg(not(target_os = "linux"))]
-    let capture_timeline = None;
+    // A Windows window-only take follows its window too: the tracker reads
+    // the window's bounds by handle, and the pump publishes where the
+    // window's pixels sit once frames are fitted onto the canvas.
+    #[cfg(target_os = "windows")]
+    let capture_timeline = match (window_only_hwnd, source, cursor_capture) {
+        (Some(hwnd), Some(CaptureSourceDto::Window { id }), Some(initial)) => {
+            Some(crate::cursor_track::CaptureTimelineConfig {
+                window_id: *id,
+                hwnd,
+                initial,
+                content: Arc::clone(&window_content),
+            })
+        }
+        _ => None,
+    };
     // A Linux display or region take moves with its display when the screen
     // layout changes (`capture::linux::reanchor`). The tracker follows the
     // origin the capture thread publishes, so the sidecar's
@@ -7727,8 +7793,7 @@ async fn start_capture<R: Runtime>(
         cursor_tracker,
         cursor_capture,
         capture_source,
-        // The Windows app records every window as a fixed area.
-        window_only: false,
+        window_only,
         mode,
         webcam,
         audio: audio.clone(),
@@ -7757,6 +7822,11 @@ async fn start_capture<R: Runtime>(
                 stop_after_source_ended(&app, &recording_id, message).await;
             }
         });
+    }
+
+    #[cfg(target_os = "windows")]
+    if let Some(hwnd) = window_only_hwnd {
+        spawn_window_close_watch(app.clone(), recording_id.clone(), hwnd);
     }
 
     // The take is running without the microphone the user asked for: say so
@@ -7850,8 +7920,9 @@ async fn start_capture<R: Runtime>(
     }
 
     // Flare, as on macOS. The overlay covers the captured area on the virtual
-    // desktop, in the same physical pixels the cursor is read in.
-    if mode != crate::types::RecordingMode::Studio {
+    // desktop, in the same physical pixels the cursor is read in. A window-only
+    // take cannot contain it (it is its own window), so it is skipped there.
+    if mode != crate::types::RecordingMode::Studio && !window_only {
         if let Err(err) = crate::commands::show_cursor_trail_overlay(
             app,
             win_screen_rect_from_capture_viewport(cursor_capture),
@@ -8037,6 +8108,39 @@ async fn stop_after_source_ended<R: Runtime>(
     }
 }
 
+/// How often a window-only take checks that its window still exists.
+#[cfg(target_os = "windows")]
+const WINDOW_CLOSE_POLL: Duration = Duration::from_millis(500);
+
+/// Stop a window-only take when its window closes, the way Stop does, so what
+/// was recorded is kept. WGC closes the window's capture item then and sends
+/// no more frames; without this the pump finished the file while the HUD
+/// still showed "Recording". Exits once another stop has ended this take.
+#[cfg(target_os = "windows")]
+fn spawn_window_close_watch<R: Runtime>(app: AppHandle<R>, recording_id: RecordingId, hwnd: isize) {
+    tauri::async_runtime::spawn(async move {
+        loop {
+            tokio::time::sleep(WINDOW_CLOSE_POLL).await;
+            let rec = app.state::<RecordingController>();
+            if rec.active_recording_id().as_ref() != Some(&recording_id) {
+                return;
+            }
+            if crate::capture::windows::is_window_open(hwnd) {
+                continue;
+            }
+            tracing::info!(%recording_id, "recorded window closed; stopping the take");
+            if let Err(err) = rec.stop(&app).await {
+                if is_benign_stop_error(&err) {
+                    tracing::info!("stop after window closed: {err:#}");
+                } else {
+                    tracing::error!("stop after window closed failed: {err:#}");
+                }
+            }
+            return;
+        }
+    });
+}
+
 /// The captured area on the virtual desktop, in physical pixels. The
 /// viewport's `x`/`y` are local to its display; `screen_*` carry the origin.
 #[cfg(any(target_os = "windows", target_os = "linux"))]
@@ -8064,9 +8168,14 @@ fn win_screen_rect_from_capture_viewport(
 #[cfg(any(target_os = "windows", target_os = "linux"))]
 struct WinVideoScaler {
     ctx: Option<ffmpeg::software::scaling::Context>,
-    src: (u32, u32),
+    /// Input and output size the cached context was built for.
+    ctx_size: ((u32, u32), (u32, u32)),
     dst_w: u32,
     dst_h: u32,
+    /// `Some` for a window-only take: frames are fitted inside the canvas
+    /// with bars instead of stretched to it, and where the window's pixels
+    /// sit is published here for the cursor tracker.
+    fit: Option<crate::cursor_track::SharedContentPlacement>,
 }
 
 // SAFETY: swscale's context wraps a raw pointer, so the compiler will not
@@ -8082,40 +8191,106 @@ impl WinVideoScaler {
     fn new(dst_w: u32, dst_h: u32) -> Self {
         Self {
             ctx: None,
-            src: (0, 0),
+            ctx_size: ((0, 0), (0, 0)),
             dst_w,
             dst_h,
+            fit: None,
         }
+    }
+
+    /// Fit every frame inside the canvas, keeping its shape, and publish where
+    /// it landed. A window's frames change size whenever it is resized or
+    /// moves to a display with another scale; stretching them to the canvas
+    /// sized at Start would distort the window.
+    fn fit_with_bars(mut self, content: crate::cursor_track::SharedContentPlacement) -> Self {
+        self.fit = Some(content);
+        self
     }
 
     /// Returns a BGRA frame at the encoder's size. Passes the input straight
     /// through when it already matches, so the common "record at native
     /// resolution" case costs nothing.
     fn scale(&mut self, input: ffmpeg::frame::Video) -> Result<ffmpeg::frame::Video> {
+        let (in_w, in_h) = (input.width(), input.height());
+        let Some(fit) = self.fit.clone() else {
+            if in_w == self.dst_w && in_h == self.dst_h {
+                return Ok(input);
+            }
+            return self.resize(&input, self.dst_w, self.dst_h);
+        };
+
+        // The canvas is the window's size at Start rounded down to even
+        // numbers for the encoder, so a window that has not been resized
+        // arrives a pixel wider or taller. Trim that pixel rather than scale
+        // every frame and add a pixel of bars.
+        if (in_w & !1, in_h & !1) == (self.dst_w, self.dst_h) {
+            *fit.lock() = Some(crate::cursor_track::ContentPlacement {
+                x: 0.0,
+                y: 0.0,
+                width: f64::from(self.dst_w),
+                height: f64::from(self.dst_h),
+            });
+            if (in_w, in_h) == (self.dst_w, self.dst_h) {
+                return Ok(input);
+            }
+            return Ok(trim_to(&input, self.dst_w, self.dst_h));
+        }
+
+        let crate::encoder::FitRect {
+            x,
+            y,
+            width: w,
+            height: h,
+        } = crate::encoder::fit_rect(in_w, in_h, self.dst_w, self.dst_h);
+        *fit.lock() = Some(crate::cursor_track::ContentPlacement {
+            x: f64::from(x),
+            y: f64::from(y),
+            width: f64::from(w),
+            height: f64::from(h),
+        });
+        if (x, y, w, h) == (0, 0, self.dst_w, self.dst_h) {
+            if in_w == self.dst_w && in_h == self.dst_h {
+                return Ok(input);
+            }
+            return self.resize(&input, self.dst_w, self.dst_h);
+        }
+        let content = if (in_w, in_h) == (w, h) {
+            input
+        } else {
+            self.resize(&input, w, h)?
+        };
+        Ok(place_on_black_canvas(
+            &content, self.dst_w, self.dst_h, x, y,
+        ))
+    }
+
+    fn resize(
+        &mut self,
+        input: &ffmpeg::frame::Video,
+        out_w: u32,
+        out_h: u32,
+    ) -> Result<ffmpeg::frame::Video> {
         use ffmpeg::format::Pixel;
         use ffmpeg::software::scaling::{flag::Flags, Context as SwsContext};
 
         let (in_w, in_h) = (input.width(), input.height());
-        if in_w == self.dst_w && in_h == self.dst_h {
-            return Ok(input);
-        }
-
-        if self.ctx.is_none() || self.src != (in_w, in_h) {
+        let size = ((in_w, in_h), (out_w, out_h));
+        if self.ctx.is_none() || self.ctx_size != size {
             self.ctx = Some(
                 SwsContext::get(
                     Pixel::BGRA,
                     in_w,
                     in_h,
                     Pixel::BGRA,
-                    self.dst_w,
-                    self.dst_h,
+                    out_w,
+                    out_h,
                     // BILINEAR: downscaling a desktop is the normal case and
                     // FAST_BILINEAR visibly aliases text.
                     Flags::BILINEAR,
                 )
                 .map_err(|e| anyhow!("WGC scaler init {in_w}x{in_h}: {e:?}"))?,
             );
-            self.src = (in_w, in_h);
+            self.ctx_size = size;
         }
 
         let ctx = self
@@ -8123,11 +8298,63 @@ impl WinVideoScaler {
             .as_mut()
             .expect("scaler context built immediately above");
         let mut out = ffmpeg::frame::Video::empty();
-        ctx.run(&input, &mut out)
+        ctx.run(input, &mut out)
             .map_err(|e| anyhow!("WGC sws_scale: {e:?}"))?;
         out.set_pts(input.pts());
         Ok(out)
     }
+}
+
+/// The top-left `width` x `height` of a BGRA frame at least that large. The
+/// PTS is the input's.
+#[cfg(any(target_os = "windows", target_os = "linux"))]
+fn trim_to(input: &ffmpeg::frame::Video, width: u32, height: u32) -> ffmpeg::frame::Video {
+    use ffmpeg::format::Pixel;
+
+    let mut out = ffmpeg::frame::Video::new(Pixel::BGRA, width, height);
+    let (src_stride, dst_stride) = (input.stride(0), out.stride(0));
+    let row_bytes = (width as usize) * 4;
+    let src = input.data(0);
+    let dst = out.data_mut(0);
+    for row in 0..height as usize {
+        dst[row * dst_stride..row * dst_stride + row_bytes]
+            .copy_from_slice(&src[row * src_stride..row * src_stride + row_bytes]);
+    }
+    out.set_pts(input.pts());
+    out
+}
+
+/// A `width` x `height` opaque black BGRA frame with `content` copied in at
+/// (`x`, `y`). The PTS is the content's.
+#[cfg(any(target_os = "windows", target_os = "linux"))]
+fn place_on_black_canvas(
+    content: &ffmpeg::frame::Video,
+    width: u32,
+    height: u32,
+    x: u32,
+    y: u32,
+) -> ffmpeg::frame::Video {
+    use ffmpeg::format::Pixel;
+
+    let mut canvas = ffmpeg::frame::Video::new(Pixel::BGRA, width, height);
+    let stride = canvas.stride(0);
+    let dst = canvas.data_mut(0);
+    for row in dst.chunks_exact_mut(stride).take(height as usize) {
+        for pixel in row[..(width as usize) * 4].chunks_exact_mut(4) {
+            pixel.copy_from_slice(&[0, 0, 0, 255]);
+        }
+    }
+    let src_stride = content.stride(0);
+    let src = content.data(0);
+    let row_bytes = (content.width() as usize) * 4;
+    let x_bytes = (x as usize) * 4;
+    for row in 0..content.height() as usize {
+        let s = row * src_stride;
+        let d = (row + y as usize) * stride + x_bytes;
+        dst[d..d + row_bytes].copy_from_slice(&src[s..s + row_bytes]);
+    }
+    canvas.set_pts(content.pts());
+    canvas
 }
 
 /// Where a sample captured at `at` lands on the output timeline: its time
