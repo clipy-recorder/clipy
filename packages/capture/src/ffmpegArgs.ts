@@ -61,7 +61,7 @@ function videoInputArgs(v: VideoInput, fps: number, cursor = true): string[] {
   const drawCursor = cursor ? "1" : "0";
   switch (v.backend) {
     case "x11grab": {
-      const args = ["-thread_queue_size", "1024", "-f", "x11grab", "-draw_mouse", drawCursor, "-framerate", String(fps)];
+      const args = ["-f", "x11grab", "-draw_mouse", drawCursor, "-framerate", String(fps)];
       if (v.windowId !== undefined) {
         args.push("-window_id", `0x${v.windowId.toString(16)}`);
       } else if (v.rect) {
@@ -80,8 +80,6 @@ function videoInputArgs(v: VideoInput, fps: number, cursor = true): string[] {
     case "avfoundation":
       // The audio half of the device string is filled in by buildFfmpegArgs.
       return [
-        "-thread_queue_size",
-        "1024",
         "-f",
         "avfoundation",
         "-capture_cursor",
@@ -92,9 +90,9 @@ function videoInputArgs(v: VideoInput, fps: number, cursor = true): string[] {
         String(fps),
       ];
     case "ddagrab":
-      return ["-thread_queue_size", "1024", "-f", "lavfi", "-i", `ddagrab=output_idx=${v.outputIndex}:framerate=${fps}:draw_mouse=${drawCursor}`];
+      return ["-f", "lavfi", "-i", `ddagrab=output_idx=${v.outputIndex}:framerate=${fps}:draw_mouse=${drawCursor}`];
     case "gdigrab": {
-      const args = ["-thread_queue_size", "1024", "-f", "gdigrab", "-draw_mouse", drawCursor, "-framerate", String(fps)];
+      const args = ["-f", "gdigrab", "-draw_mouse", drawCursor, "-framerate", String(fps)];
       if (v.rect) {
         args.push(
           "-offset_x",
@@ -114,23 +112,34 @@ function videoInputArgs(v: VideoInput, fps: number, cursor = true): string[] {
 function audioInputArgs(a: AudioInput): string[] {
   switch (a.backend) {
     case "pulse":
-      return ["-thread_queue_size", "1024", "-f", "pulse", "-i", a.device];
+      return ["-f", "pulse", "-i", a.device];
     case "alsa":
-      return ["-thread_queue_size", "1024", "-f", "alsa", "-i", a.device];
+      return ["-f", "alsa", "-i", a.device];
     case "dshow":
-      return ["-thread_queue_size", "1024", "-f", "dshow", "-i", `audio=${a.device}`];
+      return ["-f", "dshow", "-i", `audio=${a.device}`];
     case "avfoundation":
       return [];
   }
 }
 
-function encoderArgs(encoder: H264Encoder, fps: number): string[] {
+function encoderArgs(encoder: H264Encoder, fps: number, noBframes = false): string[] {
   // A keyframe every two seconds: each MP4 fragment starts on one, so a crash
   // loses at most the last couple of seconds.
   const gop = ["-g", String(Math.max(1, Math.round(fps * 2)))];
   switch (encoder) {
     case "libx264":
-      return ["-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p", ...gop];
+      return [
+        "-c:v",
+        "libx264",
+        "-preset",
+        "veryfast",
+        "-crf",
+        "23",
+        ...(noBframes ? ["-bf", "0"] : []),
+        "-pix_fmt",
+        "yuv420p",
+        ...gop,
+      ];
     case "h264_videotoolbox":
       return ["-c:v", "h264_videotoolbox", "-realtime", "1", "-b:v", "8M", "-pix_fmt", "yuv420p", ...gop];
     case "h264_mf":
@@ -151,21 +160,33 @@ export function videoFilter(backend: Backend): string {
 export function buildFfmpegArgs(plan: CapturePlan): string[] {
   const args = ["-hide_banner", "-loglevel", "info", "-nostats", "-y"];
   const video = videoInputArgs(plan.video, plan.fps, plan.cursor);
-  args.push(...video);
+  let videoMap = "0:v:0";
   let audioMap: string | null = null;
   if (plan.video.backend === "avfoundation") {
+    args.push(...video);
     const audio = plan.audio?.backend === "avfoundation" ? plan.audio.device : "none";
     args.push("-i", `${plan.video.device}:${audio}`);
     if (plan.audio?.backend === "avfoundation") audioMap = "0:a:0";
+  } else if (plan.audio?.backend === "dshow") {
+    // Open the DirectShow microphone before the screen grabber so slow audio
+    // device initialization does not pad the start of the video stream.
+    args.push(...audioInputArgs(plan.audio), ...video);
+    videoMap = "1:v:0";
+    audioMap = "0:a:0";
   } else if (plan.audio) {
     if (plan.audio.backend === "avfoundation") throw new Error("avfoundation audio needs the avfoundation video backend");
-    args.push(...audioInputArgs(plan.audio));
+    args.push(...video, ...audioInputArgs(plan.audio));
     audioMap = "1:a:0";
+  } else {
+    args.push(...video);
   }
-  args.push("-map", "0:v:0");
+  args.push("-map", videoMap);
   if (audioMap) args.push("-map", audioMap);
   args.push("-vf", videoFilter(plan.video.backend));
-  args.push(...encoderArgs(plan.encoder, plan.fps));
+  // Disable B-frames on Windows libx264 captures so video PTS starts at 0
+  // instead of shifting behind audio and pointer events by 2/fps seconds.
+  const isWindows = plan.video.backend === "ddagrab" || plan.video.backend === "gdigrab";
+  args.push(...encoderArgs(plan.encoder, plan.fps, isWindows));
   if (audioMap) args.push("-c:a", "aac", "-b:a", "128k", "-ac", "2");
   if (plan.maxSeconds !== undefined && plan.maxSeconds > 0) args.push("-t", String(plan.maxSeconds));
   // A still screen compresses to almost nothing, so without flushing the

@@ -14,7 +14,7 @@ describe("buildFfmpegArgs", () => {
     const args = buildFfmpegArgs({ ...base, video: { backend: "x11grab", xDisplay: ":99" } });
     expect(args).toEqual([
       "-hide_banner", "-loglevel", "info", "-nostats", "-y",
-      "-thread_queue_size", "1024", "-f", "x11grab", "-draw_mouse", "1", "-framerate", "30", "-i", ":99",
+      "-f", "x11grab", "-draw_mouse", "1", "-framerate", "30", "-i", ":99",
       "-map", "0:v:0",
       "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2,format=yuv420p",
       "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p", "-g", "60",
@@ -70,7 +70,69 @@ describe("buildFfmpegArgs", () => {
     expect(after(args, "-vf")).toBe("hwdownload,format=bgra,scale=trunc(iw/2)*2:trunc(ih/2)*2,format=yuv420p");
     // The dshow device name stays one argv element, spaces and all.
     expect(args).toContain("audio=Microphone (Realtek(R) Audio)");
-    expect(args.join(" ")).toContain("-map 0:v:0 -map 1:a:0");
+    expect(args.join(" ")).toContain("-map 1:v:0 -map 0:a:0");
+  });
+
+  it("opens dshow microphone before ddagrab or gdigrab and maps 1:v:0 and 0:a:0", () => {
+    const ddaArgs = buildFfmpegArgs({
+      ...base,
+      video: { backend: "ddagrab", outputIndex: 0 },
+      audio: { backend: "dshow", device: "Microphone (Realtek(R) Audio)" },
+    });
+    const ddaInputs = ddaArgs.flatMap((a, i) => (a === "-i" ? [ddaArgs[i + 1]] : []));
+    expect(ddaInputs).toEqual(["audio=Microphone (Realtek(R) Audio)", "ddagrab=output_idx=0:framerate=30:draw_mouse=1"]);
+    expect(ddaArgs.join(" ")).toContain("-map 1:v:0 -map 0:a:0");
+
+    const gdiArgs = buildFfmpegArgs({
+      ...base,
+      video: { backend: "gdigrab" },
+      audio: { backend: "dshow", device: "Microphone (Realtek(R) Audio)" },
+    });
+    const gdiInputs = gdiArgs.flatMap((a, i) => (a === "-i" ? [gdiArgs[i + 1]] : []));
+    expect(gdiInputs).toEqual(["audio=Microphone (Realtek(R) Audio)", "desktop"]);
+    expect(gdiArgs.join(" ")).toContain("-map 1:v:0 -map 0:a:0");
+  });
+
+  it("omits input -thread_queue_size across all backends and keeps Windows no-mic mapping at 0:v:0", () => {
+    const plans: CapturePlan[] = [
+      { ...base, video: { backend: "ddagrab", outputIndex: 0 } },
+      { ...base, video: { backend: "gdigrab" } },
+      { ...base, video: { backend: "ddagrab", outputIndex: 0 }, audio: { backend: "dshow", device: "Mic" } },
+      { ...base, video: { backend: "gdigrab" }, audio: { backend: "dshow", device: "Mic" } },
+      { ...base, video: { backend: "x11grab", xDisplay: ":0" }, audio: { backend: "pulse", device: "default" } },
+      { ...base, video: { backend: "x11grab", xDisplay: ":0" }, audio: { backend: "alsa", device: "hw:0" } },
+      { ...base, video: { backend: "avfoundation", device: "3" }, audio: { backend: "avfoundation", device: "default" } },
+    ];
+    for (const plan of plans) {
+      expect(buildFfmpegArgs(plan)).not.toContain("-thread_queue_size");
+    }
+    const noMicDda = buildFfmpegArgs({ ...base, video: { backend: "ddagrab", outputIndex: 0 } });
+    expect(noMicDda.join(" ")).toContain("-map 0:v:0");
+    expect(noMicDda).not.toContain("-c:a");
+  });
+
+  it("disables B-frames (-bf 0) for Windows libx264 captures while preserving fps and Linux/macOS behavior", () => {
+    for (const plan of [
+      { ...base, video: { backend: "ddagrab", outputIndex: 0 }, audio: { backend: "dshow", device: "Mic" } },
+      { ...base, video: { backend: "gdigrab" }, audio: { backend: "dshow", device: "Mic" } },
+      { ...base, video: { backend: "ddagrab", outputIndex: 0 } },
+      { ...base, video: { backend: "gdigrab" } },
+    ] satisfies CapturePlan[]) {
+      const args = buildFfmpegArgs(plan);
+      expect(after(args, "-crf")).toBe("23");
+      expect(after(args, "-bf")).toBe("0");
+    }
+
+    const fps15 = buildFfmpegArgs({ ...base, fps: 15, video: { backend: "ddagrab", outputIndex: 0 }, audio: { backend: "dshow", device: "Mic" } });
+    expect(fps15).toContain("ddagrab=output_idx=0:framerate=15:draw_mouse=1");
+    expect(after(fps15, "-g")).toBe("30");
+
+    for (const nonWin of [
+      { ...base, video: { backend: "x11grab", xDisplay: ":0" }, audio: { backend: "pulse", device: "default" } },
+      { ...base, video: { backend: "avfoundation", device: "3" }, audio: { backend: "avfoundation", device: "default" } },
+    ] satisfies CapturePlan[]) {
+      expect(buildFfmpegArgs(nonWin)).not.toContain("-bf");
+    }
   });
 
   it("falls back to gdigrab, cropped to a display when its bounds are known", () => {
