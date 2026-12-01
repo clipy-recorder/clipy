@@ -274,6 +274,9 @@ fn parse_wav(bytes: &[u8]) -> io::Result<Vec<f32>> {
     if bytes.len() < 12 || &bytes[0..4] != b"RIFF" || &bytes[8..12] != b"WAVE" {
         return Err(invalid("not a WAV file"));
     }
+    // Where the header says the file ends.
+    let riff_end =
+        (u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]) as usize).saturating_add(8);
     let mut at = 12usize;
     let mut format: Option<(u16, u16, u32, u16)> = None;
     while at + 8 <= bytes.len() {
@@ -300,7 +303,14 @@ fn parse_wav(bytes: &[u8]) -> io::Result<Vec<f32>> {
                 return Err(invalid("not a 16 kHz mono 16-bit WAV"));
             }
             let available = bytes.len() - body;
-            let len = if size == 0 || size > available {
+            // The header is behind the file when it says this chunk ends the
+            // file but more bytes follow: TrackWriter only brings it up to
+            // date every HEADER_EVERY samples, so a crash leaves it short.
+            // The bytes after it are then audio. A WAV with chunks after its
+            // data (a LIST chunk, say) counts them in its RIFF size, so they
+            // are not read as audio.
+            let stale = size < available && body.saturating_add(size + size % 2) >= riff_end;
+            let len = if size == 0 || size > available || stale {
                 available
             } else {
                 size
@@ -419,6 +429,65 @@ mod tests {
         }
         std::fs::write(&path, bytes).unwrap();
         assert_eq!(read_track(&path).unwrap().len(), 1_000);
+    }
+
+    #[test]
+    fn a_track_cut_off_after_its_header_was_updated_reads_to_the_end() {
+        // The header says 10 s, the file holds 15 s (#912).
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.wav");
+        let mut bytes = header(160_000).to_vec();
+        for _ in 0..240_000 {
+            bytes.extend_from_slice(&1000i16.to_le_bytes());
+        }
+        std::fs::write(&path, bytes).unwrap();
+        assert_eq!(read_track(&path).unwrap().len(), 240_000);
+    }
+
+    #[test]
+    fn a_writer_dropped_without_finish_loses_no_audio() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.wav");
+        let mut w = TrackWriter::create(&path).unwrap();
+        // 15 s, so the header is updated once, at 10 s, and then falls behind.
+        let block = vec![0.25f32; 4_800];
+        for i in 0..150 {
+            w.push(i * 4_800, &[&block]).unwrap();
+        }
+        drop(w);
+        // The header is still the one written at 10 s.
+        let bytes = std::fs::read(&path).unwrap();
+        let data_size = u32::from_le_bytes([bytes[40], bytes[41], bytes[42], bytes[43]]);
+        assert_eq!(data_size, 160_000 * 2);
+        assert_eq!(read_track(&path).unwrap().len(), 240_000);
+    }
+
+    #[test]
+    fn a_torn_last_sample_is_dropped() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.wav");
+        let mut bytes = header(100).to_vec();
+        for _ in 0..300 {
+            bytes.extend_from_slice(&1000i16.to_le_bytes());
+        }
+        bytes.push(0x7f);
+        std::fs::write(&path, bytes).unwrap();
+        assert_eq!(read_track(&path).unwrap().len(), 300);
+    }
+
+    #[test]
+    fn chunks_after_the_data_are_not_read_as_audio() {
+        // A finished WAV from another tool, with a LIST chunk after its data
+        // that its RIFF size counts.
+        let mut bytes = header(100).to_vec();
+        for _ in 0..100 {
+            bytes.extend_from_slice(&1000i16.to_le_bytes());
+        }
+        let list = b"LIST\x04\x00\x00\x00INFO";
+        bytes.extend_from_slice(list);
+        let riff = (bytes.len() - 8) as u32;
+        bytes[4..8].copy_from_slice(&riff.to_le_bytes());
+        assert_eq!(parse_wav(&bytes).unwrap().len(), 100);
     }
 
     #[test]
