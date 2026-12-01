@@ -10,11 +10,11 @@ const files = readdirSync(generated).filter((f) => f.endsWith(".ts"));
 
 describe("generated files", () => {
   it("exist", () => {
-    expect(files.sort()).toEqual(["drawStrokes.ts", "keyMomentsCursorContext.ts", "keyMomentsFusion.ts", "localMomentPlan.ts", "types.ts"]);
+    expect(files.sort()).toEqual(["browserDiagnostics.ts", "drawStrokes.ts", "keyMomentsCursorContext.ts", "keyMomentsFusion.ts", "localMomentPlan.ts", "types.ts"]);
   });
 
   it.each(files)("%s carries the license header and no comments beyond it", (name) => {
-    const lines = readFileSync(join(generated, name), "utf8").split("\n");
+    const lines = readFileSync(join(generated, name), "utf8").split(/\r?\n/);
     expect(lines[0]).toBe("// SPDX-License-Identifier: Apache-2.0");
     expect(lines[1]).toMatch(/^\/\/ GENERATED from lib\//);
     // The printer puts any comment on its own line; none survive past the header.

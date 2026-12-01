@@ -10,15 +10,18 @@
  * always returns a plan whose pieces fit the engine's hard limit, cutting
  * mid-audio when a stretch has no silence at all.
  */
-import type { TranscriptSegment } from "./types.js";
+import type { TranscriptSegment, TranscriptWord } from "./types.js";
 
 export interface SilenceSpan {
   startSec: number;
   endSec: number;
 }
 
-const START_RE = /silence_start:\s*(-?[0-9.]+)/;
-const END_RE = /silence_end:\s*([0-9.]+)\s*\|\s*silence_duration:\s*([0-9.]+)/;
+// ffmpeg prints silencedetect times with %g, so a small value comes out in
+// exponent notation (`6.25e-05`) and a very large one as `1e+06`.
+const NUM = String.raw`-?[0-9.]+(?:[eE][-+]?[0-9]+)?`;
+const START_RE = new RegExp(String.raw`silence_start:\s*(${NUM})`);
+const END_RE = new RegExp(String.raw`silence_end:\s*(${NUM})\s*\|\s*silence_duration:\s*(${NUM})`);
 
 /**
  * Parse ffmpeg `silencedetect` stderr. A silence still open at the end of the
@@ -82,6 +85,11 @@ export function planChunks(silences: SilenceSpan[], totalSec: number, opts: Chun
   if (totalSec <= maxSec) {
     return [{ index: 0, extractStartSec: 0, extractDurSec: totalSec, keepStartSec: -Infinity, keepEndSec: Infinity, hardCut: false }];
   }
+  // A non-positive target would choose the current position as every next
+  // cut, so the planning loop below would never make progress.
+  if (!(targetSec > 0) || !Number.isFinite(targetSec)) {
+    throw new Error("chunk target must be a positive finite number");
+  }
   // An inner piece carries overlap on both sides, the first and last on one.
   const innerCore = maxSec - 2 * overlapSec;
   if (!(innerCore > 0)) throw new Error("chunk overlap leaves no room for audio");
@@ -102,11 +110,27 @@ export function planChunks(silences: SilenceSpan[], totalSec: number, opts: Chun
     const lo = pos + minSec;
     const hi = pos + coreLimit;
     const target = pos + Math.min(targetSec, coreLimit);
-    let best: number | null = null;
-    for (const m of mids) {
-      if (m < lo || m > hi) continue;
-      if (best === null || Math.abs(m - target) < Math.abs(best - target)) best = m;
+    // Silences are sorted: only the neighbours of the target can be closest.
+    // Clamp the search to the reachable window so a target before `lo` still
+    // finds the first silence in that window.
+    const wanted = Math.max(lo, Math.min(target, hi));
+    let left = 0;
+    let right = mids.length;
+    while (left < right) {
+      const middle = Math.floor((left + right) / 2);
+      if (mids[middle] < wanted) left = middle + 1;
+      else right = middle;
     }
+    let best: number | null = null;
+    const before = mids[left - 1];
+    if (before !== undefined && before >= lo && before <= hi) best = before;
+    const after = mids[left];
+    if (
+      after !== undefined &&
+      after >= lo &&
+      after <= hi &&
+      (best === null || Math.abs(after - target) < Math.abs(best - target))
+    ) best = after;
     const at = best ?? target;
     cuts.push({ at, hard: best === null });
     pos = at;
@@ -158,6 +182,9 @@ export interface RelativeSegment {
   start: number;
   end: number;
   text: string;
+  speaker?: string;
+  /** Per-word times (seconds, on the same clock as `start`/`end`), when the engine reports them. */
+  words?: TimedWord[];
 }
 
 export interface PieceResult {
@@ -169,17 +196,42 @@ export interface PieceResult {
  * Put every piece's segments on the recording's timeline, keep each segment
  * only from the piece whose core holds its centre (so overlap is never
  * transcribed twice), then sort and nudge so segments never overlap.
+ *
+ * Providers sometimes answer with times outside the audio they were sent
+ * (a start just below 0, or an end a little past the last sample). Each
+ * segment is clamped to its piece's audio, and to the recording's start, and
+ * a segment that lies wholly outside that audio is dropped.
  */
 export function mergePieces(pieces: PieceResult[]): TranscriptSegment[] {
-  const kept: Array<{ start: number; end: number; text: string }> = [];
+  const kept: Array<{ start: number; end: number; text: string; speaker?: string; words?: TimedWord[] }> = [];
   for (const { plan, segments } of pieces) {
+    const audioStart = Math.max(0, plan.extractStartSec);
+    const audioEnd = plan.extractStartSec + plan.extractDurSec;
+    const clamp = (t: number) => Math.min(Math.max(t, audioStart), audioEnd);
     for (const s of segments) {
-      const start = s.start + plan.extractStartSec;
-      const end = Math.max(s.end, s.start) + plan.extractStartSec;
+      const rawStart = s.start + plan.extractStartSec;
+      const rawEnd = Math.max(s.end, s.start) + plan.extractStartSec;
+      // Wholly outside the audio, zero-length ones included (clamping would
+      // pin those to an edge instead of dropping them).
+      if (rawEnd < audioStart || rawStart > audioEnd) continue;
+      const start = clamp(rawStart);
+      const end = clamp(rawEnd);
+      if (end <= start && rawEnd > rawStart) continue;
       const centre = (start + end) / 2;
       if (centre < plan.keepStartSec || centre >= plan.keepEndSec) continue;
       const text = s.text.trim();
-      if (text) kept.push({ start, end, text });
+      if (!text) continue;
+      // Shift words onto the recording's timeline exactly like the segment, and clamp them to the piece's audio.
+      const words = s.words
+        ?.map((w) => ({ start: clamp(w.start + plan.extractStartSec), end: clamp(Math.max(w.end, w.start) + plan.extractStartSec), text: w.text.trim() }))
+        .filter((w) => w.text);
+      kept.push({
+        start,
+        end,
+        text,
+        ...(s.speaker !== undefined ? { speaker: s.speaker } : {}),
+        ...(words && words.length > 0 ? { words } : {}),
+      });
     }
   }
   kept.sort((a, b) => a.start - b.start || a.end - b.end);
@@ -189,7 +241,27 @@ export function mergePieces(pieces: PieceResult[]): TranscriptSegment[] {
     let startMs = Math.round(s.start * 1000);
     if (prev && startMs < prev.endMs) startMs = prev.endMs;
     const endMs = Math.max(Math.round(s.end * 1000), startMs);
-    out.push({ startMs, endMs, text: s.text });
+    const segment: TranscriptSegment = { startMs, endMs, text: s.text, ...(s.speaker !== undefined ? { speaker: s.speaker } : {}) };
+    if (s.words) {
+      const words = wordsOnTimeline(s.words, startMs, endMs);
+      if (words.length > 0) segment.words = words;
+    }
+    out.push(segment);
+  }
+  return out;
+}
+
+/** A segment's words in ms, kept in order and inside the segment's [startMs, endMs]. */
+function wordsOnTimeline(words: TimedWord[], startMs: number, endMs: number): TranscriptWord[] {
+  const out: TranscriptWord[] = [];
+  let from = startMs;
+  for (const w of words) {
+    const text = w.text.trim();
+    if (!text) continue;
+    const wordStart = Math.min(Math.max(Math.round(w.start * 1000), from), endMs);
+    const wordEnd = Math.min(Math.max(Math.round(w.end * 1000), wordStart), endMs);
+    out.push({ startMs: wordStart, endMs: wordEnd, text });
+    from = wordStart;
   }
   return out;
 }
@@ -210,7 +282,9 @@ const TOKEN_TAIL_SEC = 0.4;
 export function groupTokensIntoSegments(tokens: string[], timestamps: number[]): RelativeSegment[] {
   const segs: RelativeSegment[] = [];
   let cur: string[] = [];
-  let segStart = timestamps[0] ?? 0;
+  const finiteOr = (value: number | undefined, fallback: number) =>
+    typeof value === "number" && Number.isFinite(value) ? value : fallback;
+  let segStart = finiteOr(timestamps[0], 0);
   let prev = segStart;
   const flush = () => {
     const text = cur.join("").replace(/\s+/g, " ").trim();
@@ -219,7 +293,8 @@ export function groupTokensIntoSegments(tokens: string[], timestamps: number[]):
   };
   for (let i = 0; i < tokens.length; i++) {
     const token = tokens[i];
-    const t = typeof timestamps[i] === "number" && Number.isFinite(timestamps[i]) ? timestamps[i] : prev;
+    if (cur.length === 0 && !token.trim()) continue;
+    const t = finiteOr(timestamps[i], prev);
     if (cur.length > 0 && !/[\p{L}\p{N}]/u.test(token)) {
       cur.push(token);
       continue;
@@ -257,10 +332,13 @@ export function tokensInCore(plan: ChunkPlan, tokens: string[], timestamps: numb
   return out;
 }
 
-/** Segments that are already on the recording's timeline (seconds) as sorted, non-overlapping ms segments. */
-export function toTimeline(segments: RelativeSegment[]): TranscriptSegment[] {
+/**
+ * Segments that are already on the recording's timeline (seconds) as sorted,
+ * non-overlapping ms segments, clamped to [0, totalSec].
+ */
+export function toTimeline(segments: RelativeSegment[], totalSec = Infinity): TranscriptSegment[] {
   return mergePieces([
-    { plan: { index: 0, extractStartSec: 0, extractDurSec: Infinity, keepStartSec: -Infinity, keepEndSec: Infinity, hardCut: false }, segments },
+    { plan: { index: 0, extractStartSec: 0, extractDurSec: totalSec, keepStartSec: -Infinity, keepEndSec: Infinity, hardCut: false }, segments },
   ]);
 }
 
@@ -269,32 +347,99 @@ export interface TimedWord {
   start: number;
   end: number;
   text: string;
+  speaker?: string;
+  /** Literal whitespace supplied before this token. An empty string means adjacent. */
+  separatorBefore?: string;
 }
 
-const SENTENCE_END = /[.!?。！？]["')\]]*$/;
+const SENTENCE_END = /[.!?…。！？]["'’”)\]}」』）]?$/;
+
+// Providers use both ISO 639-1 and 639-3, sometimes with a region or script subtag.
+const UNSPACED_LANGUAGE = /^(?:ja|jpn|zh|zho|chi|cmn|yue|th|tha|lo|lao|km|khm|my|mya|bur)(?:[-_]|$)/i;
+
+/** Recover only whitespace: every timed word must match the display text in order. */
+function wordsWithTranscriptSpacing(words: TimedWord[], text: string): TimedWord[] | undefined {
+  const aligned: TimedWord[] = [];
+  let offset = 0;
+  for (const word of words) {
+    const token = word.text.trim();
+    if (!token) continue;
+    const gap = offset;
+    while (offset < text.length && /\s/.test(text[offset])) offset++;
+    if (!text.startsWith(token, offset)) return undefined;
+    aligned.push({ ...word, text: token, separatorBefore: text.slice(gap, offset) });
+    offset += token.length;
+  }
+  return text.slice(offset).trim() ? undefined : aligned;
+}
+
+const LATIN_END = /[\p{Script=Latin}\d]\p{M}*[,.;:!?]*$/u;
+const LATIN_START = /^[\p{Script=Latin}\d]/u;
+const SINGLE_LETTER_OR_DIGIT = /^[\p{Script=Latin}\d]$/u;
+
+type WordJoiner = string | ((previous: TimedWord, next: TimedWord) => string);
+
+/** Bare tokens can be Latin words ("GitHub Actions") or individual characters ("80%"). */
+function unspacedSeparator(previous: TimedWord, next: TimedWord): string {
+  if (next.separatorBefore !== undefined) return next.separatorBefore;
+  if (SINGLE_LETTER_OR_DIGIT.test(previous.text) && SINGLE_LETTER_OR_DIGIT.test(next.text)) return "";
+  return LATIN_END.test(previous.text) && LATIN_START.test(next.text) ? " " : "";
+}
+
+/** In unspaced scripts, use a matching display transcript or the separators carried by the tokens. */
+export function groupWordsForLanguage(words: TimedWord[], language?: string | null, transcript?: string | null): RelativeSegment[] {
+  if (!UNSPACED_LANGUAGE.test(language?.trim() ?? "")) return groupWordsIntoSegments(words);
+  const aligned = transcript ? wordsWithTranscriptSpacing(words, transcript) : undefined;
+  return groupWordsIntoSegments(aligned ?? words, unspacedSeparator);
+}
 
 /**
- * Group words into readable segments: break at a sentence end once a segment
- * has a few seconds in it, at a long pause, or once it runs too long.
+ * Group words into readable segments: break at a speaker change, at a sentence
+ * end once a segment has a few seconds in it, at a long pause, or once it runs
+ * too long.
  */
-export function groupWordsIntoSegments(words: TimedWord[], joiner = " "): RelativeSegment[] {
+export function groupWordsIntoSegments(words: TimedWord[], joiner: WordJoiner = " "): RelativeSegment[] {
   const segs: RelativeSegment[] = [];
   let cur: TimedWord[] = [];
+  let curSpeaker: string | undefined;
   const flush = () => {
     if (cur.length === 0) return;
-    const text = cur
-      .map((w) => w.text.trim())
-      .filter(Boolean)
-      .join(joiner)
-      .replace(/\s+([,.!?;:])/g, "$1")
-      .trim();
-    if (text) segs.push({ start: cur[0].start, end: Math.max(cur[cur.length - 1].end, cur[0].start), text });
+    const words = cur.map((w) => ({ start: w.start, end: Math.max(w.end, w.start), text: w.text.trim() })).filter((w) => w.text);
+    const joined =
+      typeof joiner === "string"
+        ? cur
+            .map((w) => w.text.trim())
+            .filter(Boolean)
+            .join(joiner)
+            // Punctuation sent as its own word ("Yes" ",") joins the word before it.
+            // A word that only starts with a dot (".env", ".NET", ".5") keeps its space.
+            .replace(/\s+([,.!?;:]+)(?=\s|$)/g, "$1")
+        : cur.map((w, i) => (i ? joiner(cur[i - 1], w) : "") + w.text).join("");
+    const text = joined.trim();
+    if (text) {
+      segs.push({
+        start: cur[0].start,
+        end: Math.max(cur[cur.length - 1].end, cur[0].start),
+        text,
+        ...(curSpeaker !== undefined ? { speaker: curSpeaker } : {}),
+        words,
+      });
+    }
     cur = [];
+    curSpeaker = undefined;
   };
   for (const w of words) {
     if (!w.text.trim()) continue;
     const last = cur[cur.length - 1];
-    if (last && (w.start - last.end > SEGMENT_GAP_SEC || w.end - cur[0].start > SEGMENT_MAX_SEC)) flush();
+    if (
+      last &&
+      (w.start - last.end > SEGMENT_GAP_SEC ||
+        w.end - cur[0].start > SEGMENT_MAX_SEC ||
+        w.speaker !== curSpeaker)
+    ) {
+      flush();
+    }
+    curSpeaker = w.speaker;
     cur.push(w);
     if (SENTENCE_END.test(w.text.trim()) && w.end - cur[0].start >= 3) flush();
   }

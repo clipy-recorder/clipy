@@ -13,6 +13,9 @@ use clipy_local_moments::PlannerError;
 /// File name of the record, in the recording's folder.
 pub const FILE: &str = "disclosure.json";
 
+/// Fixed introduction before the per-recording statement in the AREC.
+pub const BOUNDARY_INTRO: &str = "Resolve relative paths against this document's directory. Inspect referenced local JPEGs directly. Moments combine deterministic interaction evidence (Flare highlights, pen drawings, clicks, pointer rests) with transcript-grounded picks; reasons use text and interactions only, not visual analysis.";
+
 /// AREC status when every local step finished but moment selection did not.
 /// In the local edition the rules always answer, so this is only reached
 /// when something unexpected failed.
@@ -73,6 +76,10 @@ pub struct Disclosure {
     /// bounded sample of pointer and key events.
     #[serde(default)]
     pub text: Vec<Recipient>,
+    /// Model providers that received the meeting transcript (who said what)
+    /// to write meeting notes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<Recipient>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spoken: Option<SpokenOutcome>,
 }
@@ -102,6 +109,14 @@ impl Disclosure {
     pub fn add_text(&mut self, recipient: Recipient) {
         if !self.text.contains(&recipient) {
             self.text.push(recipient);
+        }
+    }
+
+    /// Record that the meeting transcript is about to go to `recipient` for
+    /// meeting notes.
+    pub fn add_notes(&mut self, recipient: Recipient) {
+        if !self.notes.contains(&recipient) {
+            self.notes.push(recipient);
         }
     }
 
@@ -137,7 +152,26 @@ impl Disclosure {
                 list(&on_device)
             ));
         }
-        if self.audio.is_empty() && remote.is_empty() {
+        let notes_remote: Vec<&Recipient> = self
+            .notes
+            .iter()
+            .filter(|r| !r.is_this_computer())
+            .collect();
+        let notes_here: Vec<&Recipient> =
+            self.notes.iter().filter(|r| r.is_this_computer()).collect();
+        if !notes_remote.is_empty() {
+            out.push_str(&format!(
+                " The meeting transcript, with speaker names, was sent to {} to write meeting notes.",
+                list(&notes_remote)
+            ));
+        }
+        if !notes_here.is_empty() {
+            out.push_str(&format!(
+                " A model running on this computer, {}, read the meeting transcript to write meeting notes.",
+                list(&notes_here)
+            ));
+        }
+        if self.audio.is_empty() && remote.is_empty() && notes_remote.is_empty() {
             out.push_str(" Nothing from this recording left this computer.");
         }
         out
@@ -232,16 +266,37 @@ pub fn transcribing_message(device: &str, plan: &TranscriptionPlan) -> String {
 /// Rewrites the evidence-boundary statement in an AREC that is already on
 /// disk, so a reader never sees less than what was sent: an agent reading the
 /// handoff file while a request is in flight, or after the app was killed
-/// during one. `None` means the document does not carry `before`, and the
+/// during one. `None` means the generated statement could not be identified. The
 /// caller must not send until it can be corrected.
 pub fn refresh_boundary(doc: &str, before: &str, after: &str) -> Option<String> {
     if before == after {
         return Some(doc.to_string());
     }
-    if before.is_empty() || !doc.contains(before) {
+    if before.is_empty() {
         return None;
     }
-    Some(doc.replace(before, after))
+
+    const HEADING: &str = "## Evidence boundaries";
+    let mut lines = doc.split_inclusive('\n');
+    let mut offset = 0;
+    for line in lines.by_ref() {
+        offset += line.len();
+        if line.lines().next() == Some(HEADING) {
+            break;
+        }
+    }
+    let blank = lines.next()?;
+    let paragraph = lines.next()?.lines().next()?;
+    if !matches!(blank, "\n" | "\r\n")
+        || paragraph.strip_prefix(BOUNDARY_INTRO)?.strip_prefix(' ')? != before
+        || lines.any(|line| line.lines().next() == Some(HEADING))
+    {
+        return None;
+    }
+    let start = offset + blank.len() + paragraph.len() - before.len();
+    let mut updated = doc.to_owned();
+    updated.replace_range(start..start + before.len(), after);
+    Some(updated)
 }
 
 #[cfg(test)]
@@ -285,6 +340,33 @@ mod tests {
             "Video, audio and screenshots stay on this PC. The transcript text, click labels and a bounded sample of pointer and key events were sent to OpenRouter (openrouter.ai) to pick spoken moments."
         );
         assert_house_style(&text);
+    }
+
+    #[test]
+    fn meeting_notes_recipients_are_named_with_what_they_received() {
+        let mut d = Disclosure::default();
+        d.add_notes(r("Ollama", "localhost"));
+        let text = d.evidence_boundary("Mac");
+        assert!(text.contains(" A model running on this computer, Ollama (localhost), read the meeting transcript to write meeting notes."));
+        assert!(text.ends_with("Nothing from this recording left this computer."));
+        assert_house_style(&text);
+        d.add_notes(r("OpenAI", "api.openai.com"));
+        d.add_notes(r("OpenAI", "api.openai.com"));
+        let text = d.evidence_boundary("Mac");
+        assert!(text.contains(" The meeting transcript, with speaker names, was sent to OpenAI (api.openai.com) to write meeting notes."));
+        assert!(!text.contains("Nothing from this recording left"));
+        assert_house_style(&text);
+        let back = Disclosure::from_bytes(Some(&d.to_bytes()));
+        assert_eq!(back, d);
+    }
+
+    #[test]
+    fn an_old_record_without_notes_still_reads() {
+        let d = Disclosure::from_bytes(Some(br#"{"audio":[],"text":[]}"#));
+        assert!(d.notes.is_empty());
+        assert!(!String::from_utf8(Disclosure::default().to_bytes())
+            .unwrap()
+            .contains("notes"));
     }
 
     #[test]
@@ -409,9 +491,29 @@ mod tests {
     }
 
     #[test]
+    fn refresh_preserves_recorded_copies_of_the_disclosure() {
+        let mut disclosure = Disclosure::default();
+        let before = disclosure.evidence_boundary("PC");
+        disclosure.add_text(r("Example", "provider.example"));
+        let after = disclosure.evidence_boundary("PC");
+        let render = |statement: &str| {
+            format!(
+                "# Local recording\n\n## Metadata\n\n- Description (stated by the recorder): {before}\n\n\
+                 ## Evidence boundaries\n\n{BOUNDARY_INTRO} {statement}\n\n\
+                 ## Transcript\n\n> 0–1000 ms: {before}\n\n"
+            )
+        };
+        for newline in ["\n", "\r\n"] {
+            let doc = render(&before).replace('\n', newline);
+            let expected = render(&after).replace('\n', newline);
+            assert_eq!(refresh_boundary(&doc, &before, &after), Some(expected));
+        }
+    }
+
+    #[test]
     fn refresh_boundary_replaces_the_statement_in_place() {
-        let doc = "# Local recording\n\n## Evidence boundaries\n\nIntro. OLD STATEMENT\n\n## Transcript\n";
-        let out = refresh_boundary(doc, "OLD STATEMENT", "NEW STATEMENT").unwrap();
+        let doc = format!("# Local recording\n\n## Evidence boundaries\n\n{BOUNDARY_INTRO} OLD STATEMENT\n\n## Transcript\n");
+        let out = refresh_boundary(&doc, "OLD STATEMENT", "NEW STATEMENT").unwrap();
         assert_eq!(out, doc.replace("OLD STATEMENT", "NEW STATEMENT"));
         assert!(!out.contains("OLD STATEMENT"));
     }
@@ -420,6 +522,26 @@ mod tests {
     fn refresh_boundary_refuses_a_document_without_the_old_statement() {
         assert_eq!(refresh_boundary("no statement here", "OLD", "NEW"), None);
         assert_eq!(refresh_boundary("anything", "", "NEW"), None);
+        let doc = format!("- Description (stated by the recorder): OLD\n\n## Evidence boundaries\n\n{BOUNDARY_INTRO} DIFFERENT\n\n## Transcript\n\n> 0–1000 ms: OLD\n");
+        assert_eq!(refresh_boundary(&doc, "OLD", "NEW"), None);
+    }
+
+    #[test]
+    fn refresh_boundary_refuses_an_ambiguous_heading() {
+        let section = format!("## Evidence boundaries\n\n{BOUNDARY_INTRO} OLD\n\n");
+        assert_eq!(refresh_boundary(&section.repeat(2), "OLD", "NEW"), None);
+    }
+
+    #[test]
+    fn refresh_boundary_requires_the_expected_generated_paragraph() {
+        for paragraph in [
+            "The recorder said OLD".to_string(),
+            format!("{BOUNDARY_INTRO} OLD with extra text"),
+            format!("{BOUNDARY_INTRO} DIFFERENT\n\nOLD"),
+        ] {
+            let doc = format!("## Evidence boundaries\n\n{paragraph}\n");
+            assert_eq!(refresh_boundary(&doc, "OLD", "NEW"), None);
+        }
     }
 
     #[test]
