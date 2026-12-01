@@ -101,7 +101,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        crate: [clipy-local-edition, clipy-local-moments, clipy-local-stt]
+        crate: [clipy-local-edition, clipy-local-meetings, clipy-local-moments, clipy-local-stt]
     defaults:
       run:
         working-directory: desktop/src-tauri/crates/${{ matrix.crate }}
@@ -194,6 +194,7 @@ jobs:
       - name: Local crates
         run: |
           (cd src-tauri/crates/clipy-local-edition && cargo test --locked)
+          (cd src-tauri/crates/clipy-local-meetings && cargo test --locked)
           (cd src-tauri/crates/clipy-local-moments && cargo test --locked)
           # Without its on-device engine: the macOS app uses Apple Speech, and
           # the engine's build script would download an unchecked archive.
@@ -354,6 +355,10 @@ jobs:
 
       - name: Test clipy-local-edition
         working-directory: desktop/src-tauri/crates/clipy-local-edition
+        run: cargo test --locked
+
+      - name: Test clipy-local-meetings
+        working-directory: desktop/src-tauri/crates/clipy-local-meetings
         run: cargo test --locked
 
       - name: Test clipy-local-moments

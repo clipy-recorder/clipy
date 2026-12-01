@@ -132,6 +132,13 @@ export default function LocalModePanel({ signedIn, listAll = false, onRetentionD
     try { await invoke(command, row ? { id: row.id } : undefined); }
     catch (err) { setActionError(String(err)); }
   };
+  // The library window shows it beside every other recording; the
+  // single-recording viewer is the fallback if that window cannot open.
+  const openInLibrary = async (row: LocalRecording) => {
+    setActionError(null);
+    try { await invoke("show_local_library", { id: row.id }); }
+    catch { await action("show_local_viewer", row); }
+  };
   const copyPath = async (path: string) => {
     setActionError(null);
     try { await writeText(path); setCopiedPath(path); }
@@ -258,7 +265,7 @@ export default function LocalModePanel({ signedIn, listAll = false, onRetentionD
         {row.stage !== "ready" && <p className="mt-1 text-ink-secondary">{row.stage === "failed" ? row.message : t("preparing")}</p>}
         <div className="mt-2 flex flex-wrap items-center gap-3">
           {row.arec_path && <button type="button" className="rounded-sm bg-row-hover px-2 py-1 font-semibold text-ink-text" onClick={() => void copyPath(row.arec_path!)}>{copiedPath === row.arec_path ? t("pathCopied") : t("copyArecPath")}</button>}
-          <button type="button" className="text-flash-600" onClick={() => void action("show_local_viewer", row)}>{t("open")}</button>
+          <button type="button" className="text-flash-600" onClick={() => void openInLibrary(row)}>{t("open")}</button>
           <button type="button" className="text-flash-600" onClick={() => void action("open_local_recording", row)}>{isWindows ? t("showInExplorer") : t("showInFinder")}</button>
           {canRename && !isRenaming && <button type="button" data-focus-key={`${row.id}:rename`} className="text-flash-600" onClick={() => startRename(row)}>{t("rename")}</button>}
           {row.stage === "failed" && (LOCAL_EDITION || signedIn) && <button type="button" className="text-flash-600" onClick={() => void action("retry_local_recording", row)}>{t("retry")}</button>}

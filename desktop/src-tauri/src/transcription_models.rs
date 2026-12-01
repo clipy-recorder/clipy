@@ -1288,6 +1288,11 @@ mod imp {
         // Start the network path monitor now, so the first decision has
         // macOS's answer.
         let _ = network();
+        // Each launch gets fresh attempts: a run of failures (a flaky
+        // network, a hotspot) must not stop it for good.
+        if load_record(&app).failures > 0 {
+            update_record(&app, |record| record.failures = 0);
+        }
         tauri::async_runtime::spawn(auto_loop(app));
     }
 

@@ -2122,6 +2122,8 @@ export interface LocalFrameDto {
 
 export interface LocalRecordingDto {
   id: string;
+  /** The title an agent gave at start, or the name the user gave it. */
+  title?: string | null;
   directory: string;
   videoPath: string;
   arecPath: string;
@@ -2129,7 +2131,6 @@ export interface LocalRecordingDto {
   recordedAtMs: number;
   stage: string;
   message: string;
-  title?: string | null;
   segments: LocalTranscriptSegmentDto[];
   transcriptGaps: string[];
   frames: LocalFrameDto[];
@@ -2163,6 +2164,56 @@ export function showLocalViewer(id: string): Promise<void> {
 
 export function revealLocalRecordingFile(path: string): Promise<void> {
   return invoke<void>("reveal_local_recording_file", { path });
+}
+
+/** One row of the Local library window (`list_local_library`). */
+export interface LocalLibraryRowDto {
+  id: string;
+  stage: string;
+  message: string;
+  updatedAtMs: number;
+  bytes: number;
+  kept: boolean;
+  expiresAtMs: number | null;
+  arecPath: string | null;
+  videoPath: string | null;
+  durationMs: number;
+  title: string | null;
+  preview: string | null;
+  thumbnailPath: string | null;
+  momentCount: number;
+  /** Stop sealed the video; until then it is still growing. */
+  sealed: boolean;
+  origin: "agent" | "talk" | "user";
+}
+
+export interface SavedFileDto {
+  path: string;
+  bytes: number;
+}
+
+export function listLocalLibrary(): Promise<LocalLibraryRowDto[]> {
+  return invoke<LocalLibraryRowDto[]>("list_local_library");
+}
+
+/** Opens (or focuses) the Local library window, on `id` when given. */
+export function showLocalLibrary(id?: string): Promise<void> {
+  return invoke<void>("show_local_library", { id: id ?? null });
+}
+
+/** Save video…: `null` when the save dialog was cancelled. */
+export function saveLocalRecordingVideo(id: string, name: string): Promise<SavedFileDto | null> {
+  return invoke<SavedFileDto | null>("save_local_recording_video", { id, name });
+}
+
+/** Export as ZIP…: `null` when the save dialog was cancelled. */
+export function exportLocalRecordingZip(id: string, name: string): Promise<SavedFileDto | null> {
+  return invoke<SavedFileDto | null>("export_local_recording_zip", { id, name });
+}
+
+/** The library window was asked to show a recording while already open. */
+export function onLocalLibrarySelect(handler: (id: string) => void): Promise<UnlistenFn> {
+  return listenIfAvailable<string>("local-library:select", (event) => handler(String(event.payload)));
 }
 
 /** The dictation pill (Dictate key): listening while the key is held,
@@ -2280,4 +2331,163 @@ export function onSettingsWindowReply(handler: (reply: SettingsWindowReplyDto) =
 /** Window: Rust asks it to show a tab (the window was already open). */
 export function onSettingsWindowTab(handler: (tab: string) => void): Promise<UnlistenFn> {
   return listenIfAvailable<string>("settings-window:tab", (event) => handler(String(event.payload)));
+}
+
+// ---------------------------------------------------------------------------
+// Meeting notes (src-tauri/src/meetings). A local recording that captured the
+// call (system audio) with meeting notes on gets a transcript of who said
+// what and notes written by the user's own model provider.
+// ---------------------------------------------------------------------------
+
+export interface MeetingSpeakerDto {
+  id: string;
+  name?: string;
+  suggestedName?: string;
+  isSelf: boolean;
+}
+
+export interface MeetingUtteranceDto {
+  startMs: number;
+  endMs: number;
+  speaker: string;
+  text: string;
+}
+
+export interface MeetingActionItemDto {
+  owner?: string;
+  task: string;
+  due?: string;
+  done: boolean;
+}
+
+export interface MeetingSourceDto {
+  line: number;
+  startMs: number;
+  endMs: number;
+  first: number;
+  last: number;
+}
+
+export interface MeetingNotesDto {
+  markdown: string;
+  title?: string;
+  decisions: string[];
+  actionItems: MeetingActionItemDto[];
+  sources: MeetingSourceDto[];
+  writtenBy: string;
+  writtenAtMs: number;
+}
+
+export type MeetingNotesState =
+  | { state: "none" }
+  | { state: "writing" }
+  | { state: "ready" }
+  | { state: "failed"; message: string };
+
+export interface MeetingDocDto {
+  version: number;
+  title?: string;
+  app?: string;
+  durationMs: number;
+  speakers: MeetingSpeakerDto[];
+  utterances: MeetingUtteranceDto[];
+  echoDropped: number;
+  voicesSplit: boolean;
+  notes?: MeetingNotesDto;
+  notesState: MeetingNotesState;
+}
+
+export interface MeetingStatusDto {
+  /** `transcribing`, `voices`, `writing`, `ready` or `failed`. */
+  stage: string;
+  message: string;
+}
+
+export interface MeetingNoteLineDto {
+  text: string;
+  action: number | null;
+  done: boolean;
+}
+
+export interface MeetingDto {
+  meeting: MeetingDocDto | null;
+  status: MeetingStatusDto | null;
+  /** The notes' lines in order; `meeting.notes.sources[].line` indexes this.
+   * `action` is the line's index among the action items (what
+   * `setMeetingActionDone` takes), decided on the Rust side only. */
+  noteLines: MeetingNoteLineDto[];
+  /** True while the meeting is being worked on or waits its turn. */
+  running: boolean;
+  notesPath: string | null;
+}
+
+export interface MeetingSettingsDto {
+  supported: boolean;
+  enabled: boolean;
+  offerOnCall: boolean;
+  voices: { installed: boolean; downloading: boolean; sizeBytes: number; error: string | null } | null;
+  transcriptionModel: string | null;
+  notesWriter: string | null;
+  notesWriterProblem: string | null;
+}
+
+export interface MeetingOfferDto {
+  appKey: string;
+  appName: string;
+  browser: boolean;
+}
+
+export function getMeetingSettings(): Promise<MeetingSettingsDto> {
+  return invoke<MeetingSettingsDto>("get_meeting_settings");
+}
+
+export function setMeetingSettings(enabled: boolean, offerOnCall: boolean): Promise<MeetingSettingsDto> {
+  return invoke<MeetingSettingsDto>("set_meeting_settings", { enabled, offerOnCall });
+}
+
+export function getMeeting(id: string): Promise<MeetingDto | null> {
+  return invoke<MeetingDto | null>("get_meeting", { id });
+}
+
+export function renameMeetingSpeaker(id: string, speaker: string, name: string): Promise<MeetingDto | null> {
+  return invoke<MeetingDto | null>("rename_meeting_speaker", { id, speaker, name });
+}
+
+export function setMeetingActionDone(id: string, index: number, done: boolean): Promise<MeetingDto | null> {
+  return invoke<MeetingDto | null>("set_meeting_action_done", { id, index, done });
+}
+
+/** Writes the notes again; `transcript` also redoes the transcript. */
+export function redoMeeting(id: string, transcript: boolean): Promise<void> {
+  return invoke<void>("redo_meeting", { id, transcript });
+}
+
+export function meetingMarkdown(id: string): Promise<string> {
+  return invoke<string>("meeting_markdown", { id });
+}
+
+export function getMeetingOffer(): Promise<MeetingOfferDto | null> {
+  return invoke<MeetingOfferDto | null>("get_meeting_offer");
+}
+
+export function answerMeetingOffer(record: boolean): Promise<void> {
+  return invoke<void>("answer_meeting_offer", { record });
+}
+
+/** The payload is the recording id whose meeting changed. */
+export function onMeetingUpdated(handler: (id: string) => void): Promise<UnlistenFn> {
+  return listenIfAvailable<string>("meeting-updated", (event) => handler(event.payload));
+}
+
+export function onMeetingOffer(handler: (offer: MeetingOfferDto | null) => void): Promise<UnlistenFn> {
+  return listenIfAvailable<MeetingOfferDto | null>("meeting-offer", (event) => handler(event.payload));
+}
+
+export function onMeetingVoicesProgress(
+  handler: (progress: { fraction: number; state: "downloading" | "installed" | "failed" }) => void,
+): Promise<UnlistenFn> {
+  return listenIfAvailable<{ fraction: number; state: "downloading" | "installed" | "failed" }>(
+    "meeting-voices-progress",
+    (event) => handler(event.payload),
+  );
 }

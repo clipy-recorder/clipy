@@ -46,6 +46,9 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "fs", "io-util", "process", "time", "net"] }
 anyhow = "1"
+# Local library "Export as ZIP". Stored entries only, so no compression
+# features: the same build of the crate the updater already pulls in.
+zip = { version = "4.6", default-features = false }
 thiserror = "2"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
@@ -93,6 +96,10 @@ tauri-plugin-global-shortcut = "2"
 # the official app's dependency graph.
 clipy-local-moments = { path = "crates/clipy-local-moments", optional = true }
 clipy-local-edition = { path = "crates/clipy-local-edition", optional = true }
+# Meeting notes: the meeting tracks, who said what, the notes prompt and the
+# call detector. Pure Rust, no network (the notes request goes through
+# clipy-local-moments' client).
+clipy-local-meetings = { path = "crates/clipy-local-meetings" }
 
 # Only the native audio capture backends open cpal streams.
 [target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]

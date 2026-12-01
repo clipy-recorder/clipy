@@ -4421,6 +4421,13 @@ async fn start_capture<R: Runtime>(
     // macOS refuses to start without a requested mic, so a requested mic is
     // always a started one here.
     let pump_mic_started = mic.is_some();
+    let pump_meeting_tracks = crate::meetings::tracks_for_recording(
+        app,
+        file_path,
+        mode == crate::types::RecordingMode::Local,
+        mic_rx.is_some(),
+        system_audio_rx.is_some(),
+    );
     let pump_task: JoinHandle<Result<u64>> = tokio::spawn(async move {
         // Wall-clock anchor for both video + audio PTS. SCK delivers
         // CMSampleBuffers tagged with absolute mach time; we subtract
@@ -4449,8 +4456,9 @@ async fn start_capture<R: Runtime>(
             // silence instead of finishing with zero packets.
             encoder.enable_silence_prefill();
         }
-        let mut audio_mixer =
-            LiveAudioMixer::new(audio_sources)?.with_noise_suppression(pump_reduce_noise);
+        let mut audio_mixer = LiveAudioMixer::new(audio_sources)?
+            .with_noise_suppression(pump_reduce_noise)
+            .with_meeting_tracks(pump_meeting_tracks);
 
         let mut video_frames: u64 = 0;
         let mut system_audio_chunks: u64 = 0;
@@ -5686,6 +5694,9 @@ struct LiveAudioMixer {
     dropped_stale_frames: u64,
     peak_buffered_samples: usize,
     laggard_bypass_calls: u64,
+    /// The microphone and the call as separate tracks, for meeting notes
+    /// (`crate::meetings::tracks`). Fed every source block before mixing.
+    meeting_tracks: Option<crate::meetings::tracks::MeetingTracks>,
 }
 
 #[cfg(target_os = "macos")]
@@ -5743,7 +5754,17 @@ impl LiveAudioMixer {
             dropped_stale_frames: 0,
             peak_buffered_samples: 0,
             laggard_bypass_calls: 0,
+            meeting_tracks: None,
         })
+    }
+
+    /// Writes each source to its own meeting track as well (meeting notes on).
+    fn with_meeting_tracks(
+        mut self,
+        tracks: Option<crate::meetings::tracks::MeetingTracks>,
+    ) -> Self {
+        self.meeting_tracks = tracks;
+        self
     }
 
     /// Turns the microphone noise filter on for this recording.
@@ -5808,6 +5829,11 @@ impl LiveAudioMixer {
         let pts = frame
             .pts()
             .ok_or_else(|| anyhow!("mixed audio frame missing pts"))?;
+        if let Some(tracks) = self.meeting_tracks.as_mut() {
+            if let Some(side) = crate::meetings::tracks::Side::from_label(source_label) {
+                tracks.push(side, pts, &[frame.plane::<f32>(0), frame.plane::<f32>(1)]);
+            }
+        }
         let frame_end = pts + frame.samples() as i64;
         self.mark_source_seen(source_label, frame_end);
 
@@ -6543,9 +6569,17 @@ async fn start_capture<R: Runtime>(
     let pump_mic_started = mic.is_some() && mic_error.is_none();
     let pump_mic_error = mic_error;
     let pump_mic_reopen = mic.as_ref().map(|m| m.reopen_stats());
+    let pump_meeting_tracks = crate::meetings::tracks_for_recording(
+        app,
+        file_path,
+        mode == crate::types::RecordingMode::Local,
+        audio.include_mic,
+        loopback_rx.is_some(),
+    );
 
     let pump_task: JoinHandle<Result<u64>> = tokio::spawn(async move {
         let mut audio_mixer = WinLiveAudioMixer::new();
+        audio_mixer.meeting_tracks = pump_meeting_tracks;
         // Sized from the encoder config, NOT from whatever WGC happens to
         // deliver — WGC always delivers the monitor's native resolution.
         let mut video_scaler = WinVideoScaler::new(width, height);
@@ -8023,6 +8057,9 @@ struct WinLiveAudioMixer {
     buffer_start_pts: Option<i64>,
     /// Smallest PTS we've ever buffered; PTS arithmetic clamps to this.
     earliest_seen_pts: Option<i64>,
+    /// The microphone (slot 0) and the call (slot 1) as separate tracks, for
+    /// meeting notes (`crate::meetings::tracks`).
+    meeting_tracks: Option<crate::meetings::tracks::MeetingTracks>,
 }
 
 #[cfg(target_os = "windows")]
@@ -8037,6 +8074,7 @@ impl WinLiveAudioMixer {
             earliest_seen_pts: None,
             limiter_gain: 1.0,
             frontiers: [None, None],
+            meeting_tracks: None,
         }
     }
 
@@ -8118,6 +8156,14 @@ impl WinLiveAudioMixer {
         let pts = frame
             .pts()
             .ok_or_else(|| anyhow!("audio frame missing pts"))?;
+        if let Some(tracks) = self.meeting_tracks.as_mut() {
+            let side = if slot == 0 {
+                crate::meetings::tracks::Side::Mic
+            } else {
+                crate::meetings::tracks::Side::Call
+            };
+            tracks.push(side, pts, &[frame.plane::<f32>(0), frame.plane::<f32>(1)]);
+        }
 
         // First-write: anchor the buffer's PTS at the first frame's PTS.
         let buf_start = *self.buffer_start_pts.get_or_insert(pts);

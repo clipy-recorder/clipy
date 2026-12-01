@@ -16,6 +16,8 @@
 //!   user's own key.
 //! - [`download_model`] / [`model_status`]: nothing is downloaded unless the
 //!   caller asks, which the app does only after the user agrees.
+//! - [`diarize`]: who spoke when in one track (the call side of a meeting),
+//!   with the voice models from [`download_voices`].
 //!
 //! Every public call is blocking. Call it from a plain thread (or
 //! `spawn_blocking`), never from inside an async task: the HTTP client is
@@ -38,6 +40,7 @@ mod hotwords;
 mod local;
 pub mod models;
 pub mod providers;
+pub mod speakers;
 mod util;
 mod whisper_engine;
 
@@ -53,6 +56,7 @@ pub use models::{
     default_model_dir, download_model, model_status, remove_model, LocalModelId, ModelStatus,
 };
 pub use providers::{transcribe_with_provider, ProviderConfig};
+pub use speakers::{diarize, download_voices, remove_voices, voices_status, Turn};
 
 /// One spoken stretch, in milliseconds from the start of the recording.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

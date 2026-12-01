@@ -111,16 +111,28 @@ fn ultra_language(language: Option<&str>) -> bool {
         .is_some_and(|primary| primary != "en" && PARAKEET_V3_LANGUAGES.contains(&primary.as_str()))
 }
 
+/// Whether the Mac's language is known and none of the Parakeet models
+/// transcribe it (Hindi, Japanese, Chinese, Arabic and so on).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn beyond_parakeet(language: Option<&str>) -> bool {
+    primary_subtag(language).is_some_and(|primary| {
+        !primary.is_empty() && !PARAKEET_V3_LANGUAGES.contains(&primary.as_str())
+    })
+}
+
 /// The default model for this Mac, the one that downloads by itself, or
 /// `None` when only Apple Speech can run here. `language` is the Mac's
 /// first preferred language (`None` when unreadable, read as English).
-/// Parakeet on the Neural Engine where it runs (Ultra for v3's languages
-/// other than English, where the library knows it, else English v2), else
-/// the Parakeet 110M transducer, else Whisper small (a build with neither,
-/// which no release ships).
+/// Whisper small (about 99 languages) for a language no Parakeet model
+/// transcribes; otherwise Parakeet on the Neural Engine where it runs (Ultra
+/// for v3's languages other than English, where the library knows it, else
+/// English v2), else the Parakeet 110M transducer, else Whisper small (a
+/// build with neither, which no release ships).
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn recommended(engines: Engines, language: Option<&str>) -> Option<&'static str> {
-    if engines.neural_engine {
+    if engines.whisper_small && beyond_parakeet(language) {
+        Some(WHISPER_SMALL)
+    } else if engines.neural_engine {
         if engines.ultra && ultra_language(language) {
             Some(PARAKEET_ANE_ULTRA)
         } else {
@@ -299,16 +311,8 @@ mod tests {
                 "{language}"
             );
         }
-        // English, an unknown language and languages Parakeet does not
-        // transcribe keep v2.
-        for language in [
-            Some("en-GB"),
-            None,
-            Some(" "),
-            Some("hi-IN"),
-            Some("ja-JP"),
-            Some("zh-Hans-CN"),
-        ] {
+        // English and an unknown language keep v2.
+        for language in [Some("en-GB"), None, Some(" ")] {
             assert_eq!(
                 recommended(APPLE_SILICON, language),
                 Some(PARAKEET_ANE_EN),
@@ -317,6 +321,28 @@ mod tests {
         }
         // Without the Neural Engine nothing changes by language.
         assert_eq!(recommended(INTEL, Some("de-DE")), Some(ENGLISH_WORDS));
+    }
+
+    #[test]
+    fn languages_parakeet_does_not_transcribe_default_to_whisper_small() {
+        for language in ["hi-IN", "ja-JP", "zh-Hans-CN", "ar", "ko-KR"] {
+            for engines in [APPLE_SILICON, INTEL] {
+                assert_eq!(
+                    recommended(engines, Some(language)),
+                    Some(WHISPER_SMALL),
+                    "{language}"
+                );
+            }
+        }
+        // A build without Whisper small keeps its usual default.
+        let no_whisper_small = Engines {
+            whisper_small: false,
+            ..APPLE_SILICON
+        };
+        assert_eq!(
+            recommended(no_whisper_small, Some("ja-JP")),
+            Some(PARAKEET_ANE_EN)
+        );
     }
 
     #[test]

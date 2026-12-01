@@ -348,7 +348,7 @@ pub fn model_file_paths(model: LocalModelId, dir: &Path) -> Vec<(&'static str, P
     spec_file_paths(model.spec(), dir)
 }
 
-fn spec_file_paths(spec: &LocalModel, dir: &Path) -> Vec<(&'static str, PathBuf)> {
+pub(crate) fn spec_file_paths(spec: &LocalModel, dir: &Path) -> Vec<(&'static str, PathBuf)> {
     let mut out = Vec::new();
     for f in spec.files {
         match f.archive {
@@ -373,7 +373,7 @@ pub fn model_status(model: LocalModelId, root: Option<&Path>) -> ModelStatus {
     spec_status(model.spec(), root)
 }
 
-fn spec_status(spec: &LocalModel, root: Option<&Path>) -> ModelStatus {
+pub(crate) fn spec_status(spec: &LocalModel, root: Option<&Path>) -> ModelStatus {
     let root = root
         .map(Path::to_path_buf)
         .unwrap_or_else(default_model_dir);

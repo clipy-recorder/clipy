@@ -4,6 +4,7 @@ import { formatBytes } from "../vendor/i18n/format";
 import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-shell";
 import { Icon, InlineSelect, Notice, SectionTitle, SettingRow } from "../components/recorder/ui";
+import { MeetingSettings } from "../components/recorder/MeetingSettings";
 import { LOCAL_PROJECT_URL } from "../lib/edition";
 import { useDesktopT, type DesktopT } from "../lib/messages";
 import { deviceName, isWindows } from "../lib/platform";
@@ -731,6 +732,7 @@ export function LocalPreferences({ version, onWhatsNew }: { version: string | nu
         <>
           <ModelProviderSection settings={settings} onSaved={setSettings} t={t} />
           <TranscriptionSection settings={settings} onSaved={setSettings} t={t} />
+          <MeetingSettings />
         </>
       ) : (
         <p role={loadError ? "alert" : "status"} className="px-5 py-3 text-[12px] text-ink-secondary">{loadError ?? t("local.preferences.loading")}</p>
