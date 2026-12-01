@@ -57,10 +57,19 @@ interface PointerAnchor {
     readonly confidence: number;
     readonly dwell: HoverDwell | null;
 }
-export function withClickedLabel(caption: string, label: string | null): string {
-    if (!label)
+const MAX_CAPTION_CHARS = 220;
+export function clickTargetPhrase(label: string | null, selector: string | null | undefined, room = MAX_CAPTION_CHARS): string | null {
+    const named = label ? `'${label}'` : null;
+    if (!selector)
+        return named;
+    const withSelector = named ? `${named} (${selector})` : selector;
+    return withSelector.length <= room ? withSelector : named;
+}
+export function withClickedLabel(caption: string, label: string | null, selector?: string | null): string {
+    const target = clickTargetPhrase(label, selector, MAX_CAPTION_CHARS - caption.length - ', clicked '.length);
+    if (!target)
         return caption;
-    return `${caption}, clicked '${label}'`.slice(0, 220);
+    return `${caption}, clicked ${target}`.slice(0, MAX_CAPTION_CHARS);
 }
 export function assignClicks(deixis: readonly PlannedMoment[], clicks: readonly ClickCluster[]): Map<number, ClickCluster> {
     const pairs: Array<{
@@ -217,11 +226,14 @@ function sayingSuffix(narration: string): string {
         ? `, while saying: "${narration.slice(0, 110)}${narration.length > 110 ? '…' : ''}"`
         : ' (no narration at this moment)';
 }
+function flareFrameMs(flare: FlareSpan, durationMs: number): number {
+    return Math.round(Math.min(Math.max(flare.startMs, flare.endMs - FLARE_TRAIL_LEAD_MS), durationMs));
+}
 function flarePosition(moves: readonly CursorMove[], atMs: number): {
     readonly x: number;
     readonly y: number;
 } | null {
-    return cursorPositionAt(moves, atMs, FLARE_SAMPLE_MAX_GAP_MS) ?? cursorPositionBefore(moves, atMs);
+    return cursorPositionBefore(moves, atMs);
 }
 export function fuseMoments(input: FuseInput): FusedMoment[] {
     const { deixis, clicks, moves, hovers, segments, durationMs, normalizeAt } = input;
@@ -257,7 +269,7 @@ export function fuseMoments(input: FuseInput): FusedMoment[] {
         }
         if (!best)
             return null;
-        const atMs = Math.max(best.startMs, best.endMs - FLARE_TRAIL_LEAD_MS);
+        const atMs = flareFrameMs(best, durationMs);
         const position = flarePosition(moves, atMs);
         if (!position)
             return null;
@@ -293,7 +305,7 @@ export function fuseMoments(input: FuseInput): FusedMoment[] {
             return {
                 tMs: cue.tMs,
                 source: 'fused',
-                caption: withClickedLabel(cue.caption, click.label),
+                caption: withClickedLabel(cue.caption, click.label, click.selector),
                 frameUrl: null,
                 cropUrl: null,
                 x: norm?.x ?? null,
@@ -368,7 +380,7 @@ export function fuseMoments(input: FuseInput): FusedMoment[] {
         .sort((a, b) => b.endMs - b.startMs - (a.endMs - a.startMs) || a.startMs - b.startMs)
         .slice(0, flareBudget);
     for (const flare of standaloneFlares) {
-        const atMs = Math.min(Math.max(flare.startMs, flare.endMs - FLARE_TRAIL_LEAD_MS), durationMs);
+        const atMs = flareFrameMs(flare, durationMs);
         const position = flarePosition(moves, atMs);
         if (!position)
             continue;
@@ -386,7 +398,7 @@ export function fuseMoments(input: FuseInput): FusedMoment[] {
             x: norm.x,
             y: norm.y,
             confidence: 0.75,
-            frameAtMs: Math.round(atMs),
+            frameAtMs: atMs,
             interaction: true,
         });
     }
@@ -413,20 +425,20 @@ export function fuseMoments(input: FuseInput): FusedMoment[] {
     const clickBudget = budgetFor(MAX_STANDALONE_CLICKS);
     const standaloneClicks = clicks
         .filter((click) => !usedClicks.has(click.tMs))
-        .sort((a, b) => b.count - a.count || a.tMs - b.tMs)
-        .slice(0, clickBudget);
-    for (const click of standaloneClicks) {
+        .flatMap((click) => {
         const norm = normalizeAt(click.x, click.y, click.tMs);
-        if (!norm)
-            continue;
-        const target = click.label ? `'${click.label}'` : 'here';
+        return norm ? [{ click, norm }] : [];
+    })
+        .sort((a, b) => b.click.count - a.click.count || a.click.tMs - b.click.tMs)
+        .slice(0, clickBudget);
+    for (const { click, norm } of standaloneClicks) {
+        const countText = click.count >= 2 ? ` ${click.count} times` : '';
+        const target = clickTargetPhrase(click.label, click.selector, MAX_CAPTION_CHARS - 'Clicks '.length - countText.length) ?? 'here';
         const saying = sayingSuffix(narrationAround(segments, click.tMs));
         moments.push({
             tMs: click.tMs,
             source: 'click',
-            caption: (click.count >= 2
-                ? `Clicks ${target} ${click.count} times${saying}`
-                : `Clicks ${target}${saying}`).slice(0, 220),
+            caption: `Clicks ${target}${countText}${saying}`.slice(0, MAX_CAPTION_CHARS),
             frameUrl: null,
             cropUrl: null,
             x: norm.x,

@@ -204,6 +204,55 @@ fn is_cloaked(hwnd: *mut std::ffi::c_void) -> bool {
     result.is_ok() && cloaked != 0
 }
 
+/// The part of a window the user can see, as `(left, top, right, bottom)` in
+/// virtual-desktop pixels.
+///
+/// `window_rect` is `GetWindowRect` (windows-capture's `Window::rect`), which
+/// since Windows 10 also counts the invisible resize borders DWM keeps around
+/// a standard window: about 7 to 9 px on the left, right and bottom, and on all
+/// four sides of a maximised window, whose rect then starts off the display. A
+/// crop taken from it recorded strips of whatever sat behind or below the
+/// window (other apps, the taskbar). DWM's extended frame bounds are the
+/// visible frame; `window_rect` stays the answer when DWM cannot give them.
+///
+/// DWM reports physical pixels whatever the caller's DPI awareness, while
+/// `GetWindowRect` is scaled for a caller that is not DPI aware. The frame is
+/// only used when it lies inside `window_rect`, which it always does when both
+/// are in the same units, so a unit mismatch keeps the old rect instead of
+/// cropping somewhere else.
+fn visible_window_rect(
+    hwnd: *mut std::ffi::c_void,
+    window_rect: (i32, i32, i32, i32),
+) -> (i32, i32, i32, i32) {
+    use windows::Win32::Foundation::{HWND, RECT};
+    use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS};
+
+    let mut frame = RECT::default();
+    // SAFETY: Category 8 — FFI contract. `hwnd` comes from the live
+    // enumeration, and the call writes at most one RECT into `frame`, whose
+    // size is passed alongside it.
+    let result = unsafe {
+        DwmGetWindowAttribute(
+            HWND(hwnd),
+            DWMWA_EXTENDED_FRAME_BOUNDS,
+            (&mut frame as *mut RECT).cast(),
+            std::mem::size_of::<RECT>() as u32,
+        )
+    };
+    let (left, top, right, bottom) = window_rect;
+    let inside = frame.left >= left
+        && frame.top >= top
+        && frame.right <= right
+        && frame.bottom <= bottom
+        && frame.right > frame.left
+        && frame.bottom > frame.top;
+    if result.is_ok() && inside {
+        (frame.left, frame.top, frame.right, frame.bottom)
+    } else {
+        window_rect
+    }
+}
+
 /// True for a minimised window. Its `GetWindowRect` is the parking rectangle
 /// Windows gives minimised windows, far off the virtual desktop, so no crop
 /// derived from it describes anything the user can see.
@@ -813,8 +862,12 @@ impl ScreenCapturer {
                         continue;
                     }
                     let Ok(rect) = window.rect() else { continue };
-                    let width = (rect.right - rect.left).max(0) as u32;
-                    let height = (rect.bottom - rect.top).max(0) as u32;
+                    let (left, top, right, bottom) = visible_window_rect(
+                        window.as_raw_hwnd(),
+                        (rect.left, rect.top, rect.right, rect.bottom),
+                    );
+                    let width = (right - left).max(0) as u32;
+                    let height = (bottom - top).max(0) as u32;
                     if width < 2 || height < 2 {
                         continue;
                     }
@@ -824,8 +877,8 @@ impl ScreenCapturer {
                         id,
                         app_name: window.process_name().unwrap_or_else(|_| "Unknown".into()),
                         title,
-                        x: rect.left as f64,
-                        y: rect.top as f64,
+                        x: left as f64,
+                        y: top as f64,
                         width,
                         height,
                     });
@@ -883,7 +936,10 @@ impl ScreenCapturer {
             // single-monitor setup with the display at the origin.
             let (monitor, monitor_origin) = monitor_for_window(hwnd)?;
             let crop = crop_for_window_on_monitor(
-                (rect.left, rect.top, rect.right, rect.bottom),
+                visible_window_rect(
+                    hwnd as *mut std::ffi::c_void,
+                    (rect.left, rect.top, rect.right, rect.bottom),
+                ),
                 monitor_origin,
                 &monitor,
             )?;
@@ -2002,6 +2058,118 @@ mod display_id_tests {
         let mut ids = DisplayIds::default();
         assert_eq!(ids.assign(&devices(&["A", ""])), vec![0, 1]);
         assert!(matches!(ids.current.get(&1), Some(DisplayKey::Index(1))));
+    }
+}
+
+#[cfg(all(test, target_os = "windows"))]
+mod visible_window_rect_tests {
+    use super::visible_window_rect;
+    use windows::core::w;
+    use windows::Win32::Foundation::{HWND, RECT};
+    use windows::Win32::UI::HiDpi::{
+        SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+        DPI_AWARENESS_CONTEXT_UNAWARE,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DestroyWindow, GetWindowRect, ShowWindow, SW_SHOWNOACTIVATE,
+        WINDOW_EX_STYLE, WS_OVERLAPPEDWINDOW,
+    };
+
+    /// The window's `GetWindowRect` and what `visible_window_rect` makes of it,
+    /// read with the thread at `awareness`.
+    fn rects_with(
+        awareness: windows::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT,
+    ) -> ((i32, i32, i32, i32), (i32, i32, i32, i32)) {
+        // SAFETY: changes only this test thread's DPI awareness, which it
+        // restores before returning.
+        let previous = unsafe { SetThreadDpiAwarenessContext(awareness) };
+        let hwnd = standard_window();
+        let mut outer = RECT::default();
+        // SAFETY: `hwnd` is the live window created above.
+        unsafe { GetWindowRect(hwnd, &mut outer) }.expect("GetWindowRect");
+        let outer = (outer.left, outer.top, outer.right, outer.bottom);
+        let visible = visible_window_rect(hwnd.0, outer);
+        // SAFETY: `hwnd` is the live window created above, and `previous` is
+        // the awareness this thread had.
+        unsafe {
+            let _ = DestroyWindow(hwnd);
+            SetThreadDpiAwarenessContext(previous);
+        }
+        (outer, visible)
+    }
+
+    /// A standard top-level window, as Notepad or a browser is, which DWM
+    /// gives invisible resize borders.
+    fn standard_window() -> HWND {
+        // SAFETY: Category 8 — FFI contract. "STATIC" is a system window
+        // class, every pointer argument is null or a static string, and the
+        // window is destroyed by the caller.
+        let hwnd = unsafe {
+            CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                w!("STATIC"),
+                w!("clipy visible frame test"),
+                WS_OVERLAPPEDWINDOW,
+                200,
+                150,
+                640,
+                480,
+                None,
+                None,
+                None,
+                None,
+            )
+        }
+        .expect("create a test window");
+        // SAFETY: `hwnd` was just created on this thread.
+        unsafe {
+            let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        }
+        hwnd
+    }
+
+    /// The app is per-monitor DPI aware (its window and display bounds are
+    /// physical pixels), so the test reads the rects the same way.
+    #[test]
+    fn a_standard_window_is_cropped_to_its_visible_frame() {
+        let (outer, visible) = rects_with(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        let (l, t, r, b) = visible;
+        assert!(
+            l >= outer.0 && t >= outer.1 && r <= outer.2 && b <= outer.3,
+            "visible {visible:?} must lie inside GetWindowRect {outer:?}"
+        );
+        // The invisible resize borders are left, right and bottom; the top
+        // edge is where the caption starts.
+        assert!(
+            l > outer.0 && r < outer.2 && b < outer.3,
+            "the invisible borders of {outer:?} must not be recorded, got {visible:?}"
+        );
+        assert_eq!(
+            t, outer.1,
+            "the caption is visible: {visible:?} vs {outer:?}"
+        );
+    }
+
+    /// A caller that is not DPI aware gets a scaled `GetWindowRect` but
+    /// physical DWM bounds; on a scaled display those disagree, and the rect
+    /// must then stay as it was rather than move.
+    #[test]
+    fn bounds_in_other_units_keep_the_window_rect() {
+        let (outer, visible) = rects_with(DPI_AWARENESS_CONTEXT_UNAWARE);
+        let (l, t, r, b) = visible;
+        assert!(
+            visible == outer || (l >= outer.0 && t >= outer.1 && r <= outer.2 && b <= outer.3),
+            "{visible:?} must be {outer:?} or inside it"
+        );
+    }
+
+    #[test]
+    fn without_a_window_the_given_rect_is_kept() {
+        let fallback = (10, 20, 300, 400);
+        assert_eq!(
+            visible_window_rect(std::ptr::null_mut(), fallback),
+            fallback
+        );
     }
 }
 

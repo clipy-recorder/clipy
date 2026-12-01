@@ -10,13 +10,13 @@ import { afterEach, describe, expect, it } from "vitest";
 import { extractAudio, ffmpegInput, readWavInfo, silenceThresholds } from "../src/audio.js";
 import { transcribe } from "../src/index.js";
 import { trimPieceToSpeech } from "../src/local.js";
-import { audioInputFor, piecesWithoutSpeech, type AudioInput } from "../src/providers/common.js";
+import { audioInputFor, pieceGap, piecesWithoutSpeech, type AudioInput } from "../src/providers/common.js";
 import { planChunks } from "../src/chunking.js";
 import { transcribeOpenAICompatible } from "../src/providers/openai.js";
-import { fakeServer, formData, json, tempDir, wavSeconds, type FakeServer } from "./helpers.js";
+import { ffmpeg, hasFfmpeg, fakeServer, formData, json, tempDir, wavSeconds, type FakeServer } from "./helpers.js";
 
 function ff(args: string[]) {
-  execFileSync("ffmpeg", ["-hide_banner", "-loglevel", "error", "-y", ...args]);
+  execFileSync(ffmpeg, ["-hide_banner", "-loglevel", "error", "-y", ...args]);
 }
 
 let server: FakeServer | null = null;
@@ -41,7 +41,7 @@ describe("silenceThresholds", () => {
 });
 
 describe("quiet speech", () => {
-  it("sends every piece holding quiet speech and reports the silent piece as a gap", async () => {
+  it.runIf(hasFfmpeg)("sends every piece holding quiet speech and reports the silent piece as a gap", async () => {
     const dir = tempDir();
     const wav = join(dir, "quiet.wav");
     // A tone peaking near -45 dBFS for 8 s, 10 s of silence, the tone again for 7 s.
@@ -68,7 +68,7 @@ describe("quiet speech", () => {
     expect(r.gaps[0].endMs).toBeLessThanOrEqual(18500);
   });
 
-  it("always sends a recording that is one piece, even a silent one", async () => {
+  it.runIf(hasFfmpeg)("always sends a recording that is one piece, even a silent one", async () => {
     const dir = tempDir();
     const wav = join(dir, "silent.wav");
     ff(["-f", "lavfi", "-i", "anullsrc=r=16000:cl=mono:d=3", "-c:a", "pcm_s16le", wav]);
@@ -80,7 +80,7 @@ describe("quiet speech", () => {
 });
 
 describe("a file with no audio track", () => {
-  it("is one gap over the file for every kind, not an error", async () => {
+  it.runIf(hasFfmpeg)("is one gap over the file for every kind, not an error", async () => {
     const dir = tempDir();
     const video = join(dir, "video-only.mp4");
     ff(["-f", "lavfi", "-i", "color=c=red:s=64x64:d=2", "-c:v", "libx264", "-pix_fmt", "yuv420p", video]);
@@ -103,7 +103,7 @@ describe("a file with no audio track", () => {
 });
 
 describe("file names with a colon", () => {
-  it("are read as local files, not as an ffmpeg protocol", async () => {
+  it.runIf(hasFfmpeg)("are read as local files, not as an ffmpeg protocol", async () => {
     const dir = tempDir();
     const prev = process.cwd();
     process.chdir(dir);
@@ -130,10 +130,25 @@ describe("trimPieceToSpeech", () => {
     expect(trimPieceToSpeech(p, [])).toEqual(p);
     expect(trimPieceToSpeech(p, [{ startSec: 0, endSec: 500 }])).toBe(p);
   });
+
+  it("a piece's gap is its owned core, so trimming never inverts or truncates it", () => {
+    const silence = [{ startSec: 129, endSec: 270 }];
+    const plan = planChunks(silence, 360, { targetSec: 130, maxSec: 180, overlapSec: 2.5, minSec: 15 });
+    const owned = plan.find((p) => p.keepStartSec >= 129 && p.keepEndSec <= 270);
+    expect(owned, "a piece whose core is inside the silence").toBeDefined();
+    // The gap for this piece is the whole core it owns, finite and forward.
+    expect(pieceGap(owned!, "failed")).toEqual({ startMs: 130000, endMs: 199500, reason: "failed" });
+    // Its audio is trimmed to the only speech (in the overlap, before 129), which
+    // lies outside the core; a gap built from the trimmed piece would invert.
+    const audio = trimPieceToSpeech(owned!, silence);
+    expect(audio.extractStartSec + audio.extractDurSec).toBeLessThanOrEqual(owned!.keepStartSec);
+    const inverted = pieceGap(audio, "failed");
+    expect(inverted.endMs).toBeLessThan(inverted.startMs);
+  });
 });
 
 describe("pieces of background noise", () => {
-  it("are not sent to engines that invent words in noise, in a recording at a normal level", async () => {
+  it.runIf(hasFfmpeg)("are not sent to engines that invent words in noise, in a recording at a normal level", async () => {
     const dir = tempDir();
     const wav = join(dir, "noise.wav");
     // A tone at a normal level for 8 s, 10 s of fan-like noise near -42 dB, the tone again for 7 s.
@@ -165,5 +180,24 @@ describe("pieces of background noise", () => {
     expect([...(await piecesWithoutSpeech(input(false), plan, "invents"))]).toEqual([1]);
     expect([...(await piecesWithoutSpeech(input(false), plan, "strict"))]).toEqual([]);
     expect([...(await piecesWithoutSpeech(input(true), plan, "invents"))]).toEqual([]);
+  });
+
+  it("skips a piece whose core is silence, even when speech sits in its overlap", async () => {
+    const silence = [{ startSec: 129, endSec: 270 }];
+    const plan = planChunks(silence, 360, { targetSec: 130, maxSec: 180, overlapSec: 2.5, minSec: 15 });
+    const owned = plan.find((p) => p.keepStartSec >= 129 && p.keepEndSec <= 270);
+    expect(owned, "a piece whose core is inside the silence").toBeDefined();
+    expect(owned!.extractStartSec, "its overlap reaches speech before 129").toBeLessThan(129);
+    const input: AudioInput = {
+      wavPath: "",
+      info: { sampleRate: 16000, channels: 1, bitsPerSample: 16, dataOffset: 44, dataBytes: 0, durationSec: 360 },
+      silences: async () => silence,
+      noSpeech: async () => silence,
+      quiet: async () => false,
+    };
+    // On main the overlap's speech keeps this piece out of the skip set, so its
+    // silent core produces neither a segment nor a gap.
+    const skipped = await piecesWithoutSpeech(input, plan, "strict");
+    expect(skipped.has(owned!.index)).toBe(true);
   });
 });

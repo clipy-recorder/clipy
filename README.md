@@ -30,13 +30,26 @@
 </p>
 
 <p align="center">
-	<a href="https://x.com/clipysupport">X</a>
-	 |
-	<a href="https://www.linkedin.com/company/clipyonline/">LinkedIn</a>
-	 |
-	<a href="https://www.producthunt.com/products/clipy-2">Product Hunt</a>
-	 |
-	<a href="https://www.facebook.com/people/Clipy/61571411081419/">Facebook</a>
+    <a href="https://x.com/clipysupport">X</a>
+    |
+    <a href="https://www.linkedin.com/company/clipyonline/">LinkedIn</a>
+    |
+    <a href="https://www.producthunt.com/products/clipy-2">Product Hunt</a>
+    |
+    <a href="https://www.facebook.com/people/Clipy/61571411081419/">Facebook</a>
+    |
+    <a href="https://apps.apple.com/app/clipy-screen-recorder/id6836756677">iPhone & iPad</a>
+    |
+    <a href="https://play.google.com/store/apps/details?id=online.clipy.android">Android</a>
+</p>
+
+<p align="center">
+	<a href="https://chromewebstore.google.com/detail/clipy-screen-recorder-for/kpoeghpnpjdaglohmnemgkljahinendl"><img src=".github/assets/add-to-chrome.svg" width="400" alt="Add Clipy to Chrome, free to start"></a>
+</p>
+
+<p align="center">
+	<b>Highly recommended: start with the Chrome extension.</b><br>
+	It is the quickest way to get a feel for Clipy. Record a bug, share the link, and see how your team and your AI agent act on it. Free to start.
 </p>
 
 ## Give your AI agent eyes in 30 seconds
@@ -91,7 +104,9 @@ clipy context import "https://www.youtube.com/watch?v=<id>"
 ```
 
 The last line writes a folder with `recording.arec`. Hand that file to any
-agent that reads files, or attach it in ChatGPT, Claude or Gemini.
+agent that reads files, or attach it in ChatGPT, Claude or Gemini along with
+its referenced screenshots and video. Gemini CLI users can install the same
+`/watch` command directly: [plugins/gemini-watch](plugins/gemini-watch/README.md).
 
 ## How it works
 
@@ -171,21 +186,29 @@ agent the [agent-readable version](https://clipy.online/video/f8lshuommnk5.arec)
 
 | App | Get it |
 | --- | --- |
-| Desktop app for macOS and Windows | [clipy.online/download](https://clipy.online/download), or build it from this repository (below) |
+| Desktop app for macOS and Windows | [Download Clipy](https://clipy.online/download), or build it from this repository (below) |
+| iPhone and iPad | [App Store](https://apps.apple.com/app/clipy-screen-recorder/id6836756677) |
+| Android | [Google Play](https://play.google.com/store/apps/details?id=online.clipy.android) |
 | Chrome extension | [Chrome Web Store](https://chromewebstore.google.com/detail/clipy-screen-recorder-for/kpoeghpnpjdaglohmnemgkljahinendl) |
-| iPhone, iPad and Android | [clipy.online/download](https://clipy.online/download) |
 | Command line (macOS, Windows, Linux) | `npm i -g @clipy/cli` |
-| In the browser, nothing to install | [clipy.online](https://clipy.online) |
+| Web app | [Clipy Online](https://clipy.online/) |
 
 The full product docs live at [clipy.online/docs](https://clipy.online/docs).
 
+Not sure whether to use hosted or local recording? See the [hosted vs. local AREC comparison](docs/hosted-vs-local.md).
+
+Want to know why a moment was or wasn't picked? See [how Clipy Local picks moments](docs/moments.md).
+
 ## Record with the Clipy app
 
-1. Download Clipy from [clipy.online/download](https://clipy.online/download)
-   or add the [Chrome extension](https://chromewebstore.google.com/detail/clipy-screen-recorder-for/kpoeghpnpjdaglohmnemgkljahinendl).
+1. Get Clipy for your device:
+   - [iPhone and iPad (App Store)](https://apps.apple.com/app/clipy-screen-recorder/id6836756677)
+   - [Android (Google Play)](https://play.google.com/store/apps/details?id=online.clipy.android)
+   - [Desktop app (macOS and Windows)](https://clipy.online/download)
+   - [Web app](https://clipy.online/)
+   - Or add the [Chrome extension](https://chromewebstore.google.com/detail/clipy-screen-recorder-for/kpoeghpnpjdaglohmnemgkljahinendl).
 2. Pick a tab, window or screen, and turn the camera and mic on or off.
-3. Record and talk. Draw on the page, or hold Control in the desktop app to
-   highlight what you mean.
+3. Record and talk. Draw on the page, or hold Control in the desktop app to highlight what you mean.
 4. Stop. The link is already copied.
 5. Send it to a person, or paste it into your AI agent.
 
@@ -194,12 +217,17 @@ The full product docs live at [clipy.online/docs](https://clipy.online/docs).
 We build Clipy with the people who use it. Tell us how the Chrome extension,
 the iPhone and Android apps, the web app and the desktop app work for you.
 
-1. Get the [Chrome extension](https://chromewebstore.google.com/detail/clipy-screen-recorder-for/kpoeghpnpjdaglohmnemgkljahinendl), or the apps from
-   [clipy.online/download](https://clipy.online/download).
+1. Get Clipy for your device:
+   - [iPhone and iPad (App Store)](https://apps.apple.com/app/clipy-screen-recorder/id6836756677)
+   - [Android (Google Play)](https://play.google.com/store/apps/details?id=online.clipy.android)
+   - [Desktop app](https://clipy.online/download)
+   - [Web app](https://clipy.online/)
+   - [Chrome extension](https://chromewebstore.google.com/detail/clipy-screen-recorder-for/kpoeghpnpjdaglohmnemgkljahinendl).
 2. Use it for something real: a bug report, a demo, a walkthrough for a
    teammate.
-3. When something does not work the way you expected, record it with Clipy
-   and [send an app report](https://github.com/clipy-recorder/clipy/issues/new?template=app_bug_report.yml) with the share link. Ideas go in a
+3. When something does not work as expected, record it with Clipy and
+   [send an app report](https://github.com/clipy-recorder/clipy/issues/new?template=app_bug_report.yml)
+   with the share link. Ideas go in a
    [feature request](https://github.com/clipy-recorder/clipy/issues/new?template=feature_request.yml)
    or in [Discussions](https://github.com/clipy-recorder/clipy/discussions).
 
@@ -218,21 +246,42 @@ The fastest way to run it is the CLI with `--local`:
 npm i -g @clipy/cli
 clipy models download english-fast          # on-device speech, one-time download
 clipy speech install                        # the engine that runs it (about 35 MB)
-clipy record --local --max 120              # press Enter or Ctrl-C to stop
+clipy record --local --mic --max 120        # press Enter or Ctrl-C to stop
 ```
+
+Use `--mic` to include your microphone for spoken transcription. Omit it for
+a recording without microphone audio.
 
 The last line prints the path of `recording.arec`. Give that path to your
 agent. `clipy context import demo.mov --local` does the same for a video file,
 and `clipy local status` shows your settings.
 
-To let a model pick spoken moments too ("this button", "it breaks here"), point
-Clipy at a model you run yourself:
+If you know the spoken language, set `transcription.language` in the local
+config file. For example, to transcribe Spanish on-device, download the
+`multilingual` model and use this setting.
+
+```json
+{ "transcription": { "kind": "local", "model": "multilingual", "language": "es" } }
+```
+
+`CLIPY_TRANSCRIBE_LANGUAGE` overrides the file for any transcription engine.
+Use a two-letter ISO 639-1 code supported by your model. Codes are saved in
+lowercase. To use the engine's default, omit the field and unset the env var.
+The `english-fast` model accepts only `en`.
+
+To let a model pick spoken moments too ("this button", "it breaks here"), start
+Ollama and run `ollama list`. Use the name from the `NAME` column, including
+its tag. If you have no models yet, `ollama pull qwen2.5:3b` installs the one
+used in this example:
 
 ```bash
-export CLIPY_MODEL_PROVIDER=ollama          # or: lmstudio, custom
-export CLIPY_MODEL=<model you pulled>
-clipy record --local
+export CLIPY_MODEL_PROVIDER=ollama
+export CLIPY_MODEL=qwen2.5:3b
+clipy local status
+clipy record --local --mic
 ```
+
+For LM Studio or a custom endpoint, see the [provider settings](packages/config/README.md).
 
 Hosted providers work the same way (`openrouter`, `openai`, `gemini`, `groq`)
 with `CLIPY_MODEL_API_KEY`, or save the choice with
@@ -287,6 +336,24 @@ Each command ends by printing the path of the take's `recording.arec`, which
 the agent then reads. `--json` prints the result as JSON instead. The first
 take an agent starts asks for your consent in the app.
 
+## Try the moment planner
+
+`examples/plan-moments.mjs` runs the moment planner on the sample recording in
+`packages/moments/test/fixtures/flare-sample.json`. It uses no model provider,
+so nothing leaves your machine and no key is needed. It prints each moment's
+time, source and caption (the planner calls the caption `reason`).
+
+```bash
+pnpm install
+pnpm build
+node examples/plan-moments.mjs
+```
+
+On the sample you get the hold-Control highlight (`flare`) at 00:20.223 and
+the clicks. The script builds the planner input the same way
+`packages/moments/test/planMoments.test.ts` does, so it is the shortest way to
+see how `planMoments` is called.
+
 ## What is in this repository
 
 | Path | What it does |
@@ -295,10 +362,11 @@ take an agent starts asks for your consent in the app.
 | `packages/moments` | Picks the moments worth a screenshot. Rules on your machine find highlights, drawings, clicks and pauses; with a model it also finds what you pointed at while talking. |
 | `packages/config` | Settings: which model picks spoken moments and how recordings are transcribed, from a config file and env vars. |
 | `packages/capture` | Records the screen with ffmpeg on macOS, Windows and Linux, with a pointer and click sidecar where the OS allows it. |
-| `packages/transcribe` | Turns speech into timestamped segments: downloadable on-device models, or your own key for OpenAI, Groq, Deepgram, AssemblyAI, ElevenLabs or Gemini. |
+| `packages/transcribe` | Turns speech into timestamped segments: downloadable on-device models, or your own key for OpenAI, Groq, Deepgram, AssemblyAI, ElevenLabs, Gemini or Rev.ai. |
 | `plugins/watch` | The Claude Code plugin that lets an agent watch any video. |
 | `plugins/record` | The Claude Code plugin that records your Mac or Windows screen so you can show an agent what you mean. |
 | `plugins/clipy-record` | The Record with Clipy button above the prompt in Claude Code. |
+| `plugins/gemini-watch` | The Gemini CLI extension with the same `/watch` command, generated from the Claude watch skill. |
 
 ## Where your data goes
 
@@ -312,9 +380,18 @@ running on your machine with Ollama or LM Studio.
 | Ollama or LM Studio | Nothing: the model runs on your machine. |
 | A model provider (OpenRouter, OpenAI, Gemini, Groq or a custom URL) | The transcript text, the labels of what you clicked, and a bounded sample of pointer and key events go to that provider, under its terms. Video and screenshots do not. With OpenRouter, requests also name the app (`HTTP-Referer: https://clipy.online`, `X-Title: Clipy`), as OpenRouter asks apps to. |
 | On-device transcription | Nothing: the audio stays on your machine. |
-| A transcription key (OpenAI, Groq, Deepgram, AssemblyAI, ElevenLabs or Gemini) | The audio goes to that provider, under its terms. |
+| A transcription key (OpenAI, Groq, Deepgram, AssemblyAI, ElevenLabs, Gemini or Rev.ai) | The audio goes to that provider, under its terms. |
 
 ## Contribute
+
+<p align="center">
+	<a href="https://chromewebstore.google.com/detail/clipy-screen-recorder-for/kpoeghpnpjdaglohmnemgkljahinendl"><img src=".github/assets/add-to-chrome.svg" width="400" alt="Add Clipy to Chrome, free to start"></a>
+</p>
+
+<p align="center">
+	<b>Before you pick an issue, install the Chrome extension.</b><br>
+	Record a few things with it and share a link. Ten minutes of using Clipy is the fastest way to understand what you are about to change.
+</p>
 
 Clipy grows with the people who use it. Every issue and pull request gets a
 first response within a working day. [CONTRIBUTING.md](CONTRIBUTING.md) gets you

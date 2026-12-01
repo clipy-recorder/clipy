@@ -13,10 +13,9 @@
  * itself (or takes it from SHERPA_ONNX_ARCHIVE_DIR), checks its SHA-256
  * against the value pinned here and in the crate README, then:
  *
- * - removes any archive or extracted copy in the build script's own cache
- *   (`target/sherpa-onnx-prebuilt/`) that does not match, so a build can only
- *   link what was checked;
- * - extracts the two DLLs into `src-tauri/sherpa-bin/`, which
+ * - removes an unverified archive from the build script's cache and replaces
+ *   its extracted libraries with the verified copy at Cargo's cached link path;
+ * - copies the two DLLs into `src-tauri/sherpa-bin/`, which
  *   `tauri.local.windows.conf.json` bundles next to the executable;
  * - returns the archive folder, which `scripts/tauri-local.mjs` passes to the
  *   build as SHERPA_ONNX_ARCHIVE_DIR.
@@ -46,6 +45,7 @@ export const ARCHIVE_URL =
   `https://github.com/k2-fsa/sherpa-onnx/releases/download/v${SHERPA_ONNX_VERSION}/${ARCHIVE}`;
 /** What ships beside the exe. `onnxruntime_providers_shared.dll` is for GPU providers only. */
 export const DLLS = ["onnxruntime.dll", "sherpa-onnx-c-api.dll"];
+const IMPORT_LIBS = ["onnxruntime.lib", "sherpa-onnx-c-api.lib"];
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const TAURI_DIR = path.join(HERE, "..", "src-tauri");
@@ -78,36 +78,52 @@ async function download(dest) {
   }
 }
 
-/** The build script's cache must hold the checked archive or nothing. */
-async function scrubBuildCache(targetDir) {
-  const cache = path.join(targetDir, "sherpa-onnx-prebuilt");
+async function removeUnverifiedCachedArchive(cache) {
   const cachedArchive = path.join(cache, ARCHIVE);
-  const extracted = path.join(cache, STEM);
   if (existsSync(cachedArchive) && !(await verified(cachedArchive))) {
     console.warn(`[stage-sherpa-onnx] removing an unverified ${cachedArchive}`);
     rmSync(cachedArchive, { force: true });
   }
-  if (existsSync(extracted) && !existsSync(cachedArchive)) {
-    // Unpacked from an archive that is gone or was just removed: unknown origin.
-    console.warn(`[stage-sherpa-onnx] removing ${extracted}, unpacked from an unverified archive`);
-    rmSync(extracted, { recursive: true, force: true });
-  }
 }
 
-function extractDlls(archive, destDir, targetDir) {
-  const temp = mkdtempSync(path.join(targetDir, ".sherpa-extract-"));
+/**
+ * The tar that can unpack `archive` on this host. On Windows that is the
+ * bsdtar in System32 (Windows 10 1803 and later), not whichever `tar` comes
+ * first on PATH: from Git Bash or MSYS2 that is GNU tar, which reads the
+ * archive path `C:\...` as a file on the remote host `C` ("Cannot connect to
+ * C: resolve failed"), so staging failed for anyone building from those
+ * shells.
+ */
+export function tarCommand() {
+  if (platform !== "win32") return "tar";
+  const systemTar = path.join(env.SystemRoot ?? env.windir ?? "C:\\Windows", "System32", "tar.exe");
+  return existsSync(systemTar) ? systemTar : "tar";
+}
+
+function stageLibraries(archive, cache, destDir) {
+  mkdirSync(cache, { recursive: true });
+  const temp = mkdtempSync(path.join(cache, ".sherpa-extract-"));
   try {
-    const members = DLLS.map((dll) => `${STEM}/lib/${dll}`);
-    const result = spawnSync("tar", ["-xjf", archive, "-C", temp, ...members], { encoding: "utf8" });
+    const result = spawnSync(tarCommand(), ["-xjf", archive, "-C", temp], { encoding: "utf8" });
     if (result.status !== 0) {
       throw new Error(`could not unpack ${ARCHIVE}: ${result.stderr || result.error}`);
     }
+    const unpacked = path.join(temp, STEM);
+    for (const name of [...DLLS, ...IMPORT_LIBS]) {
+      if (!existsSync(path.join(unpacked, "lib", name))) {
+        throw new Error(`${name} is missing from ${ARCHIVE}`);
+      }
+    }
+
+    // Cargo can reuse the build-script output that already points to this directory.
+    const extracted = path.join(cache, STEM);
+    rmSync(extracted, { recursive: true, force: true });
+    renameSync(unpacked, extracted);
+
     rmSync(destDir, { recursive: true, force: true });
     mkdirSync(destDir, { recursive: true });
     for (const dll of DLLS) {
-      const from = path.join(temp, STEM, "lib", dll);
-      if (!existsSync(from)) throw new Error(`${dll} is missing from ${ARCHIVE}`);
-      copyFileSync(from, path.join(destDir, dll));
+      copyFileSync(path.join(extracted, "lib", dll), path.join(destDir, dll));
     }
   } finally {
     rmSync(temp, { recursive: true, force: true });
@@ -141,9 +157,10 @@ export async function stageSherpaOnnx({ force = false } = {}) {
     console.log(`[stage-sherpa-onnx] downloading ${ARCHIVE_URL}`);
     await download(archive);
   }
-  await scrubBuildCache(targetDir);
+  const cache = path.join(targetDir, "sherpa-onnx-prebuilt");
+  await removeUnverifiedCachedArchive(cache);
   const destDir = path.join(TAURI_DIR, "sherpa-bin");
-  extractDlls(archive, destDir, targetDir);
+  stageLibraries(archive, cache, destDir);
   console.log(`[stage-sherpa-onnx] ${ARCHIVE} verified; ${DLLS.join(", ")} staged in ${destDir}`);
   return { archiveDir, dlls: readdirSync(destDir).sort() };
 }

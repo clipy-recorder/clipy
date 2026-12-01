@@ -28,7 +28,7 @@ import {
   isTextEntry,
   type EditorTool,
 } from "../vendor/components/screenshot-editor/tools";
-import { ANNOTATION_COLORS, parseSceneJson, sceneIsEmpty } from "../vendor/lib/screenshots/scene";
+import { ANNOTATION_COLORS, MAX_SCENE_BYTES, parseSceneJson, sceneIsEmpty } from "../vendor/lib/screenshots/scene";
 import {
   BackdropFrame,
   BackdropPanel,
@@ -48,7 +48,10 @@ const DESKTOP_CHROME_THEME: EditorChromeTheme = {
   divider: "border-subtle",
 };
 
-const MOD = isWindows ? "Ctrl" : "⌘";
+// Windows writes shortcuts with "+" between the keys; macOS runs the symbols together.
+const MOD = isWindows ? "Ctrl+" : "⌘";
+const ENTER_KEYS = isWindows ? "Ctrl+Enter" : "⌘↵";
+const REDO_KEYS = isWindows ? "Ctrl+Shift+Z" : "⇧⌘Z";
 
 /**
  * Ctrl+C on Windows, ⌘C on the Mac. `event.code` covers layouts whose C key
@@ -276,8 +279,12 @@ function Editor({
         ? null
         : new Uint8Array(await (await editor.exportPng(final)).arrayBuffer());
       // The share keeps the drawing as editable shapes, like a web save, and
-      // a reloaded window reopens with it.
-      await stageScreenshotScene(pending.id, JSON.stringify(final));
+      // a reloaded window reopens with it. Only uploads are bound by the
+      // server's 512 KB scene cap; Copy image only needs the flattened PNG.
+      const serialized = JSON.stringify(final);
+      if (action === "upload" || new TextEncoder().encode(serialized).length <= MAX_SCENE_BYTES) {
+        await stageScreenshotScene(pending.id, serialized);
+      }
       const shot = await finishScreenshot(pending.id, png, action);
       if (png) editWrittenRef.current = true;
       if (shot.shareUrl) setLinked(true);
@@ -378,7 +385,7 @@ function Editor({
   const buttonClass = (action: ScreenshotFinishAction) =>
     action === defaultAction ? PRIMARY_BUTTON : SECONDARY_BUTTON;
   const shortcutHint = (action: ScreenshotFinishAction) =>
-    action === defaultAction ? ` (${MOD}↵)` : "";
+    action === defaultAction ? ` (${ENTER_KEYS})` : "";
 
   return (
     // Unselectable chrome: a drag that leaves the canvas would otherwise
@@ -508,7 +515,7 @@ function Editor({
           </ToolbarButton>
           <ToolbarButton
             label={t("screenshotEditor.toolbar.redo")}
-            title={t("screenshotEditor.toolbar.redoTitle", { keys: `⇧${MOD}Z` })}
+            title={t("screenshotEditor.toolbar.redoTitle", { keys: REDO_KEYS })}
             disabled={!imageSize || !history.canRedo}
             onClick={history.redo}
           >
@@ -569,7 +576,7 @@ function Editor({
                   onChange={textInput.onChange}
                   onBlur={textInput.onBlur}
                   onKeyDown={textInput.onKeyDown}
-                  placeholder={t("screenshotEditor.textPlaceholder", { keys: `${MOD}↵` })}
+                  placeholder={t("screenshotEditor.textPlaceholder", { keys: ENTER_KEYS })}
                   style={textInput.style}
                   className="absolute z-10 min-h-[2em] w-56 max-w-[70%] select-text resize-none rounded-md border border-flash-500 bg-surface/95 p-1 font-semibold leading-tight shadow-pop outline-none"
                 />
@@ -635,7 +642,7 @@ function Editor({
           onClick={() => void finish("copy")}
           disabled={disabled}
           title={t("screenshotEditor.copyTitle", {
-            keys: `${MOD}C${defaultAction === "copy" ? `, ${MOD}↵` : ""}`,
+            keys: `${MOD}C${defaultAction === "copy" ? `, ${ENTER_KEYS}` : ""}`,
           })}
           className={buttonClass("copy")}
         >
@@ -744,7 +751,7 @@ function hintFor(tool: EditorTool, t: DesktopT): string {
   if (tool === "crop") return t("screenshotEditor.hints.crop");
   if (tool === "cut") return t("screenshotEditor.hints.cut");
   const hint = TOOL_HINTS[tool] ?? TOOL_HINTS.default;
-  return isWindows ? hint.replace("⌘↵", "Ctrl+Enter") : hint;
+  return isWindows ? hint.replace("⌘↵", ENTER_KEYS).replace("⌘D", `${MOD}D`) : hint;
 }
 
 const PRIMARY_BUTTON =

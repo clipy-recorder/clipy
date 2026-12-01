@@ -44,7 +44,7 @@ export function presetProvider(preset: ModelPreset, apiKey?: string, model?: str
     throw new ConfigError(`${name} needs a base URL. Set CLIPY_MODEL_BASE_URL or "model.baseUrl" in the config file.`);
   }
   if (!isHttpUrl(url)) {
-    throw new ConfigError(`The model base URL must be an http:// or https:// URL.`);
+    throw new ConfigError(`The model base URL must be an http:// or https:// URL. Set CLIPY_MODEL_BASE_URL or "model.baseUrl" in the config file.`);
   }
 
   const key = apiKey?.trim() || undefined;

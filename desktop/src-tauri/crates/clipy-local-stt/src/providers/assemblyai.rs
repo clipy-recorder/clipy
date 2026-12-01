@@ -6,8 +6,8 @@ use serde::Deserialize;
 
 use super::http::{client, request_json, sleep, upload_body};
 use super::{engine_name, AudioInput};
-use crate::chunking::{group_words_into_segments, to_timeline, RelativeSegment, TimedWord};
-use crate::error::{ProviderError, Result};
+use crate::chunking::{group_words_into_segments, to_timeline_within, RelativeSegment, TimedWord};
+use crate::error::{ProviderError, Result, SttError};
 use crate::util::{join_url, urlencode};
 use crate::Transcript;
 
@@ -87,7 +87,16 @@ pub(crate) fn transcribe(
     let mut job: Job = serde_json::from_value(request_json(PROVIDER, req, input.cancel)?)
         .map_err(|_| shape_error())?;
 
-    let started = Instant::now();
+    // The deadline holds across the waits and the polls: a status request
+    // gets only the time that is left, not the client's own hour.
+    let deadline = Instant::now() + limits.timeout;
+    let timed_out = || {
+        SttError::from(ProviderError::new(
+            PROVIDER,
+            None,
+            Some("timed out waiting for the transcript"),
+        ))
+    };
     while job.status != "completed" {
         if job.status == "error" {
             return Err(ProviderError::new(
@@ -97,21 +106,24 @@ pub(crate) fn transcribe(
             )
             .into());
         }
-        if started.elapsed() > limits.timeout {
-            return Err(ProviderError::new(
-                PROVIDER,
-                None,
-                Some("timed out waiting for the transcript"),
-            )
-            .into());
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left <= limits.poll_interval {
+            // The deadline comes before the next poll would.
+            sleep(left, input.cancel)?;
+            return Err(timed_out());
         }
         sleep(limits.poll_interval, input.cancel)?;
         let path = format!("v2/transcript/{}", urlencode(&job.id));
         let req = http
             .get(join_url(base, &path))
-            .header("authorization", api_key);
-        job = serde_json::from_value(request_json(PROVIDER, req, input.cancel)?)
-            .map_err(|_| shape_error())?;
+            .header("authorization", api_key)
+            .timeout(left - limits.poll_interval);
+        job = match request_json(PROVIDER, req, input.cancel) {
+            Ok(answer) => serde_json::from_value(answer).map_err(|_| shape_error())?,
+            // A poll that fails at the deadline was cut off by it.
+            Err(SttError::Provider(_)) if Instant::now() >= deadline => return Err(timed_out()),
+            Err(e) => return Err(e),
+        };
     }
 
     let segments: Vec<RelativeSegment> = match job.utterances {
@@ -138,9 +150,11 @@ pub(crate) fn transcribe(
         }
     };
     Ok(Transcript {
-        segments: to_timeline(segments),
+        segments: to_timeline_within(segments, input.duration_sec()),
         engine: engine_name(PROVIDER, model),
-        language: job.language_code,
+        // jw is AssemblyAI's own old code for Javanese; normalize it (and
+        // any region tag) the same way every other provider's value is.
+        language: super::language::language_code(job.language_code.as_deref()),
         gaps: Vec::new(),
     })
 }
