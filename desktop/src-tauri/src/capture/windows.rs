@@ -17,10 +17,11 @@
 //! `start_mach` anchor. Recording.rs subtracts that anchor to compute
 //! encoder PTS in the encoder's native timebase.
 //!
-//! Phase B status: video + mic + loopback are wired up; window-source
-//! recording (HWND picker) is deliberately out of scope for the first
-//! Windows release — only display capture is supported. The UI source
-//! picker shows displays + an empty windows list on Windows.
+//! A window source is recorded one of two ways, picked by Settings, Video &
+//! audio, Window recording (`WindowCaptureModeDto`): `Window` captures the
+//! window itself as a WGC item, so covering windows stay out and the picture
+//! follows it; `Area` captures its display and crops the window's starting
+//! rectangle, which includes the camera bubble and Flare.
 
 #![cfg(target_os = "windows")]
 #![allow(dead_code)]
@@ -52,7 +53,9 @@ use windows_capture::window::Window;
 
 use crate::capture::failure::{wgc_start_failure, CaptureFailure};
 use crate::cursor_track::CaptureViewport;
-use crate::types::{CaptureSourceDto, CaptureSourcesDto, DisplayInfoDto, WindowInfoDto};
+use crate::types::{
+    CaptureSourceDto, CaptureSourcesDto, DisplayInfoDto, WindowCaptureModeDto, WindowInfoDto,
+};
 
 /// Maps the `u32` ids the UI round-trips onto real `HWND` handles.
 ///
@@ -253,6 +256,41 @@ fn visible_window_rect(
     }
 }
 
+/// The visible frame of a window being recorded by itself, as
+/// `(x, y, width, height)` in virtual-desktop physical pixels (the space cursor
+/// samples are read in). `None` while it is minimised, cloaked or closed: the
+/// video then still shows its last frame, so the last bounds stay in force.
+pub(crate) fn recorded_window_bounds(hwnd: isize) -> Option<(f64, f64, f64, f64)> {
+    let raw = hwnd as *mut std::ffi::c_void;
+    if !is_window_open(hwnd) || is_minimized(raw) || is_cloaked(raw) {
+        return None;
+    }
+    let rect = Window::from_raw_hwnd(raw).rect().ok()?;
+    let (left, top, right, bottom) =
+        visible_window_rect(raw, (rect.left, rect.top, rect.right, rect.bottom));
+    let (width, height) = (right - left, bottom - top);
+    if width < 2 || height < 2 {
+        return None;
+    }
+    Some((
+        f64::from(left),
+        f64::from(top),
+        f64::from(width),
+        f64::from(height),
+    ))
+}
+
+/// False once the window has been destroyed. Its capture item has closed
+/// then, so a window-only take can get no further frames from it.
+pub(crate) fn is_window_open(hwnd: isize) -> bool {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::IsWindow;
+
+    // SAFETY: Category 8 — FFI contract. `IsWindow` accepts any value and
+    // only reports whether it names an existing window.
+    unsafe { IsWindow(HWND(hwnd as *mut std::ffi::c_void)).as_bool() }
+}
+
 /// True for a minimised window. Its `GetWindowRect` is the parking rectangle
 /// Windows gives minimised windows, far off the virtual desktop, so no crop
 /// derived from it describes anything the user can see.
@@ -413,6 +451,10 @@ pub struct ScreenCaptureHandles {
     pub height: u32,
     /// `Some` only for region capture. Applied before scaling.
     pub crop: Option<CropRect>,
+    /// The window recorded by itself, for a window-only take. Its frames
+    /// change size whenever the window is resized, so the pump fits each one
+    /// inside the fixed `width` x `height` with bars instead of stretching it.
+    pub window_only: Option<isize>,
     /// `None` for camera-only recordings: there is no screen for the cursor,
     /// Flare or the camera bubble to map onto.
     pub capture: Option<CaptureViewport>,
@@ -899,6 +941,7 @@ impl ScreenCapturer {
         _fps: u32,
         source: Option<&CaptureSourceDto>,
         max_height: Option<u32>,
+        window_capture: WindowCaptureModeDto,
     ) -> Result<(Self, ScreenCaptureHandles)> {
         ensure_wgc_supported()?;
 
@@ -908,22 +951,29 @@ impl ScreenCapturer {
         let (video_tx, video_rx) = mpsc::channel::<VideoFrame>(16);
         let started_at_shared: Arc<StdMutex<Option<Instant>>> = Arc::new(StdMutex::new(None));
 
-        // Window capture is a FIXED DISPLAY CROP taken from the selected
-        // window's starting bounds, not a WGC window-capture item.
+        if let Some(CaptureSourceDto::Window { id }) = source {
+            if window_capture == WindowCaptureModeDto::Window {
+                return Self::start_window_only(
+                    *id,
+                    max_height,
+                    video_tx,
+                    video_rx,
+                    started_at_shared,
+                );
+            }
+        }
+
+        // "Window and screen area" is a FIXED DISPLAY CROP taken from the
+        // selected window's starting bounds, not a WGC window-capture item.
         //
-        // This matches macOS, and it is the documented product decision
-        // ("Flare and Camera are available on window captures").
-        // The reason is architectural, not stylistic: a WGC window item
-        // contains only that window's own pixels, so the camera bubble and the
-        // cursor-trail overlay — which are separate top-level windows — can
-        // never appear in it. Window recordings came out with no camera at all,
-        // however the bubble was configured.
-        //
-        // The trade-off is the one macOS already makes and documents: the crop
-        // does not follow the window. If it is moved, resized or closed, the
-        // rectangle stays put and can capture whatever moves into it. The frame
-        // handed to the encoder is only ever the crop — full-display pixels are
-        // discarded in the pump and never reach the file.
+        // A WGC window item contains only that window's own pixels, so the
+        // camera bubble and the cursor-trail overlay, which are separate
+        // top-level windows, can never appear in it. This mode keeps them, at
+        // the cost macOS documents for the same mode: the crop does not follow
+        // the window. If it is moved, resized or closed, the rectangle stays
+        // put and can capture whatever moves into it. The frame handed to the
+        // encoder is only ever the crop; full-display pixels are discarded in
+        // the pump and never reach the file.
         if let Some(CaptureSourceDto::Window { id }) = source {
             let (hwnd, window) = live_window_for_source_id(*id)?;
             let rect = window
@@ -983,6 +1033,7 @@ impl ScreenCapturer {
                     width,
                     height,
                     crop: Some(crop),
+                    window_only: None,
                     capture: Some(CaptureViewport {
                         x: 0.0,
                         y: 0.0,
@@ -1115,6 +1166,7 @@ impl ScreenCapturer {
                 width,
                 height,
                 crop,
+                window_only: None,
                 capture: Some(CaptureViewport {
                     x: crop.map(|c| c.x as f64).unwrap_or(0.0),
                     y: crop.map(|c| c.y as f64).unwrap_or(0.0),
@@ -1133,6 +1185,85 @@ impl ScreenCapturer {
                     ),
                     screen_width: Some(encode_src_w as f64),
                     screen_height: Some(encode_src_h as f64),
+                }),
+                started_at,
+            },
+        ))
+    }
+
+    /// Record one window by itself: WGC captures the window as its own item,
+    /// so windows that cover it stay out and the picture follows it when it
+    /// moves. Its frames change size when it is resized or moves to a display
+    /// with another scale; the pump fits them onto the fixed canvas sized from
+    /// the window at Start.
+    fn start_window_only(
+        id: u32,
+        max_height: Option<u32>,
+        video_tx: mpsc::Sender<VideoFrame>,
+        video_rx: mpsc::Receiver<VideoFrame>,
+        started_at_shared: Arc<StdMutex<Option<Instant>>>,
+    ) -> Result<(Self, ScreenCaptureHandles)> {
+        let (hwnd, window) = live_window_for_source_id(id)?;
+        let (x, y, src_w, src_h) = recorded_window_bounds(hwnd).ok_or_else(|| {
+            anyhow::Error::new(CaptureFailure::new(
+                "source_gone",
+                "That window has closed or can no longer be recorded. Pick it again, then retry.",
+            ))
+        })?;
+        // Even dimensions for the H.264 encoder.
+        let src_w = ((src_w as u32) & !1).max(2);
+        let src_h = ((src_h as u32) & !1).max(2);
+        let (width, height) = capture_dimensions(src_w, src_h, max_height);
+
+        let settings = Settings::new(
+            window,
+            cursor_setting(),
+            // Windows outlines the captured window on screen. The outline is
+            // never part of the captured pixels; hide it where Windows 11
+            // allows, like the cropped modes do.
+            border_setting(true),
+            SecondaryWindowSettings::Default,
+            MinimumUpdateIntervalSettings::Default,
+            DirtyRegionSettings::Default,
+            ColorFormat::Bgra8,
+            WgcFlags {
+                video_tx,
+                started_at: Arc::clone(&started_at_shared),
+            },
+        );
+        let control = WgcHandler::start_free_threaded(settings).map_err(|e| {
+            tracing::warn!("WGC start_free_threaded (window item): {e:?}");
+            anyhow::Error::new(wgc_start_failure(&format!("{e:?}")))
+        })?;
+        let started_at = wait_for_anchor(&started_at_shared, std::time::Duration::from_secs(5))
+            .ok_or_else(no_frames_failure)?;
+        let stop: Box<dyn FnOnce() + Send> = Box::new(move || {
+            if let Err(err) = control.stop() {
+                tracing::warn!("WGC CaptureControl::stop failed: {err:?}");
+            }
+        });
+        Ok((
+            Self { stop: Some(stop) },
+            ScreenCaptureHandles {
+                video_rx,
+                width,
+                height,
+                crop: None,
+                window_only: Some(hwnd),
+                // Virtual-desktop pixels throughout, the space cursor samples
+                // are read in. The cursor tracker follows the window's bounds
+                // as it moves and writes them as `capture_timeline`.
+                capture: Some(CaptureViewport {
+                    x,
+                    y,
+                    width: f64::from(src_w),
+                    height: f64::from(src_h),
+                    output_width: width,
+                    output_height: height,
+                    screen_x: Some(x),
+                    screen_y: Some(y),
+                    screen_width: Some(f64::from(src_w)),
+                    screen_height: Some(f64::from(src_h)),
                 }),
                 started_at,
             },
