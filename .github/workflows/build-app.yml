@@ -80,7 +80,8 @@ jobs:
           fi
           echo "APP=$app" >> "$GITHUB_ENV"
           echo "APP_EXE=$exe" >> "$GITHUB_ENV"
-          echo "DMG=$dmg" >> "$GITHUB_ENV"
+          # upload-artifact resolves paths from the repository root.
+          echo "DMG=$PWD/$dmg" >> "$GITHUB_ENV"
 
       - name: Start the app
         run: |
@@ -164,10 +165,17 @@ jobs:
           $installer = Get-ChildItem src-tauri\target\release\bundle\nsis\*.exe | Select-Object -First 1
           if (-not $installer) { throw "No installer under bundle\nsis" }
           "INSTALLER=$($installer.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-          $dir = "$env:RUNNER_TEMP\ClipyLocal"
-          Start-Process -FilePath $installer.FullName -ArgumentList '/S', "/D=$dir" -Wait
-          $exe = Get-ChildItem $dir -Filter *.exe | Where-Object Name -NotLike 'uninstall*' | Select-Object -First 1
-          if (-not $exe) { throw "The installer did not install an app under $dir" }
+          $install = Start-Process -FilePath $installer.FullName -ArgumentList '/S' -Wait -PassThru
+          if ($install.ExitCode -ne 0) { throw "The installer exited with code $($install.ExitCode)" }
+          # A silent install goes to the default folder: per user, or Program
+          # Files when it runs elevated, as it does on the runner.
+          $dirs = @("$env:LOCALAPPDATA\Clipy Local", "$env:LOCALAPPDATA\Programs\Clipy Local", "$env:ProgramFiles\Clipy Local")
+          $exe = $dirs | Where-Object { Test-Path $_ } |
+            ForEach-Object { Get-ChildItem $_ -Filter *.exe } |
+            Where-Object Name -NotLike 'uninstall*' | Select-Object -First 1
+          if (-not $exe) { throw "The installer did not install an app in any of: $($dirs -join ', ')" }
+          Write-Host "Installed: $($exe.FullName)"
+          Get-ChildItem $exe.DirectoryName -Filter *.dll | ForEach-Object { Write-Host "  $($_.Name)" }
           $env:PATH = ($env:PATH -split ';' | Where-Object { $_ -notlike '*ffmpeg*' }) -join ';'
           $proc = Start-Process -FilePath $exe.FullName -PassThru
           Start-Sleep -Seconds 30
