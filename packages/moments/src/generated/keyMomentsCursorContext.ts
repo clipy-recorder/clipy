@@ -417,17 +417,21 @@ export function normalizeClick(x: number, y: number, frameW: number | null, fram
     }
     return null;
 }
+
 function clusterClicks(events: readonly CursorEvent[], clickElements: readonly ClickElementEntry[]): ClickCluster[] {
     const downs = events
         .filter((event) => event.kind === 'down' && event.x !== null && event.y !== null)
         .sort((a, b) => a.time_ms - b.time_ms);
+
     const clusters: ClickCluster[] = [];
+    let previous = -Infinity;
+
     for (const event of downs) {
         const last = clusters[clusters.length - 1];
         const element = clickElementAt(clickElements, event.time_ms);
         const label = element?.label ?? null;
         const selector = element?.selector ?? null;
-        if (last && event.time_ms - last.tMs <= CLICK_CLUSTER_GAP_MS &&
+        if (last && event.time_ms - previous <= CLICK_CLUSTER_GAP_MS &&
             Math.hypot((event.x ?? 0) - last.x, (event.y ?? 0) - last.y) <= CLICK_CLUSTER_RADIUS_PX &&
             (!label || !last.label || label === last.label) &&
             (!selector || !last.selector || selector === last.selector)) {
@@ -436,17 +440,21 @@ function clusterClicks(events: readonly CursorEvent[], clickElements: readonly C
                 last.label = label;
             if (!last.selector && selector)
                 last.selector = selector;
-            continue;
         }
-        clusters.push({
-            tMs: event.time_ms,
-            x: event.x ?? 0,
-            y: event.y ?? 0,
-            count: 1,
-            label,
-            ...(selector ? { selector } : {}),
-        });
+        else {
+            clusters.push({
+                tMs: event.time_ms,
+                x: event.x ?? 0,
+                y: event.y ?? 0,
+                count: 1,
+                label,
+                ...(selector ? { selector } : {}),
+            });
+        }
+
+        previous = event.time_ms;
     }
+
     return clusters;
 }
 function clickElementAt(elements: readonly ClickElementEntry[], tMs: number): ClickElementEntry | null {
