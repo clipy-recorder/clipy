@@ -187,7 +187,8 @@ interface FfmpegFeatures {
 const encoderCache = new Map<string, FfmpegFeatures>();
 
 async function ffmpegFeatures(ffmpeg: string, platform: Platform, env: NodeJS.ProcessEnv): Promise<FfmpegFeatures> {
-  const cached = encoderCache.get(ffmpeg);
+  const key = `${platform}:${ffmpeg}`;
+  const cached = encoderCache.get(key);
   if (cached) return cached;
   const [encoders, devices, amixHelp, version] = await Promise.all([
     realRunner(ffmpeg, ["-hide_banner", "-encoders"], env),
@@ -201,7 +202,7 @@ async function ffmpegFeatures(ffmpeg: string, platform: Platform, env: NodeJS.Pr
     amixNormalize: amixHelp.status === 0 && supportsAmixNormalize(amixHelp.stdout + amixHelp.stderr),
     inputThreadQueue: inputThreadQueue(parseFfmpegMajorVersion(version.stdout + version.stderr)),
   };
-  encoderCache.set(ffmpeg, features);
+  encoderCache.set(key, features);
   return features;
 }
 
