@@ -489,9 +489,9 @@ pub fn run() {
             // pointer position, not from webview hover events.
             webcam_controls::ensure_running(app.handle());
             // RecordingController and LocalState are managed on the builder.
-            // Expire stale local recordings once per launch, not only while the
-            // Local panel happens to be open.
-            local::sweep_on_launch(app.handle());
+            // Recover interrupted agent notes before the launch-time Local
+            // recording sweep marks interrupted processing as failed.
+            agent_bridge::recover_local_mark_journals_on_launch(app.handle());
             // Agent bridge (UDS control surface for @clipy/cli). Spawned
             // after RecordingController + AuthState are managed — the
             // bridge resolves both from the app handle per request.

@@ -86,9 +86,9 @@ const HARD_CAP_SEC: u64 = 1800;
 /// retries the resulting 5xx forever — which would wedge the app in
 /// "uploading" and hang `clipy session stop`. Refuse marks past this at
 /// `mark` time (with a clear error) rather than dying at upload time.
-const MAX_MARKS: usize = 200;
+const MAX_MARKS: usize = crate::local::MAX_AGENT_MARKS;
 /// Max characters per mark. Matches the server's `MAX_NOTE_CHARS = 1000`.
-const MAX_MARK_CHARS: usize = 1000;
+const MAX_MARK_CHARS: usize = crate::local::MAX_AGENT_MARK_CHARS;
 /// How long a Local take's `stop` waits for the take to finish processing
 /// (transcript, moments, frames). Past it the result says so, and the AREC,
 /// already usable while Preparing, keeps updating in place.
@@ -121,7 +121,7 @@ const STOPPED_FROM_APP: &str =
 // Session state (one agent session at a time, guarded by COMMAND_LOCK)
 // ---------------------------------------------------------------------------
 
-#[derive(Clone, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 struct Mark {
     #[serde(rename = "startMs")]
     start_ms: u64,
@@ -150,16 +150,17 @@ static LAST_RESULT: Mutex<Option<serde_json::Value>> = Mutex::new(None);
 static EXTERNAL_STOP: Mutex<Option<String>> = Mutex::new(None);
 static COMMAND_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-/// Drop the active agent session IF it belongs to `recording_id`. Called by the
-/// recording controller from EVERY stop/cancel path (human tray/menu clicks and
-/// UI commands included) so a recording the user ends from the app can never
-/// leave a stale `SESSION` behind — which the max-duration watchdog or a later
-/// `clipy session stop` could otherwise use to stop a NEWER, unrelated
-/// recording. A no-op when no session matches (the common case: web/human
-/// recordings, or the agent's own stop path, which already took `SESSION`
-/// before calling the controller). Records an [`EXTERNAL_STOP`] marker so the
-/// agent's next command reports the app-side stop clearly.
-pub fn clear_session_for(recording_id: &str) {
+/// Drop the active agent session if it belongs to `recording_id`. Called by the
+/// recording controller from stop/cancel paths so the watchdog or a later
+/// `clipy session stop` cannot act on a newer, unrelated recording. An app-side
+/// stop commits Local marks before dropping the journal; Cancel discards them.
+/// A no-op when no session matches (including the agent's own stop path, which
+/// already took `SESSION`). Records an [`EXTERNAL_STOP`] marker for the CLI.
+pub fn clear_session_for<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+    recording_id: &str,
+    preserve_local_marks: bool,
+) {
     let cleared = {
         let mut guard = SESSION.lock();
         match guard.as_ref() {
@@ -168,13 +169,138 @@ pub fn clear_session_for(recording_id: &str) {
         }
     };
     if let Some(session) = cleared {
-        let _ = std::fs::remove_file(&session.journal_path);
+        if session.mode == RecordingMode::Local && preserve_local_marks {
+            let notes: Vec<crate::local::NarrationNote> = sorted_marks(&session.marks)
+                .into_iter()
+                .map(|mark| crate::local::NarrationNote {
+                    start_ms: mark.start_ms,
+                    text: mark.text,
+                })
+                .collect();
+            match crate::local::directory(app, recording_id)
+                .and_then(|dir| crate::local::save_agent_marks(&dir, &notes))
+            {
+                Ok(()) => {
+                    if let Err(error) = std::fs::remove_file(&session.journal_path) {
+                        tracing::warn!(recording_id, "saved agent marks but could not remove their journal: {error}");
+                    }
+                }
+                Err(error) => tracing::warn!(recording_id, "could not save agent marks while stopping from the app; journal kept for recovery: {error:#}"),
+            }
+        } else {
+            let _ = std::fs::remove_file(&session.journal_path);
+        }
         *EXTERNAL_STOP.lock() = Some(recording_id.to_string());
         tracing::info!(
             recording_id,
             "agent session ended from the app — cleared the bridge session"
         );
     }
+}
+
+/// Write the complete starting note set before the bridge reports the session
+/// as active. Each later `mark` appends and syncs one line.
+fn create_mark_journal(path: &Path, marks: &[Mark]) -> std::io::Result<()> {
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)?;
+    let result = (|| {
+        for mark in marks {
+            let line = serde_json::to_vec(mark).map_err(std::io::Error::other)?;
+            file.write_all(&line)?;
+            file.write_all(b"\n")?;
+        }
+        file.sync_all()
+    })();
+    drop(file);
+    if result.is_err() {
+        let _ = std::fs::remove_file(path);
+    }
+    result
+}
+
+/// Append one complete JSONL record. If writing or syncing fails, roll the
+/// partial append back so a later mark can still be recovered independently.
+fn append_mark_journal(path: &Path, mark: &Mark) -> std::io::Result<()> {
+    let mut file = std::fs::OpenOptions::new().append(true).open(path)?;
+    let old_len = file.metadata()?.len();
+    let write_result = (|| {
+        let line = serde_json::to_vec(mark).map_err(std::io::Error::other)?;
+        file.write_all(&line)?;
+        file.write_all(b"\n")?;
+        file.sync_data()
+    })();
+    if let Err(error) = write_result {
+        if let Err(rollback_error) = file.set_len(old_len).and_then(|()| file.sync_data()) {
+            tracing::error!("could not roll back a partial agent mark journal append: {rollback_error}");
+        }
+        return Err(error);
+    }
+    Ok(())
+}
+
+/// Replay journals for Local takes before the launch-time library scan marks
+/// interrupted processing as failed. Hosted recordings have no matching
+/// `local-recordings/<uuid>` folder and are deliberately left alone.
+fn recover_local_mark_journals_in(data_dir: &Path) -> anyhow::Result<usize> {
+    let local_root = data_dir.join("local-recordings");
+    if !local_root.is_dir() {
+        return Ok(0);
+    }
+    let mut recovered = 0;
+    for entry in std::fs::read_dir(data_dir)? {
+        let entry = entry?;
+        if !entry.file_type()?.is_file() {
+            continue;
+        }
+        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+            continue;
+        };
+        let Some(id) = name
+            .strip_prefix("agent-marks-")
+            .and_then(|name| name.strip_suffix(".jsonl"))
+        else {
+            continue;
+        };
+        let Ok(uuid) = uuid::Uuid::parse_str(id) else {
+            continue;
+        };
+        if uuid.to_string() != id {
+            continue;
+        }
+        let take_dir = local_root.join(id);
+        if !std::fs::symlink_metadata(&take_dir).is_ok_and(|metadata| metadata.is_dir())
+            || !std::fs::symlink_metadata(take_dir.join("status.json"))
+                .is_ok_and(|metadata| metadata.is_file())
+        {
+            continue;
+        }
+        match crate::local::recover_agent_mark_journal(&take_dir, &entry.path()) {
+            Ok(count) => recovered += count,
+            Err(error) => tracing::warn!(recording_id = id, "agent mark journal recovery skipped: {error:#}"),
+        }
+    }
+    Ok(recovered)
+}
+
+pub fn recover_local_mark_journals_on_launch<R: tauri::Runtime>(app: &AppHandle<R>) {
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let recovery_app = app.clone();
+        match tauri::async_runtime::spawn_blocking(move || {
+            let data_dir = recovery_app.path().app_data_dir()?;
+            recover_local_mark_journals_in(&data_dir)
+        })
+        .await
+        {
+            Ok(Ok(count)) if count > 0 => tracing::info!(count, "recovered agent narration marks from interrupted Local takes"),
+            Ok(Ok(_)) => {}
+            Ok(Err(error)) => tracing::warn!("agent mark recovery skipped at launch: {error:#}"),
+            Err(error) => tracing::warn!("agent mark recovery task failed at launch: {error}"),
+        }
+        crate::local::sweep_on_launch(&app);
+    });
 }
 
 /// If a prior [`clear_session_for`] flagged an app-side stop, consume it and
@@ -658,13 +784,6 @@ async fn cmd_start(app: &AppHandle, req: BridgeRequest) -> String {
     let recording_id_str = recording_id.to_string();
     crate::whats_new::mark_tried(app, "agent");
 
-    // Crash-durable mark journal.
-    let journal_path = app
-        .path()
-        .app_data_dir()
-        .map(|d| d.join(format!("agent-marks-{recording_id_str}.jsonl")))
-        .unwrap_or_else(|_| std::env::temp_dir().join("clipy-agent-marks.jsonl"));
-
     let mut marks: Vec<Mark> = Vec::new();
     if let Some(notes) = req.notes {
         for n in notes.into_iter().take(MAX_MARKS) {
@@ -673,6 +792,22 @@ async fn cmd_start(app: &AppHandle, req: BridgeRequest) -> String {
                 marks.push(Mark { start_ms: n.start_ms, text });
             }
         }
+    }
+
+    // Persist even the one-shot notes before reporting the session as active.
+    // The recording has already started, so roll it back if the journal cannot
+    // be created; claiming a durable session with an unwritable journal would
+    // silently lose the exact data this file protects.
+    let journal_path = match app.path().app_data_dir() {
+        Ok(dir) => dir.join(format!("agent-marks-{recording_id_str}.jsonl")),
+        Err(error) => {
+            let _ = rec.cancel(app).await;
+            return err_json("mark_journal_failed", &format!("could not locate the agent mark journal: {error}"));
+        }
+    };
+    if let Err(error) = create_mark_journal(&journal_path, &marks) {
+        let _ = rec.cancel(app).await;
+        return err_json("mark_journal_failed", &format!("could not create the agent mark journal: {error}"));
     }
 
     *SESSION.lock() = Some(AgentSession {
@@ -720,7 +855,7 @@ async fn cmd_start(app: &AppHandle, req: BridgeRequest) -> String {
             tracing::warn!(
                 "agent bridge: watchdog fired but the app is no longer recording this session — dropping stale session"
             );
-            clear_session_for(&watchdog_recording_id);
+            clear_session_for(&app_for_watchdog, &watchdog_recording_id, true);
         }
     });
 
@@ -785,19 +920,10 @@ fn cmd_mark(req: BridgeRequest) -> String {
         start_ms: session.started.elapsed().as_millis() as u64,
         text: text.chars().take(MAX_MARK_CHARS).collect(),
     };
-    // Journal first (crash durability), then the in-memory list. sync_data
-    // per mark: marks are rare and small; losing the last one to a crash is
-    // exactly what the journal exists to prevent.
-    if let Ok(line) = serde_json::to_string(&mark) {
-        if let Ok(mut f) = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&session.journal_path)
-        {
-            let _ = writeln!(f, "{line}");
-            let _ = f.flush();
-            let _ = f.sync_data();
-        }
+    // Journal first (crash durability), then the in-memory list. A failed
+    // write is reported to the agent and the mark is not acknowledged.
+    if let Err(error) = append_mark_journal(&session.journal_path, &mark) {
+        return err_json("mark_journal_failed", &format!("could not save this mark: {error}"));
     }
     session.marks.push(mark.clone());
     ok_json(serde_json::json!({
@@ -1146,6 +1272,66 @@ mod tests {
         .expect("serializes");
         assert_eq!(json["localTakes"], true);
         assert!(PROTOCOL_VERSION >= 4);
+    }
+
+    #[test]
+    fn launch_recovery_replays_only_journals_with_a_local_take() {
+        let data_dir = tempfile::tempdir().unwrap();
+        let id = uuid::Uuid::new_v4().to_string();
+        let take_dir = data_dir.path().join("local-recordings").join(&id);
+        std::fs::create_dir_all(&take_dir).unwrap();
+        std::fs::write(take_dir.join("status.json"), b"{}").unwrap();
+        let journal = data_dir.path().join(format!("agent-marks-{id}.jsonl"));
+        let mark = Mark {
+            start_ms: 1_500,
+            text: "Clicked Save".into(),
+        };
+        create_mark_journal(&journal, std::slice::from_ref(&mark)).unwrap();
+
+        assert_eq!(recover_local_mark_journals_in(data_dir.path()).unwrap(), 1);
+        let saved: Vec<crate::local::NarrationNote> = serde_json::from_slice(
+            &std::fs::read(take_dir.join(crate::local::AGENT_MARKS)).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(saved[0].start_ms, mark.start_ms);
+        assert_eq!(saved[0].text, mark.text);
+        assert!(!journal.exists());
+    }
+
+    #[test]
+    fn launch_recovery_replays_live_marks_appended_after_start() {
+        let data_dir = tempfile::tempdir().unwrap();
+        let id = uuid::Uuid::new_v4().to_string();
+        let take_dir = data_dir.path().join("local-recordings").join(&id);
+        std::fs::create_dir_all(&take_dir).unwrap();
+        std::fs::write(take_dir.join("status.json"), b"{}").unwrap();
+        let journal = data_dir.path().join(format!("agent-marks-{id}.jsonl"));
+        create_mark_journal(&journal, &[]).unwrap();
+        let mark = Mark {
+            start_ms: 2_500,
+            text: "Opened Settings".into(),
+        };
+        append_mark_journal(&journal, &mark).unwrap();
+
+        assert_eq!(recover_local_mark_journals_in(data_dir.path()).unwrap(), 1);
+        let saved: Vec<crate::local::NarrationNote> = serde_json::from_slice(
+            &std::fs::read(take_dir.join(crate::local::AGENT_MARKS)).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(saved[0].start_ms, mark.start_ms);
+        assert_eq!(saved[0].text, mark.text);
+        assert!(!journal.exists());
+    }
+
+    #[test]
+    fn launch_recovery_leaves_journals_without_local_take_matches() {
+        let data_dir = tempfile::tempdir().unwrap();
+        let id = uuid::Uuid::new_v4().to_string();
+        let journal = data_dir.path().join(format!("agent-marks-{id}.jsonl"));
+        create_mark_journal(&journal, &[]).unwrap();
+
+        assert_eq!(recover_local_mark_journals_in(data_dir.path()).unwrap(), 0);
+        assert!(journal.exists(), "a journal for a non-Local session is not discarded");
     }
 
     fn local_status(stage: &str, message: &str, dir: &Path) -> crate::local::Status {

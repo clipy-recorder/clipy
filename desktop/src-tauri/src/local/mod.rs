@@ -223,6 +223,11 @@ const MOMENT_SOURCES: [&str; 7] = ["spoken", "fused", "flare", "draw", "click", 
 /// segment and a key moment with a frame, as the CLI's local pipeline does
 /// for notes (cli/src/local/pipeline.ts narrationSegments/narrationMoments).
 pub(crate) const AGENT_MARKS: &str = "agent-marks.json";
+/// Agent marks stay within the hosted narration contract, including journals
+/// recovered after an interrupted Local take.
+pub(crate) const MAX_AGENT_MARKS: usize = 200;
+pub(crate) const MAX_AGENT_MARK_CHARS: usize = 1000;
+const MAX_AGENT_MARK_JOURNAL_BYTES: u64 = 1_500_000;
 /// The title and description an agent gave at start, written before Stop so
 /// every AREC of the take (Preparing included) carries them.
 pub(crate) const AGENT_DETAILS: &str = "agent-details.json";
@@ -959,6 +964,62 @@ fn read_interactions(dir: &Path) -> Result<Value> {
 
 pub(crate) fn save_agent_marks(dir: &Path, notes: &[NarrationNote]) -> Result<()> {
     write_json(&dir.join(AGENT_MARKS), &notes)
+}
+
+/// Restore a synced JSONL journal into a Local take before its processing is
+/// retried. The JSON array is the commit marker: if it is valid, the complete
+/// mark set was already saved before a crash and the journal is redundant.
+/// Otherwise, valid journal lines are replayed; an incomplete final line is
+/// ignored so one torn append cannot discard earlier marks.
+pub(crate) fn recover_agent_mark_journal(dir: &Path, journal: &Path) -> Result<usize> {
+    let target = dir.join(AGENT_MARKS);
+    match std::fs::read(&target) {
+        Ok(bytes) => {
+            if serde_json::from_slice::<Vec<NarrationNote>>(&bytes).is_ok() {
+                std::fs::remove_file(journal)?;
+                return Ok(0);
+            }
+            bail!("{} exists but is not valid JSON; kept the agent mark journal", target.display());
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
+    }
+
+    let metadata = std::fs::metadata(journal)?;
+    if metadata.len() > MAX_AGENT_MARK_JOURNAL_BYTES {
+        bail!("agent mark journal is larger than the safe recovery limit");
+    }
+    let bytes = std::fs::read(journal)?;
+    let mut notes = Vec::new();
+    let mut unreadable_lines = 0;
+    for line in bytes.split(|byte| *byte == b'\n') {
+        if line.is_empty() {
+            continue;
+        }
+        let Ok(mut note) = serde_json::from_slice::<NarrationNote>(line) else {
+            tracing::warn!("skipping an unreadable line in an interrupted agent mark journal");
+            unreadable_lines += 1;
+            continue;
+        };
+        note.text = note.text.chars().take(MAX_AGENT_MARK_CHARS).collect();
+        if note.text.trim().is_empty() {
+            continue;
+        }
+        if notes.len() == MAX_AGENT_MARKS {
+            tracing::warn!("agent mark journal exceeded the per-session mark limit; extra marks skipped");
+            break;
+        }
+        notes.push(note);
+    }
+
+    if notes.is_empty() && unreadable_lines > 0 {
+        bail!("agent mark journal had no readable marks; kept it for recovery");
+    }
+    if !notes.is_empty() {
+        save_agent_marks(dir, &notes)?;
+    }
+    std::fs::remove_file(journal)?;
+    Ok(notes.len())
 }
 
 #[derive(Debug, Default, Deserialize, Serialize, PartialEq)]
@@ -2985,6 +3046,32 @@ mod tests {
             start_ms,
             text: text.into(),
         }
+    }
+
+    #[test]
+    fn recovers_valid_journal_lines_and_ignores_a_torn_final_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let journal = dir.path().join("marks.jsonl");
+        let first = serde_json::to_string(&note(1_500, "Clicked Save")).unwrap();
+        std::fs::write(&journal, format!("{first}\n{{\"startMs\":2")).unwrap();
+
+        assert_eq!(recover_agent_mark_journal(dir.path(), &journal).unwrap(), 1);
+        assert_eq!(read_agent_marks(dir.path()), vec![note(1_500, "Clicked Save")]);
+        assert!(!journal.exists(), "a successful replay consumes the journal");
+    }
+
+    #[test]
+    fn recovery_is_idempotent_after_the_json_commit_was_written() {
+        let dir = tempfile::tempdir().unwrap();
+        let journal = dir.path().join("marks.jsonl");
+        let committed = note(1_500, "Clicked Save");
+        let later = note(2_000, "Opened Settings");
+        save_agent_marks(dir.path(), std::slice::from_ref(&committed)).unwrap();
+        std::fs::write(&journal, format!("{}\n", serde_json::to_string(&later).unwrap())).unwrap();
+
+        assert_eq!(recover_agent_mark_journal(dir.path(), &journal).unwrap(), 0);
+        assert_eq!(read_agent_marks(dir.path()), vec![committed]);
+        assert!(!journal.exists());
     }
 
     #[test]
