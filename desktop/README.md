@@ -233,9 +233,15 @@ Everything, unless you choose otherwise in Settings:
 
 macOS transcribes with Apple's on-device speech recognition; on macOS 26 and
 later, macOS may download Apple's speech model for your language the first
-time (no audio is sent). On Windows you
-download a speech model once ("English, fast" or "All languages") or use your
-own transcription key. Clipy Local has no telemetry.
+time (no audio is sent). On Windows Clipy Local downloads its speech model by
+itself, once, a few seconds after it first starts: "English, fast" (about
+104 MB, from GitHub) on a PC set to English, "All languages" (about 161 MB,
+from Hugging Face) on a PC set to another language. The download fetches the
+model files only; no audio or recording is sent. A take that ends before the
+download finishes waits for it, so the first recording has a transcript too.
+Cancel the download or remove the model in Settings and it stops downloading
+by itself; you can also use your own transcription key instead. Clipy Local
+has no telemetry.
 
 ## Contributing
 

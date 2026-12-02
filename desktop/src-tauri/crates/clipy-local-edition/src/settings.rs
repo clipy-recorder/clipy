@@ -240,6 +240,21 @@ impl LocalModelId {
     }
 }
 
+/// The model a fresh Windows install downloads by itself, from the user's
+/// locale (`en-US`): English, fast on an English PC or when the locale cannot
+/// be read, All languages on any other. An English-only model on, say, a
+/// Spanish PC would garble every take.
+pub fn first_run_model(locale: Option<&str>) -> LocalModelId {
+    let language = locale
+        .and_then(|l| l.split(['-', '_']).next())
+        .map(str::trim)
+        .filter(|l| !l.is_empty());
+    match language {
+        Some(l) if !l.eq_ignore_ascii_case("en") => LocalModelId::Multilingual,
+        _ => LocalModelId::EnglishFast,
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Stored settings (settings.json, no keys)
 // ---------------------------------------------------------------------------
@@ -952,6 +967,18 @@ pub fn url_host(value: &str) -> Option<String> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn first_run_model_follows_the_locale() {
+        assert_eq!(first_run_model(Some("en-US")), LocalModelId::EnglishFast);
+        assert_eq!(first_run_model(Some("en-GB")), LocalModelId::EnglishFast);
+        assert_eq!(first_run_model(Some("EN")), LocalModelId::EnglishFast);
+        assert_eq!(first_run_model(None), LocalModelId::EnglishFast);
+        assert_eq!(first_run_model(Some("")), LocalModelId::EnglishFast);
+        assert_eq!(first_run_model(Some("es-ES")), LocalModelId::Multilingual);
+        assert_eq!(first_run_model(Some("hi-IN")), LocalModelId::Multilingual);
+        assert_eq!(first_run_model(Some("zh_CN")), LocalModelId::Multilingual);
+    }
 
     // Use the same variants for iteration and the exhaustive match so the
     // compiler flags any variant missing from the tests.

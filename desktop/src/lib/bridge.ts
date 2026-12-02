@@ -630,6 +630,9 @@ export interface LocalRecordingProgressDto {
    * a paste that is not there. */
   arec_copied?: boolean;
   title?: string | null;
+  /** A ready take whose transcript can be made again once a setting is
+   * fixed (the speech model was not downloaded yet): offer Retry. */
+  transcript_retry?: boolean;
 }
 
 export function onLocalRecordingProgress(
@@ -2185,6 +2188,9 @@ export interface LocalLibraryRowDto {
   /** Stop sealed the video; until then it is still growing. */
   sealed: boolean;
   origin: "agent" | "talk" | "user";
+  /** A ready take whose transcript can be made again (see
+   * `LocalRecordingProgressDto.transcript_retry`): offer Retry. */
+  transcriptRetry?: boolean;
 }
 
 export interface SavedFileDto {

@@ -599,7 +599,7 @@ function RecordingDetail({ row, onChanged }: { row: LocalLibraryRowDto; onChange
           {revealLabel}
         </ActionButton>
         <div className="ml-auto flex items-center gap-1">
-          {status === "failed" && (
+          {(status === "failed" || row.transcriptRetry) && (
             <ActionButton icon="bulb" onClick={() => void act("retry_local_recording", { id: row.id })}>{t("actions.retry")}</ActionButton>
           )}
           <IconButton

@@ -1,7 +1,8 @@
 # Builds Clipy Local the way desktop/README.md tells a person to, on macOS
 # and Windows, and checks that the result installs and starts on its own:
 # the README's steps (`pnpm install --frozen-lockfile`, `pnpm tauri:build`),
-# an app bundle that carries its own FFmpeg, and a process that stays up.
+# an app bundle that carries its own FFmpeg, a process that stays up, and
+# on Windows the speech model downloading by itself.
 # The .dmg and the installer are kept as run artifacts for testers.
 #
 # It takes up to an hour on each platform, so it does not run on every pull
@@ -181,6 +182,17 @@ jobs:
           Start-Sleep -Seconds 30
           if ($proc.HasExited) { throw "Clipy Local exited with code $($proc.ExitCode) within 30 seconds of starting." }
           Write-Host "Clipy Local is running after 30 seconds."
+          # A fresh install downloads its speech model by itself, so the first
+          # recording has a transcript. The runner is set to English, so that
+          # is "English, fast".
+          $marker = "$env:LOCALAPPDATA\clipy-local\models\english-fast\.installed.json"
+          $deadline = (Get-Date).AddMinutes(5)
+          while (-not (Test-Path $marker) -and (Get-Date) -lt $deadline -and -not $proc.HasExited) {
+            Start-Sleep -Seconds 5
+          }
+          if ($proc.HasExited) { throw "Clipy Local exited with code $($proc.ExitCode) while downloading its speech model." }
+          if (-not (Test-Path $marker)) { throw "Clipy Local did not download its speech model within 5 minutes of starting." }
+          Write-Host "The speech model downloaded by itself."
           Stop-Process -Id $proc.Id -Force
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

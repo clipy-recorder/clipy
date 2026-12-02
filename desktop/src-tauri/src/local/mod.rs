@@ -161,6 +161,11 @@ pub struct Status {
     pub arec_copied: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
+    /// A ready take whose transcript ended on something the user can fix
+    /// (the speech model was not downloaded, no key): the take offers Retry.
+    /// Listing recomputes it; Clipy Local on Windows only.
+    #[serde(default)]
+    pub transcript_retry: bool,
 }
 
 /// Moments whose screenshot would not decode, one AREC capture-gap line each.
@@ -529,6 +534,7 @@ fn write_status<R: Runtime>(
         recorded_at_ms: 0,
         arec_copied,
         title: normalized_title(dir),
+        transcript_retry: false,
     };
     write_json(&dir.join("status.json"), &status)?;
     if let Err(err) = app.emit(crate::types::EVENT_LOCAL_RECORDING_PROGRESS, &status) {
@@ -738,7 +744,10 @@ pub async fn local_setup() -> Result<Value, String> {
 }
 
 /// Local edition: no account and no recording gate, only the native checks.
+/// On Windows a missing speech model is fetched again now, so it can be ready
+/// when the take ends.
 pub async fn preflight_new_recording<R: Runtime>(app: &AppHandle<R>) -> Result<()> {
+    settings::kick_model_download(app);
     preflight(app).await
 }
 
@@ -1697,8 +1706,7 @@ fn local_edition_transcribe<R: Runtime>(
     transcript: &mut Transcript,
     transcript_path: &Path,
 ) -> Result<()> {
-    let _ = handle;
-    edition::transcribe(app, dir, cancel, video, transcript, transcript_path)
+    edition::transcribe(app, dir, cancel, handle, video, transcript, transcript_path)
 }
 
 fn overview_moments(duration: u64) -> Vec<Moment> {
@@ -2638,6 +2646,7 @@ fn scan_local_recordings(
             rewrite_audio_line(&dir);
         }
         row.bytes = dir_bytes(&dir);
+        row.transcript_retry = row.stage == "ready" && transcript_needs_retry(&dir);
         row.recorded_at_ms = viewer::recorded_at_ms(
             &viewer::read_json(&dir.join("metadata.json")),
             row.updated_at_ms,
@@ -2646,6 +2655,21 @@ fn scan_local_recordings(
     }
     rows.sort_by_key(|row| std::cmp::Reverse(row.updated_at_ms));
     Ok(rows)
+}
+
+/// Clipy Local on Windows: the transcript ended on a gap the user can fix
+/// in Settings ("..., then Retry."), so the take should offer Retry.
+#[cfg(target_os = "windows")]
+fn transcript_needs_retry(dir: &Path) -> bool {
+    std::fs::read(dir.join("transcript.json"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Transcript>(&bytes).ok())
+        .is_some_and(|t| clipy_local_edition::transcript::needs_retry(&t.gaps))
+}
+
+#[cfg(not(target_os = "windows"))]
+fn transcript_needs_retry(_dir: &Path) -> bool {
+    false
 }
 
 fn trash_folder(dir: &Path) -> Result<()> {
@@ -3816,6 +3840,7 @@ mod tests {
                 recorded_at_ms: 0,
                 arec_copied: true,
                 title: None,
+                transcript_retry: false,
             },
         )
         .unwrap();

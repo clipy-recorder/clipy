@@ -522,6 +522,9 @@ pub fn run() {
             // The default transcription model downloads by itself once,
             // in the background. Official app on macOS and Windows.
             transcription_models::spawn_auto_download(app.handle().clone());
+            // Clipy Local on Windows: its own chosen model downloads by
+            // itself too, so the first recording gets a transcript.
+            local::settings::spawn_model_setup(app.handle().clone());
             // Offers to record when a call starts (meeting notes on).
             meetings::start_detection(app.handle());
 
