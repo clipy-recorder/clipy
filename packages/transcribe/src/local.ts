@@ -10,12 +10,13 @@ import { fileURLToPath } from "node:url";
 import { throwIfAborted } from "./audio.js";
 import {
   groupTokensIntoSegments,
+  mergePieceTokens,
   planChunks,
-  tokensInCore,
   toTimeline,
   trimToSpeech,
   type ChunkPlan,
   type ChunkPlanOptions,
+  type PieceTokens,
   type RelativeSegment,
   type SilenceSpan,
 } from "./chunking.js";
@@ -224,7 +225,7 @@ export async function transcribeLocal(
 
   // Token-level merge for models with token times (Parakeet), so a sentence
   // running across a cut is kept once; one segment per piece otherwise (Whisper).
-  const timed: Array<{ token: string; t: number }> = [];
+  const tokenPieces: PieceTokens[] = [];
   const wholePieces: RelativeSegment[] = [];
   const gaps: TranscriptGap[] = plan.filter((p) => noSpeech.has(p.index)).map((p) => pieceGap(p, NO_SPEECH_GAP_REASON));
   const langs = new Map<string, number>();
@@ -238,7 +239,7 @@ export async function transcribeLocal(
     succeeded++;
     if (a.lang) langs.set(a.lang, (langs.get(a.lang) ?? 0) + 1);
     if (a.tokens.length > 0 && a.timestamps.length === a.tokens.length) {
-      timed.push(...tokensInCore(p, a.tokens, a.timestamps));
+      tokenPieces.push({ plan: p, tokens: a.tokens, timestamps: a.timestamps });
     } else {
       // Whisper gives no token times: one segment over the speech in the piece.
       const text = a.text.trim();
@@ -246,6 +247,7 @@ export async function transcribeLocal(
       if (text) wholePieces.push({ start: span.startSec, end: span.endSec, text });
     }
   }
+  const timed = mergePieceTokens(tokenPieces);
   timed.sort((x, y) => x.t - y.t);
   const segments = toTimeline([
     ...groupTokensIntoSegments(

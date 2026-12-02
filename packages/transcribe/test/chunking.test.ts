@@ -3,6 +3,7 @@ import {
   groupTokensIntoSegments,
   groupWordsIntoSegments,
   mergePieces,
+  mergePieceTokens,
   parseSilencedetectOutput,
   planChunks,
   speechSecIn,
@@ -203,6 +204,31 @@ describe("grouping", () => {
     const fromB = tokensInCore(b, [" one", " two", " three"], [128 - 127.5, 129.5 - 127.5, 131 - 127.5]);
     expect(fromA).toEqual([{ token: " one", t: 128 }, { token: " two", t: 129.5 }]);
     expect(fromB).toEqual([{ token: " three", t: 131 }]);
+  });
+
+  it("neither drops nor duplicates a word whose timestamp shifts across a boundary", () => {
+    const [a, b] = planChunks([{ startSec: 129, endSec: 131 }], 250, LOCAL_CHUNKING["english-fast"]);
+    // Case 1: both copies fall outside their respective cores (130.02 in A, 129.98 in B).
+    const droppedCase = mergePieceTokens([
+      { plan: a, tokens: [" Click", " Save", " now"], timestamps: [129, 130.02, 131] },
+      {
+        plan: b,
+        tokens: [" Click", " Save", " now"],
+        timestamps: [129 - b.extractStartSec, 129.98 - b.extractStartSec, 131 - b.extractStartSec],
+      },
+    ]);
+    expect(droppedCase.map((x) => x.token)).toEqual([" Click", " Save", " now"]);
+
+    // Case 2: both copies fall inside their respective cores (129.98 in A, 130.02 in B).
+    const dupCase = mergePieceTokens([
+      { plan: a, tokens: [" Click", " Save", " now"], timestamps: [129, 129.98, 131] },
+      {
+        plan: b,
+        tokens: [" Click", " Save", " now"],
+        timestamps: [129 - b.extractStartSec, 130.02 - b.extractStartSec, 131 - b.extractStartSec],
+      },
+    ]);
+    expect(dupCase.map((x) => x.token)).toEqual([" Click", " Save", " now"]);
   });
 
   it("groups words at sentence ends and pauses", () => {

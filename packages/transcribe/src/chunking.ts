@@ -257,6 +257,108 @@ export function tokensInCore(plan: ChunkPlan, tokens: string[], timestamps: numb
   return out;
 }
 
+export interface PieceTokens {
+  plan: ChunkPlan;
+  tokens: string[];
+  timestamps: number[];
+}
+
+const OVERLAP_ANCHOR_WINDOW_SEC = 5;
+
+function toTimelineTokens(piece: PieceTokens): Array<{ token: string; t: number }> {
+  const out: Array<{ token: string; t: number }> = [];
+  for (let i = 0; i < piece.tokens.length; i++) {
+    const rel = piece.timestamps[i];
+    if (typeof rel !== "number" || !Number.isFinite(rel)) continue;
+    out.push({ token: piece.tokens[i], t: rel + piece.plan.extractStartSec });
+  }
+  return out;
+}
+
+/**
+ * Find a matching token pair (i in `left`, j in `right`) near `boundary` so
+ * adjacent overlapping chunks are stitched at the same word rather than
+ * independently cut by timestamp (which can drop or duplicate a word whose
+ * timestamp shifts slightly across the boundary).
+ */
+function findBoundaryAnchor(
+  left: Array<{ token: string; t: number }>,
+  right: Array<{ token: string; t: number }>,
+  boundary: number,
+): { leftIndex: number; rightIndex: number } | null {
+  const lo = boundary - OVERLAP_ANCHOR_WINDOW_SEC;
+  const hi = boundary + OVERLAP_ANCHOR_WINDOW_SEC;
+  let best: { leftIndex: number; rightIndex: number; score: number } | null = null;
+
+  for (let i = 0; i < left.length; i++) {
+    const lt = left[i].t;
+    if (lt < lo || lt > hi) continue;
+    const normL = left[i].token.trim().toLowerCase();
+    if (!normL) continue;
+    for (let j = 0; j < right.length; j++) {
+      const rt = right[j].t;
+      if (rt < lo || rt > hi) continue;
+      if (right[j].token.trim().toLowerCase() !== normL) continue;
+      // Prefer matches where both timestamps are close to each other and to the boundary.
+      const score = Math.abs(lt - rt) * 2 + Math.abs((lt + rt) / 2 - boundary);
+      if (!best || score < best.score) {
+        best = { leftIndex: i, rightIndex: j, score };
+      }
+    }
+  }
+  return best ? { leftIndex: best.leftIndex, rightIndex: best.rightIndex } : null;
+}
+
+/**
+ * Merge token lists from adjacent chunks onto one timeline, stitching at
+ * overlapping boundaries so words near a cut are neither dropped nor duplicated.
+ */
+export function mergePieceTokens(pieces: PieceTokens[]): Array<{ token: string; t: number }> {
+  if (pieces.length === 0) return [];
+  const sorted = [...pieces].sort((a, b) => a.plan.index - b.plan.index);
+  if (sorted.length === 1) {
+    return tokensInCore(sorted[0].plan, sorted[0].tokens, sorted[0].timestamps);
+  }
+
+  const timelineLists = sorted.map(toTimelineTokens);
+  // Compute start/end slice indices for each piece.
+  const startIdx = new Array<number>(sorted.length).fill(0);
+  const endIdx = timelineLists.map((list) => list.length);
+
+  for (let k = 0; k < sorted.length - 1; k++) {
+    const leftPlan = sorted[k].plan;
+    const rightPlan = sorted[k + 1].plan;
+    const boundary = leftPlan.keepEndSec;
+    if (!Number.isFinite(boundary) || boundary !== rightPlan.keepStartSec) {
+      // Non-adjacent pieces (e.g. a silent piece was skipped): fall back to core bounds.
+      endIdx[k] = timelineLists[k].findIndex((tok) => tok.t >= leftPlan.keepEndSec);
+      if (endIdx[k] === -1) endIdx[k] = timelineLists[k].length;
+      const nextStart = timelineLists[k + 1].findIndex((tok) => tok.t >= rightPlan.keepStartSec);
+      startIdx[k + 1] = nextStart === -1 ? timelineLists[k + 1].length : nextStart;
+      continue;
+    }
+
+    const anchor = findBoundaryAnchor(timelineLists[k], timelineLists[k + 1], boundary);
+    if (anchor) {
+      endIdx[k] = anchor.leftIndex + 1;
+      startIdx[k + 1] = anchor.rightIndex + 1;
+    } else {
+      const cutL = timelineLists[k].findIndex((tok) => tok.t >= boundary);
+      endIdx[k] = cutL === -1 ? timelineLists[k].length : cutL;
+      const cutR = timelineLists[k + 1].findIndex((tok) => tok.t >= boundary);
+      startIdx[k + 1] = cutR === -1 ? timelineLists[k + 1].length : cutR;
+    }
+  }
+
+  const out: Array<{ token: string; t: number }> = [];
+  for (let k = 0; k < sorted.length; k++) {
+    const s = Math.max(0, startIdx[k]);
+    const e = Math.max(s, endIdx[k]);
+    out.push(...timelineLists[k].slice(s, e));
+  }
+  return out;
+}
+
 /** Segments that are already on the recording's timeline (seconds) as sorted, non-overlapping ms segments. */
 export function toTimeline(segments: RelativeSegment[]): TranscriptSegment[] {
   return mergePieces([
