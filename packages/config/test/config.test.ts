@@ -335,13 +335,15 @@ describe("transcription presets", () => {
     });
   });
 
-  it("keeps default openai-compatible behaviour when no kind is set anywhere and base URL is given", () => {
+  it("does not send the local default model name to a server when only a base URL is given", () => {
     const missing = { CLIPY_LOCAL_CONFIG: join(dir, "absent.json") };
-    expect(loadConfig({ ...missing, CLIPY_TRANSCRIBE_BASE_URL: "http://127.0.0.1:8000/v1" }).transcription).toEqual({
+    const url = "http://127.0.0.1:8000/v1";
+    expect(errorOf(() => loadConfig({ ...missing, CLIPY_TRANSCRIBE_BASE_URL: url })).message).toMatch(/needs a model name/);
+    expect(loadConfig({ ...missing, CLIPY_TRANSCRIBE_BASE_URL: url, CLIPY_TRANSCRIBE_MODEL: "large-v3" }).transcription).toEqual({
       kind: "openai-compatible",
-      baseUrl: "http://127.0.0.1:8000/v1",
+      baseUrl: url,
       apiKey: "",
-      model: "english-fast",
+      model: "large-v3",
     });
   });
 
