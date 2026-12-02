@@ -795,6 +795,32 @@ describe("UTF-8 BOM config files", () => {
   });
 });
 
+describe("UTF-16 config files", () => {
+  /** How Windows PowerShell 5.1 saves `'{...}' > config.json`: UTF-16 LE with a byte order mark. */
+  function writeUtf16(text: string) {
+    writeConfig("");
+    writeFileSync(file, Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(text, "utf16le")]));
+  }
+
+  it("loads a config file saved as UTF-16 LE", () => {
+    writeUtf16('{"transcription":{"kind":"none"}}\r\n');
+
+    expect(loadConfig(env).transcription).toEqual({ kind: "none" });
+  });
+
+  it("rewrites a UTF-16 config as UTF-8 and keeps existing settings", () => {
+    writeUtf16('{"transcription":{"kind":"none"},"futureSetting":{"a":1}}');
+
+    saveConfig({ transcription: { kind: "local", model: "multilingual" } }, env);
+
+    expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({
+      version: 1,
+      transcription: { kind: "local", model: "multilingual" },
+      futureSetting: { a: 1 },
+    });
+  });
+});
+
 describe("config saved by a newer version", () => {
   it("loadConfig throws a clear ConfigError when the file has version: 2", () => {
     writeConfig({ version: 2, model: { preset: "openai", apiKey: "sk-secret-123" } });

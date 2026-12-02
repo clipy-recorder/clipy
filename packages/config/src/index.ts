@@ -143,14 +143,16 @@ function badJsonOffset(text: string): number {
 
 /** The file as saved, validated. A missing file is an empty config. */
 function readStored(path: string): StoredFile {
-  let text: string;
+  let bytes: Buffer;
   try {
-    text = readFileSync(path, "utf8");
+    bytes = readFileSync(path);
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
     if (code === "ENOENT") return {};
     throw new ConfigError(`Cannot read the config file ${path} (${code ?? "unknown error"}).`);
   }
+  // Windows PowerShell 5.1 saves files written with `>` or Out-File as UTF-16 LE, with a byte order mark.
+  let text = bytes[0] === 0xff && bytes[1] === 0xfe ? bytes.subarray(2).toString("utf16le") : bytes.toString("utf8");
   // Ignore a leading UTF-8 BOM added by some text editors.
   if (text.charCodeAt(0) === 0xfeff) {
     text = text.slice(1);
