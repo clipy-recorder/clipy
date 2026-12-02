@@ -505,6 +505,18 @@ describe("Linux system audio (pactl)", () => {
     expect(mon).toBe("bluez_sink.AA_BB.monitor");
   });
 
+  it("reads the pactl info fallback in the C locale, whatever the user's language", async () => {
+    // pactl translates its labels: with LANG=de_DE.UTF-8, PulseAudio prints "Standard-Ziel:" for "Default Sink:".
+    const run: Runner = async (_cmd, args, env) => {
+      if (args[0] === "get-default-sink") return { status: 1, stdout: "", stderr: "No valid command specified." };
+      const label = env?.LC_ALL === "C" ? "Default Sink" : "Standard-Ziel";
+      return { status: 0, stdout: `Server-Name: pulseaudio\n${label}: alsa_output.pci-0000_00_1f.3.analog-stereo\n`, stderr: "" };
+    };
+    expect(await defaultSinkMonitor(run, { LANG: "de_DE.UTF-8", LC_ALL: "de_DE.UTF-8" })).toBe(
+      "alsa_output.pci-0000_00_1f.3.analog-stereo.monitor",
+    );
+  });
+
   it("returns null from defaultSinkMonitor when pactl is missing or output is empty", async () => {
     expect(await defaultSinkMonitor(fakeRunner({}))).toBeNull();
     expect(

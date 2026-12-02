@@ -208,7 +208,8 @@ export async function defaultSinkMonitor(run: Runner = realRunner, env: NodeJS.P
     return sinkFromDirect.endsWith(".monitor") ? sinkFromDirect : `${sinkFromDirect}.monitor`;
   }
   // PulseAudio < 14 has no `get-default-sink` subcommand; fall back to `pactl info`.
-  const info = await run("pactl", ["info"], env);
+  // Its labels are translated ("Standard-Ziel:" in German), so ask for the C locale.
+  const info = await run("pactl", ["info"], { ...env, LC_ALL: "C" });
   if (info.status !== 0) return null;
   const m = /^Default Sink:[ \t]*(.+)$/m.exec(info.stdout);
   const sinkFromInfo = m ? m[1].trim() : "";
