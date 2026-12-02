@@ -18,6 +18,12 @@ fn main() {
             .flag("-fobjc-arc")
             .flag("-mmacosx-version-min=12.3")
             .compile("clipy_clipboard");
+        println!("cargo:rerun-if-changed=src/notes_mac.m");
+        cc::Build::new()
+            .file("src/notes_mac.m")
+            .flag("-fobjc-arc")
+            .flag("-mmacosx-version-min=12.3")
+            .compile("clipy_notes");
         println!("cargo:rustc-link-lib=framework=AppKit");
         println!("cargo:rustc-link-lib=framework=Carbon");
         println!("cargo:rerun-if-changed=src/camera_effects.m");
