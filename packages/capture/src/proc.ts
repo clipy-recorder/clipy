@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { accessSync, constants, statSync } from "node:fs";
-import { delimiter, join } from "node:path";
+import { delimiter, join, isAbsolute, win32, posix } from "node:path";
 import type { Platform } from "./types.js";
 
 export function currentPlatform(): Platform {
@@ -36,7 +36,13 @@ export const realRunner: Runner = (cmd, args, env = process.env) =>
 
 /** Look a program up on PATH (and PATHEXT on Windows) without spawning it. */
 export function findExecutable(name: string, platform: Platform = currentPlatform(), env: NodeJS.ProcessEnv = process.env): string | null {
-  if (name.includes("/") || (platform === "win32" && name.includes("\\"))) return isExecutable(name, platform) ? name : null;
+  if (
+    isAbsolute(name) ||
+    win32.isAbsolute(name) ||
+    posix.isAbsolute(name)
+  ) {
+    return isExecutable(name, platform) ? name : null;
+  }
   const path = env.PATH ?? env.Path ?? "";
   const sep = platform === "win32" ? ";" : delimiter;
   const exts = platform === "win32" ? (env.PATHEXT ?? ".EXE;.CMD;.BAT;.COM").split(";").filter(Boolean) : [""];
