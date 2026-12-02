@@ -1076,4 +1076,35 @@ describe("a provider that answers with a redirect", () => {
     expect(modelFallback).toBe("provider_error");
     expect(seen.requests).toBe(1);
   });
+
+  it("closes an unreleased flare at durationMs when the recording stops during hold-to-highlight", () => {
+    // If a user holds Control (key_code 59 on macOS) to highlight an element right at the end of a recording
+    // and stops recording while holding it, there is no key_up event.
+    // The flare must still be captured and closed at durationMs.
+    const events = asCursor([
+      { kind: "key_down", time_ms: 1000, key_code: 59 },
+      { kind: "key_up", time_ms: 1800, key_code: 59 },
+      // Second flare held until the end of recording:
+      { kind: "key_down", time_ms: 3000, key_code: 59 },
+    ]);
+    const durationMs = 4500;
+    const flares = detectFlareSpans(events, "mac", durationMs);
+    expect(flares).toEqual([
+      { startMs: 1120, endMs: 1800 },
+      { startMs: 3120, endMs: 4500 },
+    ]);
+  });
+
+  it("does not emit an unreleased flare if recording ends before grace period or if chorded", () => {
+    // Too short (within FLARE_GRACE_MS of 120ms):
+    const shortHold = asCursor([{ kind: "key_down", time_ms: 2950, key_code: 59 }]);
+    expect(detectFlareSpans(shortHold, "mac", 3000)).toEqual([]);
+
+    // Chorded with a non-modifier key before recording ends:
+    const chorded = asCursor([
+      { kind: "key_down", time_ms: 1000, key_code: 59 },
+      { kind: "key_down", time_ms: 1200, key_code: 0 }, // non-modifier key press makes it a chord
+    ]);
+    expect(detectFlareSpans(chorded, "mac", 2000)).toEqual([]);
+  });
 });
