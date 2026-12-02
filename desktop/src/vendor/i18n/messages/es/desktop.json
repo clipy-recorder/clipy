@@ -82,6 +82,8 @@
       "dontAllow": "No permitir"
     },
     "errors": {
+      "recordingFileMissing": "Clipy no encontró el archivo de esta grabación. Es posible que se haya movido o eliminado.",
+      "revealRecordingFileFailed": "Clipy no pudo mostrar el archivo de la grabación. Inténtalo de nuevo.",
       "notSignedIn": "No has iniciado sesión",
       "offline": "Estás sin conexión. Conéctate a internet e inténtalo de nuevo.",
       "offlineRecover": "Estás sin conexión. Conéctate a internet y vuelve a usar Recuperar.",

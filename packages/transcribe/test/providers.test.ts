@@ -139,6 +139,13 @@ describe("openai-compatible", () => {
     expect(r.language).toBeUndefined();
   });
 
+  it("keeps the transcript when language is null", async () => {
+    server = await fakeServer((_req, res) => json(res, { text: "ok", language: null, segments: [{ start: 0, end: 1, text: "ok" }] }));
+    const r = await transcribeOpenAICompatible(await audioInput(2), { baseUrl: server.url, apiKey: KEY, model: "whisper-1" });
+    expect(r.segments).toEqual([{ startMs: 0, endMs: 1000, text: "ok" }]);
+    expect(r.language).toBeUndefined();
+  });
+
   it.runIf(hasFfmpeg)("leaves language out of the transcribe() result when the name is unknown", async () => {
     server = await fakeServer((_req, res) => json(res, { language: "klingon", segments: [{ start: 0, end: 1, text: "ok" }] }));
     const media = join(tempDir(), "tone.wav");
@@ -369,6 +376,33 @@ describe("deepgram", () => {
     ]);
   });
 
+  it("keeps standalone punctuation with the preceding word across a pause and speaker change", async () => {
+    server = await fakeServer((_req, res) =>
+      json(res, {
+        results: {
+          channels: [
+            {
+              alternatives: [
+                {
+                  words: [
+                    { word: "done", punctuated_word: "Done", start: 0.2, end: 0.6, speaker: 0 },
+                    { word: ".", punctuated_word: ".", start: 1.8, end: 1.8, speaker: 1 },
+                    { word: "next", punctuated_word: "Next", start: 1.9, end: 2.3, speaker: 1 },
+                  ],
+                },
+              ],
+            },
+          ],
+        },
+      }),
+    );
+    const r = await transcribeDeepgram(await audioInput(3), { apiKey: KEY, baseUrl: server.url, diarize: true });
+    expect(r.segments).toEqual([
+      { startMs: 200, endMs: 600, text: "Done.", speaker: "0", words: [{ startMs: 200, endMs: 600, text: "Done." }] },
+      { startMs: 1900, endMs: 2300, text: "Next", speaker: "1", words: [{ startMs: 1900, endMs: 2300, text: "Next" }] },
+    ]);
+  });
+
   it("does not emit speaker labels when diarize is off even if the answer carries them", async () => {
     server = await fakeServer((_req, res) =>
       json(res, {
@@ -552,6 +586,75 @@ describe("deepgram", () => {
     expect(r.segments.map(({ words: _words, ...segment }) => segment)).toEqual([{ startMs: 200, endMs: 2700, text: "まずGitHub Actionsを開く。" }]);
   });
 
+  it("keeps the transcript when detected_language is null", async () => {
+    server = await fakeServer((_req, res) =>
+      json(res, { results: { channels: [{ detected_language: null }], utterances: [{ start: 0, end: 1, transcript: "ok" }] } }),
+    );
+    const r = await transcribeDeepgram(await audioInput(2), { apiKey: KEY, baseUrl: server.url });
+    expect(r.segments).toEqual([{ startMs: 0, endMs: 1000, text: "ok" }]);
+    expect(r.language).toBeUndefined();
+  });
+
+  it("joins Japanese word pieces in utterances, which every request asks for", async () => {
+    const words = [
+      { word: "まず", punctuated_word: "まず", start: 0.2, end: 0.6 },
+      { word: "github", punctuated_word: "GitHub", start: 0.6, end: 1.2 },
+      { word: "actions", punctuated_word: "Actions", start: 1.2, end: 1.9 },
+      { word: "を", punctuated_word: "を", start: 1.9, end: 2.1 },
+      { word: "開き", punctuated_word: "開き", start: 2.1, end: 2.7 },
+      { word: "ます", punctuated_word: "ます。", start: 2.7, end: 3.4 },
+    ];
+    const transcript = "まず GitHub Actions を 開き ます。";
+    server = await fakeServer((_req, res) =>
+      json(res, {
+        results: {
+          channels: [{ detected_language: "ja", alternatives: [{ transcript, words }] }],
+          utterances: [{ start: 0.2, end: 3.4, transcript, words }],
+        },
+      }),
+    );
+    const r = await transcribeDeepgram(await audioInput(4), { apiKey: KEY, baseUrl: server.url });
+    expect(r.segments).toEqual([
+      {
+        startMs: 200,
+        endMs: 3400,
+        text: "まずGitHub Actionsを開きます。",
+        words: [
+          { startMs: 200, endMs: 600, text: "まず" },
+          { startMs: 600, endMs: 1200, text: "GitHub" },
+          { startMs: 1200, endMs: 1900, text: "Actions" },
+          { startMs: 1900, endMs: 2100, text: "を" },
+          { startMs: 2100, endMs: 2700, text: "開き" },
+          { startMs: 2700, endMs: 3400, text: "ます。" },
+        ],
+      },
+    ]);
+  });
+
+  it("keeps the spacing an utterance transcript adds between Chinese and Latin text", async () => {
+    const transcript = "打开 GitHub CLI。";
+    const words = ["打", "开", "Git", "Hub", "CLI。"].map((word, i) => ({ word, start: i / 5, end: (i + 1) / 5 }));
+    server = await fakeServer((_req, res) =>
+      json(res, { results: { channels: [{ detected_language: "zh-CN" }], utterances: [{ start: 0, end: 1, transcript, words }] } }),
+    );
+    const r = await transcribeDeepgram(await audioInput(1), { apiKey: KEY, baseUrl: server.url });
+    expect(r.segments.map((s) => s.text)).toEqual([transcript]);
+  });
+
+  it("uses the configured unspaced language for utterances", async () => {
+    const words = [
+      { word: "次", punctuated_word: "次", start: 0.1, end: 0.4 },
+      { word: "に", punctuated_word: "に", start: 0.4, end: 0.6 },
+      { word: "進み", punctuated_word: "進み", start: 0.6, end: 1.0 },
+      { word: "ます", punctuated_word: "ます。", start: 1.0, end: 1.4 },
+    ];
+    server = await fakeServer((_req, res) =>
+      json(res, { results: { channels: [{}], utterances: [{ start: 0.1, end: 1.4, transcript: "次 に 進み ます。", words }] } }),
+    );
+    const r = await transcribeDeepgram(await audioInput(2), { apiKey: KEY, baseUrl: server.url, language: "ja" });
+    expect(r.segments.map((s) => s.text)).toEqual(["次に進みます。"]);
+  });
+
   it("reports HTTP errors safely", async () => {
     server = await fakeServer((_req, res) => json(res, { err_msg: SECRET_TEXT }, 402));
     await expectSafeError(transcribeDeepgram(await audioInput(1), { apiKey: KEY, baseUrl: server.url }), "deepgram", 402);
@@ -666,6 +769,16 @@ describe("assemblyai", () => {
     expect(r.engine).toBe("assemblyai:universal");
   });
 
+  it.each([{ words: null }, { words: [] }])("keeps completed AssemblyAI text when word timing is $words", async ({ words }) => {
+    server = await fakeServer((req, res) => {
+      if (req.url === "/v2/upload") return json(res, { upload_url: "u" });
+      if (req.method === "POST") return json(res, { id: "t-text", status: "queued" });
+      return json(res, { id: "t-text", status: "completed", text: "Speech without word times.", words });
+    });
+    const result = await transcribeAssemblyAI(await audioInput(2), { apiKey: KEY, baseUrl: server.url }, { pollIntervalMs: 5 });
+    expect(result.segments).toEqual([{ startMs: 0, endMs: 2000, text: "Speech without word times." }]);
+  });
+
   it("sends speaker_labels with an explicit language and labels utterances", async () => {
     server = await fakeServer((req, res) => {
       if (req.url === "/v2/upload") return json(res, { upload_url: "u" });
@@ -740,6 +853,26 @@ describe("assemblyai", () => {
           { startMs: 300, endMs: 900, text: "there." },
         ],
       },
+    ]);
+  });
+
+  it("keeps standalone punctuation with the preceding word across a pause when utterances are absent", async () => {
+    server = await fakeServer((req, res) => {
+      if (req.url === "/v2/upload") return json(res, { upload_url: "u" });
+      return json(res, {
+        id: "t-punct",
+        status: "completed",
+        words: [
+          { text: "One", start: 100, end: 400 },
+          { text: ".", start: 1500, end: 1500 },
+          { text: "Two", start: 1600, end: 2000 },
+        ],
+      });
+    });
+    const r = await transcribeAssemblyAI(await audioInput(3), { apiKey: KEY, baseUrl: server.url }, { pollIntervalMs: 5 });
+    expect(r.segments).toEqual([
+      { startMs: 100, endMs: 400, text: "One.", words: [{ startMs: 100, endMs: 400, text: "One." }] },
+      { startMs: 1600, endMs: 2000, text: "Two", words: [{ startMs: 1600, endMs: 2000, text: "Two" }] },
     ]);
   });
 
@@ -906,6 +1039,31 @@ describe("elevenlabs", () => {
     });
   });
 
+  it("keeps overlapping ElevenLabs word times on the final timeline", async () => {
+    server = await fakeServer((_req, res) => json(res, {
+      language_code: "eng",
+      words: [
+        { text: "Save", start: 0, end: 2.4, type: "word" },
+        { text: "it", start: 0.5, end: 0.8, type: "word" },
+        { text: "now", start: 2.6, end: 2.8, type: "word" },
+      ],
+    }));
+
+    const result = await transcribeElevenLabs(await audioInput(3), { apiKey: KEY, baseUrl: server.url });
+    expect(result.segments).toEqual([
+      {
+        startMs: 0,
+        endMs: 2800,
+        text: "Save it now",
+        words: [
+          { startMs: 0, endMs: 2400, text: "Save" },
+          { startMs: 500, endMs: 800, text: "it" },
+          { startMs: 2600, endMs: 2800, text: "now" },
+        ],
+      },
+    ]);
+  });
+
   it("joins Japanese character tokens, including a literal space inside a Latin name", async () => {
     const text = "画面でAI Lab。";
     server = await fakeServer((_req, res) => json(res, {
@@ -1003,6 +1161,24 @@ describe("elevenlabs", () => {
     server = await fakeServer((_req, res) => json(res, { language_code: reported, words: [{ text: "Hola", start: 0, end: 0.5, type: "word" }] }));
     const r = await transcribeElevenLabs(await audioInput(1), { apiKey: KEY, baseUrl: server.url });
     expect(r.language).toBe(code);
+  });
+
+  it("keeps standalone punctuation emitted after a pause with the preceding sentence", async () => {
+    server = await fakeServer((_req, res) =>
+      json(res, {
+        language_code: "eng",
+        words: [
+          { text: "Done", start: 1.0, end: 1.3, type: "word" },
+          { text: ".", start: 2.5, end: 2.5, type: "word" },
+          { text: "Next", start: 2.6, end: 2.9, type: "word" },
+        ],
+      }),
+    );
+    const r = await transcribeElevenLabs(await audioInput(4), { apiKey: KEY, baseUrl: server.url });
+    expect(r.segments).toEqual([
+      { startMs: 1000, endMs: 1300, text: "Done.", words: [{ startMs: 1000, endMs: 1300, text: "Done." }] },
+      { startMs: 2600, endMs: 2900, text: "Next", words: [{ startMs: 2600, endMs: 2900, text: "Next" }] },
+    ]);
   });
 
   it("reports HTTP errors safely", async () => {
@@ -1141,6 +1317,14 @@ describe("gemini", () => {
     expect(n).toBe(3);
     expect(r.language).toBe("en");
   });
+
+  it("keeps the transcript when language is null", async () => {
+    server = await fakeServer((_req, res) => json(res, reply({ language: null, segments: [{ start: 0, end: 1, text: "ok" }] })));
+    const r = await transcribeGemini(await audioInput(2), { apiKey: KEY, baseUrl: server.url });
+    expect(r.segments).toEqual([{ startMs: 0, endMs: 1000, text: "ok" }]);
+    expect(r.language).toBeUndefined();
+  });
+
   it("rejects an answer that is not the transcript format", async () => {
     server = await fakeServer((_req, res) => json(res, reply({ words: [SECRET_TEXT] })));
     const err = await transcribeGemini(await audioInput(1), { apiKey: KEY, baseUrl: server.url }).catch((e: Error) => e);
@@ -1163,7 +1347,58 @@ describe("gemini", () => {
     const fenced = await transcribeGemini(await audioInput(2), { apiKey: KEY, baseUrl: server.url });
     expect(fenced.segments).toEqual([{ startMs: 0, endMs: 2000, text: "Fenced ```code``` reply" }]);
   });
+  it("ignores Gemini thought parts when extracting transcript JSON", async () => {
+      const replies = [
+        {
+          candidates: [
+            {
+              content: {
+                parts: [
+                  { text: "Let me listen carefully before writing JSON.", thought: true },
+                  { text: JSON.stringify({ language: "en", segments: [{ start: 0, end: 2, text: "Hello there." }] }) },
+                ],
+              },
+            },
+          ],
+        },
+        {
+          candidates: [
+            {
+              content: {
+                parts: [
+                  { text: "Internal reasoning.", thought: true },
+                  { text: JSON.stringify({ language: "en", segments: [{ start: 0, end: 2, text: "Second check." }] }), thought: false },
+                ],
+              },
+            },
+          ],
+        },
+        {
+          candidates: [
+            {
+              content: {
+                parts: [{ text: SECRET_TEXT, thought: true }],
+              },
+            },
+          ],
+        },
+      ];
+      let i = 0;
+      server = await fakeServer((_req, res) => json(res, replies[i++]));
 
+      const first = await transcribeGemini(await audioInput(2), { apiKey: KEY, baseUrl: server.url });
+      expect(first.language).toBe("en");
+      expect(first.segments).toEqual([{ startMs: 0, endMs: 2000, text: "Hello there." }]);
+
+      const second = await transcribeGemini(await audioInput(2), { apiKey: KEY, baseUrl: server.url });
+      expect(second.segments).toEqual([{ startMs: 0, endMs: 2000, text: "Second check." }]);
+
+      const err = await transcribeGemini(await audioInput(2), { apiKey: KEY, baseUrl: server.url }).catch((e: Error) => e);
+      expect(err).toBeInstanceOf(ProviderError);
+      expect((err as Error).message).toMatch(/gemini.*had no transcript/);
+      expect((err as Error).message).not.toContain(SECRET_TEXT);
+    });
+    
   it("reports HTTP errors safely", async () => {
     server = await fakeServer((_req, res) => json(res, { error: { message: SECRET_TEXT } }, 400));
     await expectSafeError(transcribeGemini(await audioInput(1), { apiKey: KEY, baseUrl: server.url }), "gemini", 400);
@@ -1789,6 +2024,61 @@ describe("upload progress", () => {
 });
 
 describe("revai", () => {
+  it.runIf(hasFfmpeg)("forwards diarize through transcribe() and keeps repeated turns by the same speaker together", async () => {
+    server = await fakeServer((req, res) => {
+      if (req.url === "/speechtotext/v1/jobs") return json(res, { id: "public-speakers", status: "transcribed" });
+      return json(res, {
+        monologues: [
+          { speaker: 0, elements: [{ type: "text", value: "Hello", ts: 0, end_ts: 0.2 }] },
+          { speaker: 0, elements: [{ type: "text", value: "there", ts: 0.2, end_ts: 0.4 }] },
+          { speaker: 1, elements: [{ type: "text", value: "Hi", ts: 0.4, end_ts: 0.6 }] },
+        ],
+      });
+    });
+    const input = await audioInput(1);
+    const r = await transcribe(input.wavPath, { kind: "revai", apiKey: KEY, baseUrl: server.url }, { diarize: true });
+    expect(r.segments).toEqual([
+      { startMs: 0, endMs: 400, text: "Hello there", speaker: "0", words: [
+        { startMs: 0, endMs: 200, text: "Hello" },
+        { startMs: 200, endMs: 400, text: "there" },
+      ] },
+      { startMs: 400, endMs: 600, text: "Hi", speaker: "1", words: [{ startMs: 400, endMs: 600, text: "Hi" }] },
+    ]);
+  });
+
+  it.each([true, false, undefined])("preserves speaker turns only when diarize is enabled (%s)", async (diarize) => {
+    server = await fakeServer((req, res) => {
+      if (req.url === "/speechtotext/v1/jobs") return json(res, { id: "speakers", status: "transcribed" });
+      return json(res, {
+        monologues: [
+          { speaker: 0, elements: [{ type: "text", value: "Hello", ts: 0, end_ts: 0.3 }, { type: "punct", value: "." }] },
+          { speaker: 1, elements: [{ type: "text", value: "Hi", ts: 0.3, end_ts: 0.6 }, { type: "punct", value: "!" }] },
+        ],
+      });
+    });
+    const r = await transcribeRevAI(await audioInput(1), { apiKey: KEY, baseUrl: server.url, diarize });
+    expect(r.segments).toEqual(diarize ? [
+      { startMs: 0, endMs: 300, text: "Hello.", speaker: "0", words: [{ startMs: 0, endMs: 300, text: "Hello." }] },
+      { startMs: 300, endMs: 600, text: "Hi!", speaker: "1", words: [{ startMs: 300, endMs: 600, text: "Hi!" }] },
+    ] : [
+      { startMs: 0, endMs: 600, text: "Hello. Hi!", words: [
+        { startMs: 0, endMs: 300, text: "Hello." },
+        { startMs: 300, endMs: 600, text: "Hi!" },
+      ] },
+    ]);
+  });
+
+  it.each([null, undefined])("accepts a monologue without a speaker label (%s)", async (speaker) => {
+    server = await fakeServer((req, res) => {
+      if (req.url === "/speechtotext/v1/jobs") return json(res, { id: "unknown-speaker", status: "transcribed" });
+      return json(res, { monologues: [{ speaker, elements: [{ type: "text", value: "Hello", ts: 0, end_ts: 0.3 }] }] });
+    });
+    const r = await transcribeRevAI(await audioInput(1), { apiKey: KEY, baseUrl: server.url, diarize: true });
+    expect(r.segments).toEqual([
+      { startMs: 0, endMs: 300, text: "Hello", words: [{ startMs: 0, endMs: 300, text: "Hello" }] },
+    ]);
+  });
+
   it.each([undefined, "es"])("submits multipart media (language %s), polls the job, and maps monologue elements to ms segments", async (language) => {
     let polls = 0;
     server = await fakeServer((req, res) => {
@@ -2114,6 +2404,12 @@ describe("languageCode", () => {
     expect(languageCode(raw)).toBeUndefined();
   });
 });
+it.each(["constructor", "Constructor", "__proto__"])(
+  "does not treat prototype properties as language names: %s",
+  (raw) => {
+    expect(languageCode(raw)).toBeUndefined();
+  },
+);
 
 describe("one language form across engines", () => {
   it("normalises Gemini's language when the model answers with a name", async () => {
@@ -2153,6 +2449,24 @@ describe("one language form across engines", () => {
       expect(r.language).toBe(code);
       await server.close();
       server = null;
+    }
+  });
+});
+
+describe("unknown transcription kind", () => {
+  it.runIf(hasFfmpeg)("names the available kinds in the error", async () => {
+    const dir = tempDir();
+    const media = join(dir, "tone.m4a");
+    execFileSync(ffmpeg, ["-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "sine=duration=1", "-c:a", "aac", media]);
+    let message = "";
+    try {
+      await transcribe(media, { kind: "not-a-kind" } as never);
+    } catch (e) {
+      message = (e as Error).message;
+    }
+    expect(message).toContain('Unknown transcription kind "not-a-kind"');
+    for (const kind of ["local", "openai-compatible", "deepgram", "assemblyai", "elevenlabs", "gemini", "revai"]) {
+      expect(message).toContain(kind);
     }
   });
 });

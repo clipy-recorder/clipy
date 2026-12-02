@@ -394,46 +394,229 @@ fn tidy_punctuation(s: &str) -> String {
 /// Group words into readable segments: break at a sentence end once a segment
 /// has a few seconds in it, at a long pause, or once it runs too long.
 pub fn group_words_into_segments(words: &[TimedWord], joiner: &str) -> Vec<RelativeSegment> {
-    let mut segs = Vec::new();
-    let mut cur: Vec<&TimedWord> = Vec::new();
-    let flush = |cur: &mut Vec<&TimedWord>, segs: &mut Vec<RelativeSegment>| {
-        if cur.is_empty() {
-            return;
-        }
+    let placed: Vec<Placed> = words
+        .iter()
+        .map(|word| Placed { word, before: None })
+        .collect();
+    group_placed(&placed, |cur| {
         let joined = cur
             .iter()
-            .map(|w| w.text.trim())
+            .map(|p| p.word.text.trim())
             .filter(|t| !t.is_empty())
             .collect::<Vec<_>>()
             .join(joiner);
-        let text = tidy_punctuation(&joined).trim().to_string();
+        tidy_punctuation(&joined)
+    })
+}
+
+/// `group_words_into_segments` for a transcript in `language`: scripts written
+/// without spaces between words (Japanese, Chinese, Thai, Lao, Khmer, Burmese)
+/// take the spacing of the provider's display `transcript` when every word
+/// matches it in order, and otherwise only a space between two Latin words
+/// ("GitHub Actions"). Every other language is joined with spaces.
+/// `groupWordsForLanguage` in packages/transcribe/src/chunking.ts.
+pub fn group_words_for_language(
+    words: &[TimedWord],
+    language: Option<&str>,
+    transcript: Option<&str>,
+) -> Vec<RelativeSegment> {
+    if !is_unspaced_language(language) {
+        return group_words_into_segments(words, " ");
+    }
+    let aligned = transcript.and_then(|t| words_with_transcript_spacing(words, t));
+    let placed: Vec<Placed> = match &aligned {
+        Some(a) => a
+            .iter()
+            .map(|(word, before)| Placed {
+                word,
+                before: Some(before.as_str()),
+            })
+            .collect(),
+        None => words
+            .iter()
+            .map(|word| Placed { word, before: None })
+            .collect(),
+    };
+    group_placed(&placed, |cur| {
+        let mut out = String::new();
+        for (i, p) in cur.iter().enumerate() {
+            if i > 0 {
+                out.push_str(unspaced_separator(cur[i - 1], p));
+            }
+            out.push_str(&p.word.text);
+        }
+        out
+    })
+}
+
+/// A word and, when the display transcript gave it, the whitespace before it.
+struct Placed<'w> {
+    word: &'w TimedWord,
+    before: Option<&'w str>,
+}
+
+fn group_placed<'w>(
+    words: &[Placed<'w>],
+    join: impl Fn(&[&Placed<'w>]) -> String,
+) -> Vec<RelativeSegment> {
+    let mut segs = Vec::new();
+    let mut cur: Vec<&Placed<'w>> = Vec::new();
+    let mut segment_end = 0.0_f64;
+    let flush = |cur: &mut Vec<&Placed<'w>>, segment_end: f64, segs: &mut Vec<RelativeSegment>| {
+        if cur.is_empty() {
+            return;
+        }
+        let text = join(cur).trim().to_string();
         if !text.is_empty() {
-            let first = cur[0];
-            let last = cur[cur.len() - 1];
             segs.push(RelativeSegment {
-                start: first.start,
-                end: last.end.max(first.start),
+                start: cur[0].word.start,
+                end: segment_end,
                 text,
             });
         }
         cur.clear();
     };
-    for w in words {
+    for p in words {
+        let w = p.word;
         if w.text.trim().is_empty() {
             continue;
         }
-        if let Some(last) = cur.last() {
-            if w.start - last.end > SEGMENT_GAP_SEC || w.end - cur[0].start > SEGMENT_MAX_SEC {
-                flush(&mut cur, &mut segs);
-            }
+        if !cur.is_empty()
+            && (w.start - segment_end > SEGMENT_GAP_SEC
+                || w.end - cur[0].word.start > SEGMENT_MAX_SEC)
+        {
+            flush(&mut cur, segment_end, &mut segs);
         }
-        cur.push(w);
-        if ends_sentence(w.text.trim()) && w.end - cur[0].start >= 3.0 {
-            flush(&mut cur, &mut segs);
+        // Overlapping word timestamps can end out of order.
+        let word_end = w.start.max(w.end);
+        segment_end = if cur.is_empty() {
+            word_end
+        } else {
+            segment_end.max(word_end)
+        };
+        cur.push(p);
+        if ends_sentence(w.text.trim()) && w.end - cur[0].word.start >= 3.0 {
+            flush(&mut cur, segment_end, &mut segs);
         }
     }
-    flush(&mut cur, &mut segs);
+    flush(&mut cur, segment_end, &mut segs);
     segs
+}
+
+/// ISO 639-1 or 639-3 tags of scripts written without spaces, with or without
+/// a region or script subtag (`UNSPACED_LANGUAGE` in chunking.ts).
+fn is_unspaced_language(language: Option<&str>) -> bool {
+    let tag = language.unwrap_or("").trim().to_ascii_lowercase();
+    let base = tag.split(['-', '_']).next().unwrap_or("");
+    matches!(
+        base,
+        "ja" | "jpn"
+            | "zh"
+            | "zho"
+            | "chi"
+            | "cmn"
+            | "yue"
+            | "th"
+            | "tha"
+            | "lo"
+            | "lao"
+            | "km"
+            | "khm"
+            | "my"
+            | "mya"
+            | "bur"
+    )
+}
+
+/// The words with the whitespace the display transcript puts before each, or
+/// None when a word does not match the transcript in order.
+fn words_with_transcript_spacing(
+    words: &[TimedWord],
+    text: &str,
+) -> Option<Vec<(TimedWord, String)>> {
+    let mut aligned = Vec::new();
+    let mut offset = 0;
+    for word in words {
+        let token = word.text.trim();
+        if token.is_empty() {
+            continue;
+        }
+        let gap = offset;
+        offset += text[offset..].len() - text[offset..].trim_start().len();
+        if !text[offset..].starts_with(token) {
+            return None;
+        }
+        aligned.push((
+            TimedWord {
+                start: word.start,
+                end: word.end,
+                text: token.to_string(),
+            },
+            text[gap..offset].to_string(),
+        ));
+        offset += token.len();
+    }
+    text[offset..].trim().is_empty().then_some(aligned)
+}
+
+/// A letter of the Latin script (`\p{Script=Latin}` in chunking.ts, fullwidth
+/// forms included) or an ASCII digit.
+fn is_latin_or_digit(c: char) -> bool {
+    c.is_ascii_alphanumeric()
+        || matches!(
+            c,
+            '\u{AA}'
+                | '\u{BA}'
+                | '\u{C0}'..='\u{D6}'
+                | '\u{D8}'..='\u{F6}'
+                | '\u{F8}'..='\u{2AF}'
+                | '\u{1E00}'..='\u{1EFF}'
+                | '\u{2C60}'..='\u{2C7F}'
+                | '\u{A720}'..='\u{A7FF}'
+                | '\u{AB30}'..='\u{AB64}'
+                | '\u{FF21}'..='\u{FF3A}'
+                | '\u{FF41}'..='\u{FF5A}'
+        )
+}
+
+fn is_combining_mark(c: char) -> bool {
+    matches!(
+        c,
+        '\u{300}'..='\u{36F}'
+            | '\u{1AB0}'..='\u{1AFF}'
+            | '\u{1DC0}'..='\u{1DFF}'
+            | '\u{20D0}'..='\u{20FF}'
+            | '\u{FE20}'..='\u{FE2F}'
+    )
+}
+
+/// The separator between two words in an unspaced script (`unspacedSeparator`):
+/// the transcript's own, else nothing between single letters or digits
+/// ("80%"), a space between two Latin words, and nothing otherwise.
+fn unspaced_separator<'w>(previous: &Placed<'_>, next: &Placed<'w>) -> &'w str {
+    if let Some(before) = next.before {
+        return before;
+    }
+    let single = |t: &str| {
+        let mut chars = t.chars();
+        chars.next().is_some_and(is_latin_or_digit) && chars.next().is_none()
+    };
+    let (prev, next) = (previous.word.text.as_str(), next.word.text.as_str());
+    if single(prev) && single(next) {
+        return "";
+    }
+    let ends_latin = prev
+        .trim_end_matches([',', '.', ';', ':', '!', '?'])
+        .trim_end_matches(is_combining_mark)
+        .chars()
+        .next_back()
+        .is_some_and(is_latin_or_digit);
+    let starts_latin = next.chars().next().is_some_and(is_latin_or_digit);
+    if ends_latin && starts_latin {
+        " "
+    } else {
+        ""
+    }
 }
 
 #[cfg(test)]
@@ -672,6 +855,46 @@ mod tests {
         assert_eq!(texts, vec!["This is fine.", "Then,", "later"]);
     }
 
+    fn word(start: f64, end: f64, text: &str) -> TimedWord {
+        TimedWord {
+            start,
+            end,
+            text: text.into(),
+        }
+    }
+
+    #[test]
+    fn word_group_preserves_the_furthest_end() {
+        let words = [word(0.0, 2.4, "Save"), word(0.5, 0.8, "it")];
+        let segments = to_timeline(group_words_into_segments(&words, " "));
+
+        assert_eq!(
+            segments,
+            vec![Segment {
+                start_ms: 0,
+                end_ms: 2400,
+                text: "Save it".into(),
+            }]
+        );
+    }
+
+    #[test]
+    fn word_groups_split_at_real_pauses() {
+        let words = [
+            word(0.0, 2.4, "Save"),
+            word(0.5, 0.8, "it"),
+            word(2.6, 2.8, "now"),
+            word(4.0, 4.2, "Done"),
+        ];
+        let segments = group_words_into_segments(&words, " ");
+
+        assert_eq!(segments.len(), 2);
+        assert_eq!(segments[0].text, "Save it now");
+        assert_eq!(segments[0].end, 2.8);
+        assert_eq!(segments[1].text, "Done");
+        assert_eq!(segments[1].start, 4.0);
+    }
+
     fn rel(start: f64, end: f64, text: &str) -> RelativeSegment {
         RelativeSegment {
             start,
@@ -829,5 +1052,101 @@ mod tests {
             joined(&["Note", ":", "done", ";", "next"]),
             "Note: done; next"
         );
+    }
+
+    // The same cases as groupWordsForLanguage in packages/transcribe/test/chunking.test.ts.
+    fn timed(texts: &[&str]) -> Vec<TimedWord> {
+        let step = 1.0 / texts.len() as f64;
+        texts
+            .iter()
+            .enumerate()
+            .map(|(i, t)| TimedWord {
+                start: i as f64 * step,
+                end: (i + 1) as f64 * step,
+                text: (*t).into(),
+            })
+            .collect()
+    }
+
+    fn for_language(texts: &[&str], language: &str, transcript: Option<&str>) -> String {
+        let segs = group_words_for_language(&timed(texts), Some(language), transcript);
+        assert_eq!(segs.len(), 1, "{segs:?}");
+        segs[0].text.clone()
+    }
+
+    #[test]
+    fn unspaced_scripts_join_words_without_spaces() {
+        for (language, first, second, expected) in [
+            ("ja-JP", "画面を", "開く", "画面を開く"),
+            ("lo", "ຂອບ", "ໃຈ", "ຂອບໃຈ"),
+            ("khm", "អរ", "គុណ", "អរគុណ"),
+            ("mya", "ကျေးဇူး", "တင်ပါတယ်", "ကျေးဇူးတင်ပါတယ်"),
+            ("th", "ขอบ", "คุณ", "ขอบคุณ"),
+            ("ko-KR", "화면을", "여세요", "화면을 여세요"),
+            ("und", "read", "on", "read on"),
+            ("en", "Hello", "world", "Hello world"),
+        ] {
+            assert_eq!(
+                for_language(&[first, second], language, None),
+                expected,
+                "{language}"
+            );
+        }
+    }
+
+    #[test]
+    fn unspaced_scripts_keep_spaces_between_latin_words_and_none_inside_numbers() {
+        assert_eq!(
+            for_language(&["GitHub", "Actions", "を", "使う"], "ja", None),
+            "GitHub Actionsを使う"
+        );
+        assert_eq!(
+            for_language(&["省", "下", "8", "0", "%"], "zh", None),
+            "省下80%"
+        );
+    }
+
+    #[test]
+    fn unspaced_scripts_take_the_transcript_spacing_only_when_every_word_matches() {
+        assert_eq!(
+            for_language(
+                &["GitHub", "Actions", "を", "使う"],
+                "ja",
+                Some("GitHub Actions を使う")
+            ),
+            "GitHub Actions を使う"
+        );
+        for language in ["ZH_hant", "cmn", "yue"] {
+            assert_eq!(
+                for_language(&["省", "下", "8", "0", "%"], language, Some("省 下80%额外")),
+                "省下80%"
+            );
+        }
+    }
+
+    #[test]
+    fn unspaced_scripts_still_break_at_a_sentence_end() {
+        let words = vec![
+            TimedWord {
+                start: 0.1,
+                end: 1.1,
+                text: "まだ".into(),
+            },
+            TimedWord {
+                start: 1.1,
+                end: 3.2,
+                text: "です。".into(),
+            },
+            TimedWord {
+                start: 3.3,
+                end: 3.8,
+                text: "次".into(),
+            },
+        ];
+        let texts: Vec<String> = group_words_for_language(&words, Some("ja-JP"), None)
+            .into_iter()
+            .map(|s| s.text)
+            .collect();
+        assert_eq!(texts, vec!["まだです。", "次"]);
     }
 }

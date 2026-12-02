@@ -155,9 +155,11 @@ export function parseProbeJson(json: string): ProbeInfo {
   try {
     const data = JSON.parse(json) as { format?: { duration?: string }; streams?: { codec_type?: string; codec_name?: string; width?: number; height?: number }[] };
     const video = data.streams?.find((s) => s.codec_type === "video");
-    const seconds = data.format?.duration !== undefined ? Number(data.format.duration) : NaN;
+    const duration = data.format?.duration;
+    const seconds = duration != null && String(duration).trim() !== "" ? Number(duration) : NaN;
+    const milliseconds = Math.round(seconds * 1000);
     return {
-      durationMs: Number.isFinite(seconds) ? Math.round(seconds * 1000) : null,
+      durationMs: seconds >= 0 && Number.isSafeInteger(milliseconds) ? milliseconds : null,
       width: video?.width ?? null,
       height: video?.height ?? null,
       codec: video?.codec_name ?? null,
@@ -451,7 +453,9 @@ export async function startCapture(options: CaptureOptions, internal: StartOptio
   if (!ffmpeg) throw new Error("ffmpeg was not found on PATH (run checkCapture for install steps)");
   const fps = options.fps ?? 30;
   if (!Number.isFinite(fps) || fps < 1 || fps > 120) throw new Error(`fps must be between 1 and 120 (got ${fps})`);
-  if (options.maxSeconds !== undefined && !(options.maxSeconds > 0)) throw new Error("maxSeconds must be positive");
+  if (options.maxSeconds !== undefined && (!Number.isFinite(options.maxSeconds) || options.maxSeconds <= 0)) {
+    throw new Error("maxSeconds must be a finite positive number");
+  }
   checkGain("micGain", options.micGain);
   checkGain("systemGain", options.systemGain);
   const outPath = resolve(options.outPath);

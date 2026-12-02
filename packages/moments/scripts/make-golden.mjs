@@ -162,36 +162,6 @@ const SCREEN = { x: 0, y: 0, width: 1440, height: 900, output_width: 1440, outpu
 
 const cases = [];
 
-// Two observed endpoints are enough. The window leaves the pointer only
-// after the last available video frame, at the recording boundary.
-cases.push({
-  name: "stationary-rest",
-  description: "A stationary run straddling the video end in a moving capture.",
-  input: input({
-    durationMs: 5000,
-    capture: { x: 0, y: 0, width: 200, height: 200 },
-    interactions: [0, 5050].map(time_ms => ({ kind: "move", time_ms, x: 40, y: 40 })),
-  }),
-  captureTimeline: [{ time_ms: 5000, x: 200, y: 0, width: 200, height: 200 }],
-});
-
-// A pause splits two sub-threshold stationary intervals at the same position.
-cases.push({
-  name: "interrupted-rest",
-  description: "Two separately observed rests must not become one across a recording pause.",
-  input: input({
-    durationMs: 2200,
-    capture: { x: 0, y: 0, width: 200, height: 200 },
-    interactions: [
-      { kind: "move", time_ms: 0, x: 40, y: 40 },
-      { kind: "move", time_ms: 900, x: 40, y: 40 },
-      { kind: "pointer_gap", time_ms: 1200 },
-      { kind: "move", time_ms: 1200, x: 40, y: 40 },
-      { kind: "move", time_ms: 2100, x: 40, y: 40 },
-    ],
-  }),
-});
-
 // 1. The synthetic flare sample from the package's own tests.
 {
   const fixture = JSON.parse(readFileSync(join(pkg, "test", "fixtures", "flare-sample.json"), "utf8"));

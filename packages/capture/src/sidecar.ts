@@ -133,6 +133,7 @@ export function samplesToEventsInSegments(
     positionInterrupted = true;
   };
   let lastMoveTime = preStart ? 0 : undefined;
+  let pausedButtons: number | undefined;
   for (; i < sorted.length; i++) {
     const s = sorted[i];
     // Skip past any segment (and the pause after it) this sample lands beyond.
@@ -141,7 +142,10 @@ export function samplesToEventsInSegments(
       seg++;
     }
     if (seg >= segments.length) break;
-    if (s.t < segments[seg].startedAt) continue; // taken while paused
+    if (s.t < segments[seg].startedAt) {
+      pausedButtons = s.buttons;
+      continue;
+    }
     buttons ??= s.buttons;
     // Cap the offset into a segment at its own length, so a sample in the tail
     // (after that segment's video ended) never spills into the next segment.
@@ -158,7 +162,9 @@ export function samplesToEventsInSegments(
       last = { x: s.x, y: s.y };
     }
     for (const [bit, button] of BUTTONS) {
-      const was = (buttons & bit) !== 0;
+      // A press observed only while paused is already held at resume.
+      // Keep pairing releases with presses recorded before the pause.
+      const was = down.has(button) || ((pausedButtons ?? buttons) & bit) !== 0;
       const is = (s.buttons & bit) !== 0;
       if (!was && is) {
         events.push({ kind: "down", time_ms: time, x: s.x, y: s.y, button });
@@ -170,6 +176,7 @@ export function samplesToEventsInSegments(
     }
     positionInterrupted = false;
     buttons = s.buttons;
+    pausedButtons = undefined;
   }
   if (seg + 1 < segments.length) endObservation(clamp(Math.round(offsets[seg + 1])));
   const lastSeg = segments[segments.length - 1];

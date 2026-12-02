@@ -6,7 +6,7 @@
  * every file has verified, so a model folder is either complete or absent.
  */
 import { createHash, randomBytes, type Hash } from "node:crypto";
-import { createReadStream, existsSync, readFileSync } from "node:fs";
+import { createReadStream, existsSync, readFileSync, statSync } from "node:fs";
 import { mkdir, open, readdir, rename, rm, stat, writeFile, type FileHandle } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join, posix, win32 } from "node:path";
@@ -164,7 +164,7 @@ export function modelStatus(model: LocalModelId, modelDir?: string): { installed
   let installed = false;
   try {
     const marker = JSON.parse(readFileSync(join(dir, MARKER), "utf8")) as { version?: string };
-    installed = marker.version === MODEL_VERSIONS[model] && Object.values(modelFilePaths(model, dir)).every((p) => existsSync(p));
+    installed = marker.version === MODEL_VERSIONS[model] && Object.values(modelFilePaths(model, dir)).every((p) => statSync(p).isFile());
   } catch {
     installed = false;
   }
@@ -312,7 +312,7 @@ async function transfer(
   // A file that already reached its full size (the process stopped before
   // renaming it) needs no request at all if it verifies.
   if (offset > 0 && maxBytes !== undefined && offset >= maxBytes) {
-    if (offset === maxBytes && (await fileMatches(dest, sha256))) {
+    if (offset === maxBytes && (await fileMatches(dest, sha256, signal))) {
       onBytes?.(offset);
       return;
     }

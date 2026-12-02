@@ -36,7 +36,7 @@ pub const MAX_REASON_BYTES: usize = 1000;
 pub const SIDECAR_KEYCODES: KeycodeDialect = KeycodeDialect::Mac;
 
 const MAX_TIME_MS: f64 = 43_200_000.0;
-const KINDS: [&str; 8] = [
+const KINDS: [&str; 7] = [
     "move",
     "down",
     "up",
@@ -44,7 +44,6 @@ const KINDS: [&str; 8] = [
     "key_down",
     "key_up",
     "annotation",
-    "pointer_gap",
 ];
 
 fn finite(value: &Value, key: &str) -> Option<f64> {
@@ -236,7 +235,6 @@ type Unit = Vec<usize>;
 struct Classes {
     /// Control, chords and pen annotations.
     gestures: Vec<Unit>,
-    gaps: Vec<usize>,
     clicks: Vec<Unit>,
     typing: Vec<Unit>,
     /// Pointer moves while Control is held: where a Flare was drawn.
@@ -257,23 +255,13 @@ fn classify(events: &[InteractionEvent]) -> Classes {
     // Presses waiting for their release, per key code or button.
     let mut open: HashMap<(bool, Option<u32>), VecDeque<Press>> = HashMap::new();
     let mut held = 0u32;
-    let mut observed = false;
     for (i, event) in events.iter().enumerate() {
         let kind = event.kind.as_str();
         let is_key = kind.starts_with("key_");
         let code = if is_key { event.key_code } else { event.button };
         // Both are whole numbers in range (see `integer_in`).
         let id = (is_key, code.map(|c| c as u32));
-        if kind == "move" {
-            observed = true;
-        }
         match kind {
-            "pointer_gap" => {
-                if observed {
-                    classes.gaps.push(i);
-                }
-                observed = false;
-            }
             "move" if held > 0 => classes.held_moves.push(i),
             "move" => classes.moves.push(i),
             "scroll" => classes.scrolls.push(i),
@@ -343,8 +331,7 @@ fn sample_units(units: &[Unit], room: usize) -> Vec<usize> {
 /// across the whole recording, never cut off at the end.
 fn bounded_indices(events: &[InteractionEvent]) -> Vec<usize> {
     let classes = classify(events);
-    let motion =
-        classes.held_moves.len() + classes.moves.len() + classes.scrolls.len() + classes.gaps.len();
+    let motion = classes.held_moves.len() + classes.moves.len() + classes.scrolls.len();
     let edge_room = PROVIDER_EVENT_BUDGET - motion.min(MOTION_RESERVE);
 
     let mut keep = Vec::with_capacity(PROVIDER_EVENT_BUDGET);
@@ -355,10 +342,7 @@ fn bounded_indices(events: &[InteractionEvent]) -> Vec<usize> {
 
     // Held moves get at most half of what is left, unless the other motion
     // does not need the rest, so a long hold cannot take it all.
-    let room = PROVIDER_EVENT_BUDGET - keep.len();
-    // Each selected move needs at most its next observation boundary. Cap the
-    // reservation so a choppy track still retains positions as well as actions.
-    let remaining = room - classes.gaps.len().min(room.div_ceil(2));
+    let remaining = PROVIDER_EVENT_BUDGET - keep.len();
     let others = classes.moves.len() + classes.scrolls.len();
     let held_room = (remaining / 2).max(remaining.saturating_sub(others));
     let held = evenly(&classes.held_moves, held_room);
@@ -369,20 +353,6 @@ fn bounded_indices(events: &[InteractionEvent]) -> Vec<usize> {
     let scrolls = evenly(&classes.scrolls, scroll_room);
     let moves = evenly(&classes.moves, remaining - scrolls.len());
 
-    // No position before a gap (or between two gaps) means there is no rest
-    // to split. Preserve just the first break following each retained position.
-    let mut gaps = Vec::new();
-    if !classes.gaps.is_empty() {
-        for &i in held.iter().chain(&moves) {
-            let next = classes.gaps.partition_point(|&gap| gap < i);
-            if let Some(&gap) = classes.gaps.get(next) {
-                gaps.push(gap);
-            }
-        }
-        gaps.sort_unstable();
-        gaps.dedup();
-    }
-    keep.extend(gaps);
     keep.extend(held);
     keep.extend(scrolls);
     keep.extend(moves);
@@ -463,23 +433,6 @@ mod tests {
                 && !text.contains("cursor_type")
                 && !text.contains("render_x")
         );
-    }
-
-    #[test]
-    fn interrupted_polls_do_not_crowd_actions_out_of_the_provider_budget() {
-        let mut events = Vec::new();
-        for i in 0..PROVIDER_EVENT_BUDGET {
-            events.push(json!({"kind":"move","time_ms":i*2,"x":1,"y":1}));
-            events.push(json!({"kind":"pointer_gap","time_ms":i*2+1}));
-        }
-        events.push(json!({"kind":"down","time_ms":16001,"button":1,"x":1,"y":1}));
-        events.push(json!({"kind":"up","time_ms":16002,"button":1,"x":1,"y":1}));
-        let input = provider_input(&[], &sidecar(events), 20_000);
-        let kinds: Vec<_> = input.interactions.iter().map(|e| e.kind.as_str()).collect();
-        assert!(kinds.len() <= PROVIDER_EVENT_BUDGET);
-        assert!(kinds.ends_with(&["down", "up"]));
-        assert!(kinds.contains(&"move"));
-        assert!(!kinds.windows(2).any(|pair| pair == ["move", "move"]));
     }
 
     #[test]

@@ -44,6 +44,13 @@ exec "$CLIPY_TEST_NODE" -e 'console.log("P 123 0 0 0"); setInterval(() => {}, 10
     vi.restoreAllMocks();
   });
 
+  it("rejects an infinite recording duration before starting capture", async () => {
+    await expect(
+      startCapture({ outPath: join(dir, "capture.mp4"), xDisplay: ":99", maxSeconds: Infinity }, { env }),
+    ).rejects.toThrow("maxSeconds must be a finite positive number");
+    expect(runningChildren()).toBe(0);
+  });
+
   it("reaps the pointer helper before propagating an unexpected spawn error", async () => {
     const outPath = join(dir, "recording\0.mp4");
     await expect(startCapture({ outPath, xDisplay: ":99" }, { env })).rejects.toMatchObject({

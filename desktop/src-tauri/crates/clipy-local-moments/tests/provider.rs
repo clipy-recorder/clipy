@@ -6,8 +6,8 @@ mod common;
 use std::time::{Duration, Instant};
 
 use clipy_local_moments::{
-    plan_with_provider, Input, MomentSource, Planner, PlannerError, Preset, ProviderConfig,
-    TranscriptSegment, MAX_COMPLETION_BYTES, SYSTEM_PROMPT,
+    plan_with_provider, CaptureGeometry, Input, InteractionEvent, MomentSource, Planner,
+    PlannerError, Preset, ProviderConfig, TranscriptSegment, MAX_COMPLETION_BYTES, SYSTEM_PROMPT,
 };
 use common::{serve, Reply};
 use serde_json::Value;
@@ -71,6 +71,42 @@ async fn sends_the_planner_request() {
     assert_eq!(user["durationMs"], 10_000);
     assert_eq!(user["transcript"][0]["text"], SECRET_WORDS);
     assert_eq!(user["cursorContext"], Value::Null);
+}
+
+#[tokio::test]
+async fn off_window_clicks_do_not_anchor_spoken_cues() {
+    let server = serve(|_| Reply::completion(GOOD)).await;
+    let mut input = input();
+    input.capture = Some(CaptureGeometry {
+        width: 200.0,
+        height: 200.0,
+        ..Default::default()
+    });
+    let click = |time_ms, x| InteractionEvent {
+        kind: "down".into(),
+        time_ms,
+        x: Some(x),
+        y: Some(100.0),
+        button: Some(1.0),
+        ..Default::default()
+    };
+    input.interactions = vec![click(1100.0, 330.0)];
+    let plan = plan_with_provider(&input, &config(&server.base_url))
+        .await
+        .unwrap();
+    assert_eq!(plan.moments.len(), 1);
+    assert_eq!(plan.moments[0].source, MomentSource::Spoken);
+    assert_eq!(plan.moments[0].frame_at_ms, 1000);
+
+    input.interactions.push(click(1800.0, 80.0));
+    let plan = plan_with_provider(&input, &config(&server.base_url))
+        .await
+        .unwrap();
+    assert_eq!(plan.moments.len(), 1);
+    let moment = &plan.moments[0];
+    assert_eq!(moment.source, MomentSource::Fused);
+    assert_eq!(moment.frame_at_ms, 1800);
+    assert_eq!((moment.x, moment.y), (Some(0.4), Some(0.5)));
 }
 
 // LM Studio 0.4.21's response to the planner's json_object request.

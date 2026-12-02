@@ -112,7 +112,7 @@ type StoredFile = StoredConfig & Record<string, unknown>;
 
 /** Character offset to "line L, column C", for a JSON error that must not quote the file. */
 function lineAndColumn(text: string, offset: number): string {
-  const before = text.slice(0, offset).split("\n");
+  const before = text.slice(0, offset).split(/\r\n|\r|\n/);
   return `line ${before.length}, column ${before[before.length - 1].length + 1}`;
 }
 
@@ -328,12 +328,12 @@ function mergeTranscription(stored: StoredTranscription | undefined, env: NodeJS
 
 function resolveTranscription(stored: StoredTranscription | undefined, env: NodeJS.ProcessEnv, path: string): TranscriptionConfig {
   const { draft } = mergeTranscription(stored, env);
-  const language = transcriptionLanguageSchema.safeParse(draft.language);
+  const envKind = envValue(env, "CLIPY_TRANSCRIBE");
+  const language = transcriptionLanguageSchema.safeParse(envKind === "none" ? undefined : draft.language);
   if (!language.success) {
     throw new ConfigError(`CLIPY_TRANSCRIBE_LANGUAGE ("transcription.language") ${language.error.issues[0].message}.`);
   }
   const languageOption = language.data ? { language: language.data } : {};
-  const envKind = envValue(env, "CLIPY_TRANSCRIBE");
   const envKey = envValue(env, "CLIPY_TRANSCRIBE_API_KEY");
   const envModel = envValue(env, "CLIPY_TRANSCRIBE_MODEL");
   const hostedKinds = TRANSCRIPTION_KINDS.filter((kind) => kind !== "none" && kind !== "local").join(", ");

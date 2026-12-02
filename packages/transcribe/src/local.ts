@@ -283,12 +283,13 @@ export async function transcribeLocal(
   };
 
   let queue = trimmed;
-  let restarts = 0;
+  let noProgressRestarts = 0;
   while (queue.length > 0) {
     const { remaining } = await runChild(job, queue, input.signal, onAnswer);
     throwIfAborted(input.signal);
-    if (remaining.length === queue.length) restarts++;
-    if (restarts > 2) {
+    if (remaining.length < queue.length) {
+      noProgressRestarts = 0;
+    } else if (++noProgressRestarts > 2) {
       for (const p of remaining) answers.set(p.index, null);
       break;
     }

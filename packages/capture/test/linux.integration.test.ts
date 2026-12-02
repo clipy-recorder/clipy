@@ -393,6 +393,30 @@ describe.skipIf(!enabled || process.platform !== "linux")("no orphans when the p
   });
 });
 
+const canStartXvfb = process.platform === "linux" && findExecutable("Xvfb", "linux") !== null;
+
+describe.skipIf(!canStartXvfb)("virtual displays started at the same time", () => {
+  it("gives each its own display, served by its own running Xvfb", async () => {
+    // Both calls pick the same free number. The second Xvfb finds it taken
+    // and exits, but the first one's socket is there, so the second call
+    // must not take that for its own server starting.
+    const [a, b] = await Promise.all([
+      startVirtualDisplay({ width: 640, height: 480 }),
+      startVirtualDisplay({ width: 640, height: 480 }),
+    ]);
+    try {
+      expect(a.display).not.toBe(b.display);
+      for (const d of [a, b]) {
+        const n = d.display.slice(1);
+        expect(existsSync(`/proc/${d.pid}`)).toBe(true);
+        expect(Number(readFileSync(`/tmp/.X${n}-lock`, "utf8").trim())).toBe(d.pid);
+      }
+    } finally {
+      await Promise.all([a.stop(), b.stop()]);
+    }
+  });
+});
+
 const canTestAccessControl = process.platform === "linux" &&
   findExecutable("Xvfb", "linux") !== null &&
   findExecutable("xauth", "linux") !== null &&

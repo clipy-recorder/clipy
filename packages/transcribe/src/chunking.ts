@@ -74,21 +74,35 @@ export interface ChunkPlan {
   hardCut: boolean;
 }
 
+// Bound memory even when a tiny positive target would produce millions of
+// pieces. At the default 24 s / 130 s targets this allows multi-day recordings.
+export const MAX_CHUNK_PIECES = 10_000;
+
 /**
  * Plan pieces no longer than `maxSec`, cut at silence midpoints near
  * `targetSec`. A recording that fits in one piece is one piece. Every piece's
- * extract length is at most `maxSec`.
+ * extract length is at most `maxSec`. Invalid settings, cuts that cannot
+ * advance, and plans exceeding MAX_CHUNK_PIECES throw instead of truncating.
  */
 export function planChunks(silences: SilenceSpan[], totalSec: number, opts: ChunkPlanOptions): ChunkPlan[] {
   const { targetSec, overlapSec, maxSec } = opts;
-  if (!(totalSec > 0)) return [];
-  if (totalSec <= maxSec) {
-    return [{ index: 0, extractStartSec: 0, extractDurSec: totalSec, keepStartSec: -Infinity, keepEndSec: Infinity, hardCut: false }];
+  if (!Number.isFinite(totalSec) || totalSec < 0) {
+    throw new Error("chunk totalSec must be a non-negative finite number");
   }
-  // A non-positive target would choose the current position as every next
-  // cut, so the planning loop below would never make progress.
   if (!(targetSec > 0) || !Number.isFinite(targetSec)) {
     throw new Error("chunk target must be a positive finite number");
+  }
+  if (!(maxSec > 0) || !Number.isFinite(maxSec)) {
+    throw new Error("chunk maxSec must be a positive finite number");
+  }
+  for (const [name, value] of [["overlapSec", overlapSec], ["minSec", opts.minSec]] as const) {
+    if (!Number.isFinite(value) || value < 0) {
+      throw new Error(`chunk ${name} must be a non-negative finite number`);
+    }
+  }
+  if (totalSec === 0) return [];
+  if (totalSec <= maxSec) {
+    return [{ index: 0, extractStartSec: 0, extractDurSec: totalSec, keepStartSec: -Infinity, keepEndSec: Infinity, hardCut: false }];
   }
   // An inner piece carries overlap on both sides, the first and last on one.
   const innerCore = maxSec - 2 * overlapSec;
@@ -105,6 +119,10 @@ export function planChunks(silences: SilenceSpan[], totalSec: number, opts: Chun
   for (;;) {
     const remaining = totalSec - pos;
     if (pos > 0 && remaining + overlapSec <= maxSec) break; // the rest is the last piece
+    // N cuts create N + 1 pieces, including the final remainder.
+    if (cuts.length >= MAX_CHUNK_PIECES - 1) {
+      throw new Error(`chunk plan exceeds ${MAX_CHUNK_PIECES} pieces; increase targetSec or split the recording`);
+    }
     const coreLimit = pos === 0 ? maxSec - overlapSec : innerCore;
     const minSec = Math.min(opts.minSec, coreLimit / 2);
     const lo = pos + minSec;
@@ -123,15 +141,20 @@ export function planChunks(silences: SilenceSpan[], totalSec: number, opts: Chun
     }
     let best: number | null = null;
     const before = mids[left - 1];
-    if (before !== undefined && before >= lo && before <= hi) best = before;
+    if (before !== undefined && before > pos && before >= lo && before <= hi) best = before;
     const after = mids[left];
     if (
       after !== undefined &&
+      after > pos &&
       after >= lo &&
       after <= hi &&
       (best === null || Math.abs(after - target) < Math.abs(best - target))
     ) best = after;
     const at = best ?? target;
+    // Even a positive target can round back to pos at large timestamps.
+    if (!Number.isFinite(at) || at <= pos) {
+      throw new Error("chunk settings cannot advance the cut; increase targetSec");
+    }
     cuts.push({ at, hard: best === null });
     pos = at;
   }
@@ -353,6 +376,8 @@ export interface TimedWord {
 }
 
 const SENTENCE_END = /[.!?…。！？]["'’”)\]}」』）]?$/;
+/** Opening punctuation that begins a phrase rather than closing the previous one. */
+const OPENING_PUNCT = /^[(\[{“‘「『（¿¡]/u;
 
 // Providers use both ISO 639-1 and 639-3, sometimes with a region or script subtag.
 const UNSPACED_LANGUAGE = /^(?:ja|jpn|zh|zho|chi|cmn|yue|th|tha|lo|lao|km|khm|my|mya|bur)(?:[-_]|$)/i;
@@ -386,6 +411,19 @@ function unspacedSeparator(previous: TimedWord, next: TimedWord): string {
   return LATIN_END.test(previous.text) && LATIN_START.test(next.text) ? " " : "";
 }
 
+/**
+ * Text for one run of words a provider already bounded (such as an utterance) in an
+ * unspaced script, joined like groupWordsForLanguage. Undefined for other languages
+ * or when there are no words, so the caller keeps the provider's text.
+ */
+export function joinWordsForLanguage(words: TimedWord[], language?: string | null, transcript?: string | null): string | undefined {
+  if (!UNSPACED_LANGUAGE.test(language?.trim() ?? "")) return undefined;
+  const tokens = words.map((w) => ({ ...w, text: w.text.trim() })).filter((w) => w.text);
+  if (tokens.length === 0) return undefined;
+  const aligned = (transcript ? wordsWithTranscriptSpacing(tokens, transcript) : undefined) ?? tokens;
+  return aligned.map((w, i) => (i ? unspacedSeparator(aligned[i - 1], w) : "") + w.text).join("").trim();
+}
+
 /** In unspaced scripts, use a matching display transcript or the separators carried by the tokens. */
 export function groupWordsForLanguage(words: TimedWord[], language?: string | null, transcript?: string | null): RelativeSegment[] {
   if (!UNSPACED_LANGUAGE.test(language?.trim() ?? "")) return groupWordsIntoSegments(words);
@@ -402,6 +440,8 @@ export function groupWordsIntoSegments(words: TimedWord[], joiner: WordJoiner = 
   const segs: RelativeSegment[] = [];
   let cur: TimedWord[] = [];
   let curSpeaker: string | undefined;
+  let segmentEnd = 0;
+  let sentenceEnded = false;
   const flush = () => {
     if (cur.length === 0) return;
     const words = cur.map((w) => ({ start: w.start, end: Math.max(w.end, w.start), text: w.text.trim() })).filter((w) => w.text);
@@ -419,7 +459,7 @@ export function groupWordsIntoSegments(words: TimedWord[], joiner: WordJoiner = 
     if (text) {
       segs.push({
         start: cur[0].start,
-        end: Math.max(cur[cur.length - 1].end, cur[0].start),
+        end: segmentEnd,
         text,
         ...(curSpeaker !== undefined ? { speaker: curSpeaker } : {}),
         words,
@@ -427,21 +467,39 @@ export function groupWordsIntoSegments(words: TimedWord[], joiner: WordJoiner = 
     }
     cur = [];
     curSpeaker = undefined;
+    sentenceEnded = false;
   };
   for (const w of words) {
-    if (!w.text.trim()) continue;
+    const trimmed = w.text.trim();
+    if (!trimmed) continue;
     const last = cur[cur.length - 1];
-    if (
-      last &&
-      (w.start - last.end > SEGMENT_GAP_SEC ||
+    const wouldSplit =
+      last !== undefined &&
+      (sentenceEnded ||
+        w.start - segmentEnd > SEGMENT_GAP_SEC ||
         w.end - cur[0].start > SEGMENT_MAX_SEC ||
-        w.speaker !== curSpeaker)
-    ) {
+        w.speaker !== curSpeaker);
+    if (wouldSplit) {
+      // Closing/trailing punctuation never starts a new segment: models often
+      // emit a mark after the pause, length limit, or speaker boundary following its word.
+      if (!/[\p{L}\p{N}]/u.test(trimmed) && !OPENING_PUNCT.test(trimmed)) {
+        const mergedText = `${last.text.trim()}${trimmed}`;
+        cur[cur.length - 1] = { ...last, text: mergedText };
+        if (SENTENCE_END.test(mergedText) && last.end - cur[0].start >= 3) {
+          sentenceEnded = true;
+        }
+        continue;
+      }
       flush();
     }
     curSpeaker = w.speaker;
+    // Overlapping word timestamps can end out of order.
+    const wordEnd = Math.max(w.start, w.end);
+    segmentEnd = cur.length === 0 ? wordEnd : Math.max(segmentEnd, wordEnd);
     cur.push(w);
-    if (SENTENCE_END.test(w.text.trim()) && w.end - cur[0].start >= 3) flush();
+    if (SENTENCE_END.test(trimmed) && w.end - cur[0].start >= 3) {
+      sentenceEnded = true;
+    }
   }
   flush();
   return segs;

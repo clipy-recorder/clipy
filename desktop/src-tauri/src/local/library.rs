@@ -51,6 +51,9 @@ pub struct LibraryRow {
     sealed: bool,
     /// "agent", "talk" or "user": who started the take.
     origin: &'static str,
+    /// A ready take whose transcript can be made again once a setting is
+    /// fixed (`Status::transcript_retry`): the page offers Retry.
+    transcript_retry: bool,
 }
 
 fn read_json(path: &Path) -> Value {
@@ -132,6 +135,7 @@ fn row(status: super::Status) -> LibraryRow {
         thumbnail_path,
         origin,
         title,
+        transcript_retry: status.transcript_retry,
         id: status.id,
         stage: status.stage,
         message: status.message,

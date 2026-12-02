@@ -4,7 +4,7 @@ import { readFile } from "node:fs/promises";
 import { throwIfAborted } from "../audio.js";
 import { groupWordsForLanguage, toTimeline, type TimedWord } from "../chunking.js";
 import type { HostedProviderConfig } from "../types.js";
-import { languageCode, type AudioInput, type EngineOutput } from "./common.js";
+import { languageCode, speakerField, type AudioInput, type EngineOutput } from "./common.js";
 import { joinUrl, ProviderError, requestJson, sleep, tryPollJson } from "./http.js";
 
 export const REVAI_BASE_URL = "https://api.rev.ai";
@@ -56,6 +56,7 @@ const Transcript = z
       .array(
         z
           .object({
+            speaker: z.union([z.string(), z.number()]).nullish(),
             elements: z.array(TranscriptElement).optional(),
           })
           .passthrough(),
@@ -70,7 +71,7 @@ export interface RevAILimits {
   timeoutMs?: number;
 }
 
-function extractWords(monologues: z.infer<typeof Transcript>["monologues"]): TimedWord[] {
+function extractWords(monologues: z.infer<typeof Transcript>["monologues"], diarize = false): TimedWord[] {
   const words: TimedWord[] = [];
   for (const monologue of monologues ?? []) {
     for (const el of monologue.elements ?? []) {
@@ -84,7 +85,7 @@ function extractWords(monologues: z.infer<typeof Transcript>["monologues"]): Tim
           Number.isFinite(el.end_ts)
         ) {
           const start = Math.max(0, el.ts);
-          words.push({ start, end: Math.max(el.end_ts, start), text: el.value });
+          words.push({ start, end: Math.max(el.end_ts, start), text: el.value, ...speakerField(monologue.speaker, diarize) });
         }
       } else if (el.type === "punct" && typeof el.value === "string") {
         const punct = el.value.trim();
@@ -99,7 +100,7 @@ function extractWords(monologues: z.infer<typeof Transcript>["monologues"]): Tim
 
 export async function transcribeRevAI(
   input: AudioInput,
-  config: HostedProviderConfig,
+  config: HostedProviderConfig & { diarize?: boolean },
   limits: RevAILimits = {},
 ): Promise<EngineOutput> {
   const provider = "revai";
@@ -172,7 +173,8 @@ export async function transcribeRevAI(
   );
   if (!transcript.success) throw new ProviderError(provider, 200, "unexpected answer shape");
 
-  const words = extractWords(transcript.data.monologues);
+  // Rev.ai diarizes by default; retain its labels only when requested.
+  const words = extractWords(transcript.data.monologues, config.diarize);
   input.onProgress?.(1);
   return {
     segments: toTimeline(groupWordsForLanguage(words, config.language || job.language), input.info.durationSec),

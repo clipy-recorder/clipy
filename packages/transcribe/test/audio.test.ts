@@ -114,6 +114,36 @@ describe.skipIf(!hasFfmpeg)("audio streams written in metadata", () => {
   });
 });
 
+describe.skipIf(!hasFfmpeg)("a long metadata tag on an audio stream", () => {
+  // ffmpeg prints a stream's tags after its `Stream #` line. A tag longer than
+  // the stderr tail we keep used to push the earlier stream lines out, so the
+  // file looked like it had no audio.
+  const lyrics = join(dir, "long-lyrics.mka");
+
+  beforeAll(() => {
+    const meta = join(dir, "lyrics.ffmeta");
+    const lines = Array.from({ length: 2900 }, (_, i) => `Transcript line ${i}: listen to this recording.`);
+    writeFileSync(meta, `;FFMETADATA1\nLYRICS=${lines.join("\\\n")}\n`);
+    ff([
+      "-f", "lavfi", "-i", "sine=frequency=440:duration=1",
+      "-f", "lavfi", "-i", "sine=frequency=880:duration=1",
+      "-f", "ffmetadata", "-i", meta,
+      "-map", "0:a", "-map", "1:a", "-c:a", "pcm_s16le", "-map_metadata:s:a:1", "2:g", lyrics,
+    ]);
+  });
+
+  it("still counts every audio track and reports audio", async () => {
+    expect(await countAudioTracks(lyrics)).toBe(2);
+    expect((await probeMedia(lyrics)).hasAudio).toBe(true);
+  });
+
+  it("still extracts the second track", async () => {
+    const out = join(dir, "long-lyrics-second.wav");
+    await extractAudio(lyrics, out, undefined, 1);
+    expect((await readWavInfo(out)).durationSec).toBeGreaterThan(0.9);
+  });
+});
+
 describe.skipIf(!hasFfmpeg)("extractAudio with more than one audio track", () => {
   // A take that keeps two sounds apart: track 0 is stereo silence (the system
   // sound), track 1 a mono tone (the microphone). On its own ffmpeg picks the

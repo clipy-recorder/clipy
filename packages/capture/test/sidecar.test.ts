@@ -331,6 +331,21 @@ describe("samplesToEventsInSegments", () => {
     ]);
   });
 
+  it("does not turn a press observed during the pause into a recorded click", () => {
+    const events = samplesToEventsInSegments(
+      [
+        s(100, 10, 10, 0), s(1500, 40, 40, 1), s(3050, 40, 40, 1),
+        s(3100, 40, 40, 0), s(3200, 40, 40, 1), s(3300, 40, 40, 0),
+      ],
+      [{ startedAt: T0, endedAt: T0 + 1000 }, { startedAt: T0 + 3000, endedAt: T0 + 4000 }],
+    );
+    expect(events.filter((event) => event.kind !== "move")).toEqual([
+      { kind: "pointer_gap", time_ms: 1000 },
+      { kind: "down", time_ms: 1200, x: 40, y: 40, button: 1 },
+      { kind: "up", time_ms: 1300, x: 40, y: 40, button: 1 },
+    ]);
+  });
+
   it("closes a button still held at the very end", () => {
     const events = samplesToEventsInSegments(
       [s(200, 10, 10, 0), s(3200, 20, 20, 1)],

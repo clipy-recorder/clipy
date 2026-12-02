@@ -565,6 +565,9 @@ export default function ClipboardHistory() {
   const onKeyDown = (e: React.KeyboardEvent) => {
     // The edit box and the menu handle their own keys.
     if (editing) return;
+    // Enter and Escape can confirm or dismiss an input method's candidate.
+    // WebKit can clear isComposing before the confirming keydown.
+    if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
     const mod = isMacOS ? e.metaKey : e.ctrlKey;
     const current = visible[selected];
     if (e.key === "Escape") {

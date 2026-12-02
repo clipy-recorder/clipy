@@ -73,16 +73,26 @@ export function parseClientList(text: string): number[] {
 
 /** `xwininfo -id <id>`: absolute geometry and whether it is on screen. */
 export function parseWindowGeometry(text: string): (Rect & { viewable: boolean }) | null {
+  // xwininfo prints the window title on its header line, so read each field
+  // only from a line that holds nothing but that field. A page titled
+  // "Width: 12" must not be taken for the window's size.
+  const lines = text.split(/\r?\n/).map((line) => line.trim());
   const num = (label: string) => {
-    const m = new RegExp(`${label}:\\s+(-?\\d+)`).exec(text);
-    return m ? Number(m[1]) : null;
+    const re = new RegExp(`^${label}:\\s+(-?\\d+)$`);
+    let value: number | null = null;
+    for (const line of lines) {
+      const m = re.exec(line);
+      if (m) value = Number(m[1]);
+    }
+    return value;
   };
   const x = num("Absolute upper-left X");
   const y = num("Absolute upper-left Y");
   const width = num("Width");
   const height = num("Height");
   if (x === null || y === null || width === null || height === null) return null;
-  return { x, y, width, height, viewable: /Map State:\s+IsViewable/.test(text) };
+  const viewable = lines.some((line) => /^Map State:\s+IsViewable$/.test(line));
+  return { x, y, width, height, viewable };
 }
 
 const XPROP_ESCAPES: Readonly<Record<string, number>> = { n: 0x0a, t: 0x09, r: 0x0d, b: 0x08, f: 0x0c, v: 0x0b, a: 0x07 };

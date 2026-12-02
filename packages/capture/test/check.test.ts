@@ -19,11 +19,14 @@ const DEVICES = `Devices:
  D  x11grab         X11 screen capture, using XCB
 `;
 const ENCODERS = " V....D libx264              libx264 H.264 / AVC / MPEG-4 AVC / MPEG-4 part 10 (codec h264)\n";
+const WINDOWS_DEVICES = " D  dshow   DirectShow capture\n D  gdigrab  GDI API Windows frame grabber\n";
+const WINDOWS_FILTERS = " ... ddagrab           |->V       Grab Windows Desktop images using Desktop Duplication API\n";
 
-function runner(map: Record<string, string>): Runner {
+function runner(map: Record<string, string>, statuses: Record<string, number | null> = {}): Runner {
   return async (_cmd, args) => {
     const flag = args.find((a) => a.startsWith("-") && a !== "-hide_banner") ?? "";
-    return { status: 0, stdout: map[flag] ?? "", stderr: "" };
+    const status = statuses[flag];
+    return { status: status === undefined ? 0 : status, stdout: map[flag] ?? "", stderr: "" };
   };
 }
 
@@ -32,7 +35,7 @@ describe("ffmpeg feature detection", () => {
     expect(hasDevice(DEVICES, "x11grab")).toBe(true);
     expect(hasDevice(DEVICES, "pulse")).toBe(true);
     expect(hasDevice(DEVICES, "gdigrab")).toBe(false);
-    expect(hasFilter(" ... ddagrab           |->V       Grab Windows Desktop images using Desktop Duplication API\n", "ddagrab")).toBe(true);
+    expect(hasFilter(WINDOWS_FILTERS, "ddagrab")).toBe(true);
     expect(hasFilter(" ... gfxcapture        |->V       Capture\n", "ddagrab")).toBe(false);
   });
 });
@@ -45,6 +48,24 @@ describe("checkCapture", () => {
     expect(result.ok).toBe(false);
     expect(result.ffmpeg).toBeNull();
     expect(result.hints.join(" ")).toMatch(/apt install ffmpeg/);
+  });
+
+  it.each(["-devices", "-encoders", "-filters"])("rejects a failed %s probe even if its output lists supported features", async (probe) => {
+    const result = await checkCapture("win32", {
+      env: ffmpegEnv,
+      run: runner({ "-devices": WINDOWS_DEVICES, "-encoders": ENCODERS, "-filters": WINDOWS_FILTERS }, { [probe]: 7 }),
+    });
+    expect(result.ok).toBe(false);
+    expect(result.problems).toEqual([`ffmpeg ${probe} failed (exit code 7)`]);
+  });
+
+  it("reports a probe that could not run without treating its partial output as valid", async () => {
+    const result = await checkCapture("win32", {
+      env: ffmpegEnv,
+      run: runner({ "-devices": WINDOWS_DEVICES, "-encoders": ENCODERS, "-filters": WINDOWS_FILTERS }, { "-encoders": null }),
+    });
+    expect(result.ok).toBe(false);
+    expect(result.problems).toEqual([`ffmpeg at ${FAKE_FFMPEG} could not be run`]);
   });
 
   it("passes on Linux with an X display, x11grab and libx264", async () => {
@@ -108,10 +129,26 @@ describe("checkCapture", () => {
     expect(result.hints.join(" ")).toMatch(/Screen Recording/);
   });
 
+  it("on macOS, accepts the AVFoundation screen listing when it exits with status 1", async () => {
+    const result = await checkCapture("darwin", {
+      env: ffmpegEnv,
+      run: runner(
+        {
+          "-devices": " D  avfoundation    AVFoundation input device\n",
+          "-encoders": ENCODERS,
+          "-f": "[AVFoundation indev @ 0x1] AVFoundation video devices:\n[AVFoundation indev @ 0x1] [0] Capture screen 0\n",
+        },
+        { "-f": 1 },
+      ),
+    });
+    expect(result.ok).toBe(true);
+    expect(result.problems).toEqual([]);
+  });
+
   it("on Windows, accepts gdigrab alone with a hint about ddagrab", async () => {
     const result = await checkCapture("win32", {
       env: ffmpegEnv,
-      run: runner({ "-devices": " D  dshow   DirectShow capture\n D  gdigrab  GDI API Windows frame grabber\n", "-encoders": ENCODERS, "-filters": "" }),
+      run: runner({ "-devices": WINDOWS_DEVICES, "-encoders": ENCODERS, "-filters": "" }),
     });
     expect(result.ok).toBe(true);
     expect(result.hints.join(" ")).toMatch(/no ddagrab/);
@@ -147,6 +184,10 @@ describe("capture helpers", () => {
     ).toBe(true);
     expect(looksLikeMacPermissionError("[AVFoundation indev @ 0x1] Video device not found\nError opening input file 7:none.")).toBe(false);
     expect(looksLikeMacPermissionError("Conversion failed!")).toBe(false);
+  });
+
+  it.each(["-0.5", "", " ", null, "1e308"])("ignores an invalid duration from ffprobe (%s)", (duration) => {
+    expect(parseProbeJson(JSON.stringify({ format: { duration } })).durationMs).toBeNull();
   });
 
   it("reads ffprobe JSON", () => {

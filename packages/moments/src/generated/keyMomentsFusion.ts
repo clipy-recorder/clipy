@@ -119,7 +119,7 @@ export function resolvePointerAnchor(tMs: number, moves: readonly CursorMove[], 
         }
     }
     if (best) {
-        const atMs = best.frameMs;
+        const atMs = best.endMs;
         const norm = normalizeAt(best.x, best.y, atMs);
         if (norm) {
             return {
@@ -237,7 +237,7 @@ function flarePosition(moves: readonly CursorMove[], atMs: number): {
 }
 export function fuseMoments(input: FuseInput): FusedMoment[] {
     const { deixis, clicks, moves, hovers, segments, durationMs, normalizeAt } = input;
-    const clickByCue = assignClicks(deixis, clicks);
+    const clickByCue = assignClicks(deixis, clicks.filter((click) => normalizeAt(click.x, click.y, click.tMs) !== null));
     const usedClicks = new Set<number>([...clickByCue.values()].map((click) => click.tMs));
     const usedDwells = new Set<number>();
     const annotations = groupDrawAnnotations(input.strokes ?? []);
@@ -457,7 +457,7 @@ export function fuseMoments(input: FuseInput): FusedMoment[] {
         .sort((a, b) => b.endMs - b.startMs - (a.endMs - a.startMs) || a.startMs - b.startMs)
         .slice(0, hoverBudget);
     for (const dwell of standaloneHovers) {
-        const atMs = dwell.frameMs;
+        const atMs = Math.min(dwell.endMs, durationMs);
         const norm = normalizeAt(dwell.x, dwell.y, atMs);
         if (!norm)
             continue;

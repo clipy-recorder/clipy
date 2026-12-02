@@ -28,12 +28,24 @@ export function throwIfAborted(signal?: AbortSignal): void {
   if (signal?.aborted) throw abortError();
 }
 
-/** Run ffmpeg, keeping only the tail of stderr. Rejects clearly when ffmpeg is missing. */
-function runFfmpeg(args: string[], signal?: AbortSignal, keepStderr = 64 * 1024): Promise<RunResult> {
+/**
+ * A tag's value in ffmpeg's header dump: indented four or more spaces and not
+ * a `Stream #` line. A long tag (lyrics, say) prints thousands of these lines,
+ * enough to push the stream lines out of the stderr tail we keep.
+ */
+const HEADER_TAG_LINE_RE = /^ {4,}(?! |Stream #)/;
+
+/**
+ * Run ffmpeg, keeping only the tail of stderr. Rejects clearly when ffmpeg is missing.
+ * With `dropTagLines`, a header dump is kept without its tag value lines, so
+ * the stream and duration lines survive however long a tag is.
+ */
+function runFfmpeg(args: string[], signal?: AbortSignal, keepStderr = 64 * 1024, dropTagLines = false): Promise<RunResult> {
   throwIfAborted(signal);
   return new Promise((resolve, reject) => {
     const proc = spawn(ffmpegPath(), args, { stdio: ["ignore", "ignore", "pipe"], windowsHide: true });
     let stderr = "";
+    let partial = "";
     let processError: NodeJS.ErrnoException | undefined;
     const onAbort = () => {
       proc.kill("SIGKILL");
@@ -41,6 +53,12 @@ function runFfmpeg(args: string[], signal?: AbortSignal, keepStderr = 64 * 1024)
     signal?.addEventListener("abort", onAbort, { once: true });
     proc.stderr.setEncoding("utf8");
     proc.stderr.on("data", (d: string) => {
+      if (dropTagLines) {
+        // Split on "\n" only: a U+2028 inside a tag is not a line break to ffmpeg.
+        const lines = (partial + d).split("\n");
+        partial = lines.pop() ?? "";
+        d = lines.filter((line) => !HEADER_TAG_LINE_RE.test(line)).map((line) => `${line}\n`).join("");
+      }
       stderr += d;
       if (stderr.length > keepStderr * 2) stderr = stderr.slice(-keepStderr);
     });
@@ -62,6 +80,7 @@ function runFfmpeg(args: string[], signal?: AbortSignal, keepStderr = 64 * 1024)
             : new Error(`ffmpeg could not start: ${processError.code ?? processError.message}`),
         );
       } else {
+        if (dropTagLines && !HEADER_TAG_LINE_RE.test(partial)) stderr += partial;
         resolve({ code, stderr });
       }
     });
@@ -152,7 +171,7 @@ function countAudioStreamLines(header: string): number {
  * timestamp. `durationSec` is null when neither works.
  */
 export async function probeMedia(inputPath: string, signal?: AbortSignal): Promise<{ durationSec: number | null; hasAudio: boolean }> {
-  const header = await runFfmpeg(["-hide_banner", "-nostdin", "-i", ffmpegInput(inputPath)], signal, 64 * 1024);
+  const header = await runFfmpeg(["-hide_banner", "-nostdin", "-i", ffmpegInput(inputPath)], signal, 64 * 1024, true);
   const hasAudio = countAudioStreamLines(header.stderr) > 0;
   const m = DURATION_RE.exec(header.stderr);
   if (m) return { durationSec: Number(m[1]) * 3600 + Number(m[2]) * 60 + Number(m[3]), hasAudio };
@@ -173,7 +192,7 @@ export async function probeMedia(inputPath: string, signal?: AbortSignal): Promi
  * ffmpeg cannot open gets the same message as when no track is chosen.
  */
 export async function countAudioTracks(inputPath: string, signal?: AbortSignal): Promise<number> {
-  const header = await runFfmpeg(["-hide_banner", "-nostdin", "-i", ffmpegInput(inputPath)], signal, 64 * 1024);
+  const header = await runFfmpeg(["-hide_banner", "-nostdin", "-i", ffmpegInput(inputPath)], signal, 64 * 1024, true);
   const streams = countAudioStreamLines(header.stderr);
   if (streams === 0 && openFailed(header.stderr)) {
     throw new Error((await unreadableInput(inputPath, header.stderr)) ?? `ffmpeg could not read ${inputPath}`);
@@ -361,8 +380,9 @@ export function wavFromPcm(pcm: Buffer, sampleRate = SAMPLE_RATE): Buffer {
 /** Cut [startSec, startSec + durSec) out of a 16-bit mono WAV as its own WAV file in memory. */
 export async function readWavSlice(path: string, info: WavInfo, startSec: number, durSec: number): Promise<Buffer> {
   const frame = info.channels * (info.bitsPerSample / 8);
-  const startByte = Math.min(info.dataBytes, Math.max(0, Math.round(startSec * info.sampleRate)) * frame);
-  const endByte = Math.min(info.dataBytes, Math.round((startSec + durSec) * info.sampleRate) * frame);
+  const wholeFrameBytes = info.dataBytes - (info.dataBytes % frame);
+  const startByte = Math.min(wholeFrameBytes, Math.max(0, Math.round(startSec * info.sampleRate)) * frame);
+  const endByte = Math.min(wholeFrameBytes, Math.round((startSec + durSec) * info.sampleRate) * frame);
   const len = Math.max(0, endByte - startByte);
   const pcm = Buffer.alloc(len);
   const fh = await open(path, "r");

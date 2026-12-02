@@ -3,7 +3,7 @@ import { z } from "zod";
 import { readFile } from "node:fs/promises";
 import type { HostedProviderConfig } from "../types.js";
 import { joinUrl, ProviderError, requestJson } from "./http.js";
-import { groupWordsForLanguage, toTimeline, type RelativeSegment } from "../chunking.js";
+import { groupWordsForLanguage, joinWordsForLanguage, toTimeline, type RelativeSegment, type TimedWord } from "../chunking.js";
 import { languageCode, speakerField, uploadProgress, type AudioInput, type EngineOutput } from "./common.js";
 
 export const DEEPGRAM_BASE_URL = "https://api.deepgram.com";
@@ -23,7 +23,7 @@ const Answer = z.object({
         .array(
           z
             .object({
-              detected_language: z.string().optional(),
+              detected_language: z.string().nullish(),
               alternatives: z.array(z.object({ transcript: z.string().optional(), words: z.array(Word).optional() }).passthrough()).optional(),
             })
             .passthrough(),
@@ -32,6 +32,13 @@ const Answer = z.object({
     })
     .passthrough(),
 });
+
+// Some Nova results put a space between every Japanese token even in the transcript, so a
+// transcript that is only the words joined by spaces says nothing about where spaces belong.
+function spacingTranscript(transcript: string | undefined, words: TimedWord[]): string | undefined {
+  const text = transcript?.trim();
+  return text && text !== words.map((w) => w.text).join(" ") ? text : undefined;
+}
 
 export async function transcribeDeepgram(
   input: AudioInput,
@@ -61,16 +68,20 @@ export async function transcribeDeepgram(
   const parsed = Answer.safeParse(raw);
   if (!parsed.success) throw new ProviderError(provider, 200, "unexpected answer shape");
   const channel = parsed.data.results.channels?.[0];
+  const language = config.language || channel?.detected_language;
   let segments: RelativeSegment[];
   const utterances = parsed.data.results.utterances;
   if (utterances && utterances.length > 0) {
-    segments = utterances.map((u) => ({
-      start: u.start,
-      end: u.end,
-      text: u.transcript,
-      ...speakerField(u.speaker, config.diarize),
-      ...(u.words ? { words: u.words.map((w) => ({ start: w.start, end: w.end, text: w.punctuated_word ?? w.word })) } : {}),
-    }));
+    segments = utterances.map((u) => {
+      const words = u.words?.map((w) => ({ start: w.start, end: w.end, text: w.punctuated_word ?? w.word }));
+      return {
+        start: u.start,
+        end: u.end,
+        text: (words && joinWordsForLanguage(words, language, spacingTranscript(u.transcript, words))) ?? u.transcript,
+        ...speakerField(u.speaker, config.diarize),
+        ...(words ? { words } : {}),
+      };
+    });
   } else {
     const alternative = channel?.alternatives?.[0];
     const words = (alternative?.words ?? []).map((w) => ({
@@ -79,13 +90,7 @@ export async function transcribeDeepgram(
       text: w.punctuated_word ?? w.word,
       ...speakerField(w.speaker, config.diarize),
     }));
-    // Some Nova results put a space between every Japanese token even in the full transcript.
-    const transcript = alternative?.transcript?.trim();
-    segments = groupWordsForLanguage(
-      words,
-      config.language || channel?.detected_language,
-      transcript && transcript !== words.map((w) => w.text).join(" ") ? transcript : undefined,
-    );
+    segments = groupWordsForLanguage(words, language, spacingTranscript(alternative?.transcript, words));
   }
   input.onProgress?.(1);
   return {

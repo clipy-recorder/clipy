@@ -1,9 +1,11 @@
 # Labels issues from the "Bug in a Clipy app" and "Feature request" forms by
-# the product picked in them (app: chrome-extension, app: ios, ...), and makes
-# sure the labels the templates use exist. Runs only on issue events and on a
-# manual run; it checks out no code and runs nothing from the issue. The issue
-# body reaches the script through an environment variable, never through
-# ${{ }} in the script, so its text cannot become a command.
+# the product picked in ### Product (app: chrome-extension, app: ios, ...) and
+# issues from the "Bug in the code here" form by the area picked in ### Area
+# (area: desktop, area: packages, ...), and makes sure the labels the
+# templates use exist. Runs only on issue events and on a manual run; it checks
+# out no code and runs nothing from the issue. The issue body reaches the
+# script through an environment variable, never through ${{ }} in the script,
+# so its text cannot become a command.
 name: Issue labels
 
 on:
@@ -19,7 +21,7 @@ concurrency:
 
 jobs:
   label:
-    name: Label by product
+    name: Label by product and area
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     env:
@@ -72,3 +74,35 @@ jobs:
             [ "$name" = "$label" ] || gh issue edit "$NUMBER" --remove-label "$name"
           done
           gh issue edit "$NUMBER" --add-label "$label"
+
+      - name: Add the area label
+        if: github.event_name == 'issues'
+        env:
+          NUMBER: ${{ github.event.issue.number }}
+          BODY: ${{ github.event.issue.body }}
+        run: |
+          # A form answer sits two lines under its "### Area" heading.
+          area=$(printf '%s\n' "$BODY" | tr -d '\r' | awk '/^### Area$/ { getline; getline; print; exit }')
+          if [ -z "$area" ]; then
+            exit 0
+          fi
+          case "$area" in
+            "Clipy desktop app")
+              area_label="area: desktop" ;;
+            "packages/moments" | "packages/config" | "packages/capture" | "packages/transcribe")
+              area_label="area: packages" ;;
+            "plugins/watch (/watch)" | "plugins/record (/record)" | "plugins/clipy-record (Record button)")
+              area_label="area: plugins" ;;
+            "Docs")
+              area_label="area: docs" ;;
+            *)
+              area_label="" ;;
+          esac
+          # On an edit, drop an area label the issue no longer matches.
+          for old in $(gh issue view "$NUMBER" --json labels --jq '.labels[].name | select(startswith("area: ")) | @base64'); do
+            name=$(printf '%s' "$old" | base64 -d)
+            [ "$name" = "$area_label" ] || gh issue edit "$NUMBER" --remove-label "$name"
+          done
+          if [ -n "$area_label" ]; then
+            gh issue edit "$NUMBER" --add-label "$area_label"
+          fi

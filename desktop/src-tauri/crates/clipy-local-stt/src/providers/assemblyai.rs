@@ -4,9 +4,9 @@ use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 
-use super::http::{client, request_json, sleep, upload_body};
+use super::http::{client, request_json, request_json_retrying, sleep, upload_body};
 use super::{engine_name, AudioInput};
-use crate::chunking::{group_words_into_segments, to_timeline_within, RelativeSegment, TimedWord};
+use crate::chunking::{group_words_for_language, to_timeline_within, RelativeSegment, TimedWord};
 use crate::error::{ProviderError, Result, SttError};
 use crate::util::{join_url, urlencode};
 use crate::Transcript;
@@ -39,6 +39,7 @@ struct Job {
     id: String,
     status: String,
     language_code: Option<String>,
+    text: Option<String>,
     words: Option<Vec<Timed>>,
     utterances: Option<Vec<Timed>>,
 }
@@ -49,6 +50,19 @@ struct Timed {
     text: String,
     start: f64,
     end: f64,
+}
+
+/// Status polls that may fail in a row before the job is given up
+/// (`MAX_POLL_FAILURES` in packages/transcribe/src/providers/http.ts).
+const MAX_POLL_FAILURES: usize = 5;
+
+/// A failure that may pass if the same poll is sent again: no answer at all,
+/// a timeout, a rate limit or a server error (`isTransientProviderError`).
+fn is_transient(e: &ProviderError) -> bool {
+    match e.status {
+        None => true,
+        Some(status) => status == 408 || status == 429 || (500..600).contains(&status),
+    }
 }
 
 fn shape_error() -> ProviderError {
@@ -65,27 +79,29 @@ pub(crate) fn transcribe(
     let base = base_url.unwrap_or(ASSEMBLYAI_BASE_URL);
     let http = client()?;
 
-    let req = http
-        .post(join_url(base, "v2/upload"))
-        .header("authorization", api_key)
-        .header("Content-Type", "application/octet-stream")
-        .body(upload_body(input.wav(), input.cancel));
-    let up: Upload =
-        serde_json::from_value(request_json(PROVIDER, req, input.cancel)?).map_err(|_| {
-            ProviderError::new(PROVIDER, Some(200), Some("upload answer had no upload_url"))
-        })?;
+    let uploaded = request_json_retrying(PROVIDER, input.cancel, || {
+        Ok(http
+            .post(join_url(base, "v2/upload"))
+            .header("authorization", api_key)
+            .header("Content-Type", "application/octet-stream")
+            .body(upload_body(input.wav(), input.cancel)))
+    })?;
+    let up: Upload = serde_json::from_value(uploaded).map_err(|_| {
+        ProviderError::new(PROVIDER, Some(200), Some("upload answer had no upload_url"))
+    })?;
 
     let mut body = serde_json::json!({ "audio_url": up.upload_url, "language_detection": true });
     if let Some(m) = model.filter(|m| !m.is_empty()) {
         body["speech_models"] = serde_json::json!([m]);
     }
-    let req = http
-        .post(join_url(base, "v2/transcript"))
-        .header("authorization", api_key)
-        .header("Content-Type", "application/json")
-        .body(body.to_string());
-    let mut job: Job = serde_json::from_value(request_json(PROVIDER, req, input.cancel)?)
-        .map_err(|_| shape_error())?;
+    let created = request_json_retrying(PROVIDER, input.cancel, || {
+        Ok(http
+            .post(join_url(base, "v2/transcript"))
+            .header("authorization", api_key)
+            .header("Content-Type", "application/json")
+            .body(body.to_string()))
+    })?;
+    let mut job: Job = serde_json::from_value(created).map_err(|_| shape_error())?;
 
     // The deadline holds across the waits and the polls: a status request
     // gets only the time that is left, not the client's own hour.
@@ -97,6 +113,7 @@ pub(crate) fn transcribe(
             Some("timed out waiting for the transcript"),
         ))
     };
+    let mut poll_failures = 0;
     while job.status != "completed" {
         if job.status == "error" {
             return Err(ProviderError::new(
@@ -118,12 +135,23 @@ pub(crate) fn transcribe(
             .get(join_url(base, &path))
             .header("authorization", api_key)
             .timeout(left - limits.poll_interval);
-        job = match request_json(PROVIDER, req, input.cancel) {
-            Ok(answer) => serde_json::from_value(answer).map_err(|_| shape_error())?,
+        let answer = match request_json(PROVIDER, req, input.cancel) {
+            Ok(answer) => answer,
             // A poll that fails at the deadline was cut off by it.
             Err(SttError::Provider(_)) if Instant::now() >= deadline => return Err(timed_out()),
+            // A long job is polled many times: one 502 or dropped connection
+            // must not lose it. Poll again, up to MAX_POLL_FAILURES in a row.
+            Err(SttError::Provider(e)) if is_transient(&e) => {
+                poll_failures += 1;
+                if poll_failures >= MAX_POLL_FAILURES {
+                    return Err(e.into());
+                }
+                continue;
+            }
             Err(e) => return Err(e),
         };
+        poll_failures = 0;
+        job = serde_json::from_value(answer).map_err(|_| shape_error())?;
     }
 
     let segments: Vec<RelativeSegment> = match job.utterances {
@@ -146,7 +174,7 @@ pub(crate) fn transcribe(
                     text: w.text,
                 })
                 .collect();
-            group_words_into_segments(&words, " ")
+            group_words_for_language(&words, job.language_code.as_deref(), job.text.as_deref())
         }
     };
     Ok(Transcript {

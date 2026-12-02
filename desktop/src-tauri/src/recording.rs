@@ -4575,6 +4575,7 @@ async fn start_capture<R: Runtime>(
                             next_pts,
                             target_pts,
                             video_frame_interval_us(FPS),
+                            RepeatUntil::Stop,
                         ) {
                             Ok(emitted) => video_frames += emitted,
                             Err(e) => {
@@ -4701,6 +4702,7 @@ async fn start_capture<R: Runtime>(
                                         next_pts,
                                         pts,
                                         video_frame_interval_us(FPS),
+                                        RepeatUntil::RealFrame,
                                     )?;
                                 }
                                 let frame = s.to_frame(pts)?;
@@ -4735,6 +4737,7 @@ async fn start_capture<R: Runtime>(
                                     next_pts,
                                     target_pts,
                                     video_frame_interval_us(FPS),
+                                    RepeatUntil::Stop,
                                 ) {
                                     Ok(emitted) => video_frames += emitted,
                                     Err(e) => {
@@ -5334,16 +5337,146 @@ fn pump_repeated_video_until(
     next_pts: &mut i64,
     target_pts: i64,
     frame_interval_us: i64,
+    until: RepeatUntil,
 ) -> Result<u64> {
-    let mut emitted = 0;
-    while *next_pts < target_pts {
+    let (repeats, new_next_pts) = repeat_video_pts(*next_pts, target_pts, frame_interval_us, until);
+    for pts in &repeats {
         let mut frame = last_frame.clone();
-        frame.set_pts(Some(*next_pts));
+        frame.set_pts(Some(*pts));
         encoder.queue_video(frame)?;
-        *next_pts += frame_interval_us;
-        emitted += 1;
+        // Advance as each repeat is queued so a failed queue leaves
+        // `next_pts` on the frame that failed, as before.
+        *next_pts = pts + frame_interval_us;
     }
-    Ok(emitted)
+    *next_pts = new_next_pts;
+    Ok(repeats.len() as u64)
+}
+
+#[cfg(any(target_os = "macos", test))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RepeatUntil {
+    /// A real frame lands at the target.
+    RealFrame,
+    /// The take stops at the target; no real frame follows.
+    Stop,
+}
+
+/// Timestamps at which to repeat the last frame while waiting for the next
+/// real frame at `target_pts`, starting from the grid point `next_pts`.
+/// Returns them in order, with the grid point after the last one.
+///
+/// Before a real frame, a repeat is written only when that frame is at least
+/// half an interval past the grid point. The grid is truncated to whole microseconds (16666 at
+/// 60 fps) while real frames arrive on the true cadence (16666.67), so a plain
+/// `next_pts < target_pts` wrote a duplicate 1 µs before many real frames.
+/// The threshold is at least 1 µs so a repeat never shares the real frame's
+/// timestamp.
+#[cfg(any(target_os = "macos", test))]
+fn repeat_video_pts(
+    mut next_pts: i64,
+    target_pts: i64,
+    interval_us: i64,
+    until: RepeatUntil,
+) -> (Vec<i64>, i64) {
+    let half_interval = match until {
+        RepeatUntil::RealFrame => (interval_us / 2).max(1),
+        // Nothing follows, so no duplicate can form: fill up to the stop as
+        // before, so the take keeps its length.
+        RepeatUntil::Stop => 1,
+    };
+    let mut repeats = Vec::new();
+    while target_pts - next_pts >= half_interval {
+        repeats.push(next_pts);
+        next_pts += interval_us;
+    }
+    (repeats, next_pts)
+}
+
+#[cfg(test)]
+mod repeat_video_pts_tests {
+    use super::{repeat_video_pts, RepeatUntil};
+
+    // The bug on main: a repeat is due at P+16666 and the real frame lands
+    // at P+16667, so a duplicate went out 1 µs before the real frame.
+    #[test]
+    fn real_frame_1us_after_grid_gets_no_repeat() {
+        assert_eq!(
+            repeat_video_pts(116_666, 116_667, 16_666, RepeatUntil::RealFrame),
+            (vec![], 116_666)
+        );
+    }
+
+    #[test]
+    fn true_cadence_produces_no_repeats_at_30_and_60_fps() {
+        for (fps, interval) in [(30i64, 33_333i64), (60, 16_666)] {
+            let mut real = 0i64;
+            for k in 1..=600i64 {
+                // Real frames arrive on the true cadence, truncated to whole
+                // microseconds as `next_video_pts` does.
+                let target = k * 1_000_000 / fps;
+                let (repeats, _) =
+                    repeat_video_pts(real + interval, target, interval, RepeatUntil::RealFrame);
+                assert!(repeats.is_empty(), "fps {fps} frame {k}: {repeats:?}");
+                real = target;
+            }
+        }
+    }
+
+    #[test]
+    fn jitter_of_2ms_produces_no_repeats() {
+        let mut real = 0i64;
+        for k in 1..=300i64 {
+            let jitter = if k % 2 == 0 { 2_000 } else { -2_000 };
+            let target = k * 16_667 + jitter;
+            let (repeats, _) =
+                repeat_video_pts(real + 16_666, target, 16_666, RepeatUntil::RealFrame);
+            assert!(repeats.is_empty(), "frame {k}: {repeats:?}");
+            real = target;
+        }
+    }
+
+    #[test]
+    fn long_gap_is_filled_on_the_grid() {
+        // Real frame at 0, the next one five intervals later (a still screen).
+        assert_eq!(
+            repeat_video_pts(16_666, 83_335, 16_666, RepeatUntil::RealFrame),
+            (vec![16_666, 33_332, 49_998, 66_664], 83_330)
+        );
+    }
+
+    #[test]
+    fn target_at_or_behind_grid_emits_nothing() {
+        assert_eq!(
+            repeat_video_pts(50_000, 40_000, 16_666, RepeatUntil::RealFrame),
+            (vec![], 50_000)
+        );
+        assert_eq!(
+            repeat_video_pts(50_000, 50_000, 16_666, RepeatUntil::RealFrame),
+            (vec![], 50_000)
+        );
+    }
+
+    #[test]
+    fn interval_of_1_never_repeats_at_the_target() {
+        assert_eq!(
+            repeat_video_pts(10, 13, 1, RepeatUntil::RealFrame),
+            (vec![10, 11, 12], 13)
+        );
+    }
+
+    // No real frame follows the stop fill, so it keeps main's rule and the
+    // take still ends at the first grid point at or after the stop time.
+    #[test]
+    fn stop_fill_reaches_the_stop_time() {
+        assert_eq!(
+            repeat_video_pts(100_000, 116_000, 33_333, RepeatUntil::Stop),
+            (vec![100_000], 133_333)
+        );
+        assert_eq!(
+            repeat_video_pts(100_000, 100_000, 33_333, RepeatUntil::Stop),
+            (vec![], 100_000)
+        );
+    }
 }
 
 // Takes `LiveAudioMixer` / `AudioSignalStats`, both of which are macOS-only,

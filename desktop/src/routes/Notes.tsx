@@ -19,7 +19,7 @@ export default function Notes() {
   const t = useTranslations("desktop.notes");
   const [text, setText] = useState("");
   const [fontIndex, setFontIndex] = useState(1);
-  const loadedRef = useRef(false);
+  const [loaded, setLoaded] = useState(false);
   const localEditRef = useRef(false);
   const userChangedFontRef = useRef(false);
   
@@ -28,11 +28,11 @@ export default function Notes() {
     settingsStore
       .get<string>(RECORDING_NOTES_KEY)
       .then((value) => {
-        if (!disposed && typeof value === "string") setText(value);
+        if (!disposed && !localEditRef.current && typeof value === "string") setText(value);
       })
       .catch(() => {})
       .finally(() => {
-        loadedRef.current = true;
+        if (!disposed) setLoaded(true);
       });
     const off = settingsStore.onKeyChange<string>(RECORDING_NOTES_KEY, (value) => {
       if (disposed || localEditRef.current) return;
@@ -45,7 +45,7 @@ export default function Notes() {
   }, []);
 
   useEffect(() => {
-    if (!loadedRef.current || !localEditRef.current) return;
+    if (!loaded || !localEditRef.current) return;
     const timer = window.setTimeout(() => {
       settingsStore
         .set(RECORDING_NOTES_KEY, text)
@@ -56,7 +56,7 @@ export default function Notes() {
         });
     }, 200);
     return () => window.clearTimeout(timer);
-  }, [text]);
+  }, [loaded, text]);
 
   useEffect(() => {
   let disposed = false;

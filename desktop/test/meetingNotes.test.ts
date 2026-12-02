@@ -60,6 +60,13 @@ describe("notesBlocks", () => {
     const blocks = notesBlocks("## Summary\nSomething new.", []);
     expect(blocks[1]).toMatchObject({ kind: "paragraph", line: null });
   });
+  it("keeps the checkbox of an item whose text holds a Unicode line or paragraph separator", () => {
+    for (const sep of [" ", " "]) {
+      const text = `**Maya**: Share the numbers${sep}and include the chart`;
+      const blocks = notesBlocks(`## Action items\n- [x] ${text}`, [{ text, action: 0, done: true }]);
+      expect(blocks[1]).toEqual({ kind: "item", text, line: 0, action: 0, done: true });
+    }
+  });
 });
 
 describe("boldSpans", () => {

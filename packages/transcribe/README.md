@@ -52,7 +52,9 @@ Models are not downloaded automatically by this package. The application or CLI 
 - Verifies downloaded files using their pinned SHA-256 checksums.
 - Stages the model in a temporary directory.
 - Installs it only after all required files have been verified.
-- If the download fails or is cancelled, the incomplete staging directory is removed.
+- If the connection drops, run the download again with the same model directory. Verified files are reused
+  and a partially downloaded file resumes when the server supports range requests.
+- Cancelling an active download, a checksum mismatch, or an oversized download removes the staging directory.
 - If the model is already installed, it returns the existing model directory.
 
 `modelStatus(model)` checks whether a model is installed and returns:
@@ -91,6 +93,30 @@ Each gap contains:
 For example, when transcription is disabled with `kind: "none"`, the whole recording is returned as a gap with the reason `transcription off`.
 
 If a file has no audio track, the whole recording is returned as a gap with the reason `no audio track`.
+
+## Subtitle files (SRT and WebVTT)
+
+`toSrt(segments)` and `toVtt(segments)` turn transcript segments into the text of a standard subtitle file, so a recording can be played or edited with captions. They only format strings: nothing is read, written or sent anywhere.
+
+```ts
+import { writeFile } from "node:fs/promises";
+import { transcribe, toSrt, toVtt } from "@clipy/transcribe";
+
+const { segments } = await transcribe("talk.mp4", { kind: "local", model: "english-fast" });
+await writeFile("talk.srt", toSrt(segments));
+await writeFile("talk.vtt", toVtt(segments));
+```
+
+- **SRT** numbers cues from 1 and uses `HH:MM:SS,mmm` times. No segments gives an empty string.
+- **WebVTT** starts with the `WEBVTT` header and uses `HH:MM:SS.mmm` times. `<`, `>` and `&` in the text are escaped, so speech stays plain text. No segments gives just the header.
+- In both, cues are sorted by start time, an end before the start is moved up to the start, blank segments are skipped, and blank lines inside a segment are removed so they cannot end a cue early. Segments whose start is not a finite number are skipped.
+
+To try it on a file, run the example with `--srt` or `--vtt` (or both). The subtitle file is written next to the input, for example `talk.mp4` gives `talk.srt`:
+
+```bash
+pnpm build
+node examples/transcribe-file.mjs talk.mp4 --srt --vtt
+```
 
 ## FFmpeg requirement
 

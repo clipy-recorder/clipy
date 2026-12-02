@@ -29,7 +29,7 @@ export const OPENAI_MAX_UPLOAD_BYTES = 24 * 1024 * 1024;
 const VerboseJson = z
   .object({
     text: z.string().optional(),
-    language: z.string().optional(),
+    language: z.string().nullish(),
     segments: z
       .array(z.object({ start: z.number().finite(), end: z.number().finite(), text: z.string() }).passthrough())
       .nullish(),

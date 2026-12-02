@@ -15,8 +15,13 @@ pub mod live_stt;
 #[cfg(any(target_os = "windows", target_os = "macos", test))]
 #[cfg_attr(all(target_os = "macos", not(test)), allow(dead_code))]
 mod media;
-/// Local edition: the settings commands of `settings-api.ts`.
+/// Local edition settings and keys, the commands of `settings-api.ts`. The
+/// official app reads them too, for "Your own key" transcription (`own_key`).
 pub mod settings;
+/// Transcription with a provider and the user's own key.
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[cfg_attr(target_os = "windows", allow(dead_code))]
+mod own_key;
 pub mod viewer;
 /// Saving a recording out of its folder: the video, or the whole take as a ZIP.
 mod export;
@@ -161,6 +166,11 @@ pub struct Status {
     pub arec_copied: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
+    /// A ready take whose transcript ended on something the user can fix
+    /// (the speech model was not downloaded, no key): the take offers Retry.
+    /// Listing recomputes it; Clipy Local on Windows only.
+    #[serde(default)]
+    pub transcript_retry: bool,
 }
 
 /// Moments whose screenshot would not decode, one AREC capture-gap line each.
@@ -529,6 +539,7 @@ fn write_status<R: Runtime>(
         recorded_at_ms: 0,
         arec_copied,
         title: normalized_title(dir),
+        transcript_retry: false,
     };
     write_json(&dir.join("status.json"), &status)?;
     if let Err(err) = app.emit(crate::types::EVENT_LOCAL_RECORDING_PROGRESS, &status) {
@@ -738,7 +749,10 @@ pub async fn local_setup() -> Result<Value, String> {
 }
 
 /// Local edition: no account and no recording gate, only the native checks.
+/// On Windows a missing speech model is fetched again now, so it can be ready
+/// when the take ends.
 pub async fn preflight_new_recording<R: Runtime>(app: &AppHandle<R>) -> Result<()> {
+    settings::kick_model_download(app);
     preflight(app).await
 }
 
@@ -747,6 +761,11 @@ pub async fn preflight<R: Runtime>(app: &AppHandle<R>) -> Result<()> {
     // macOS, transcription does not depend on Apple Speech or its permission.
     #[cfg(target_os = "macos")]
     if crate::transcription_models::chosen_model(app).is_some() {
+        return Ok(());
+    }
+    // A provider with the user's own key transcribes instead of Apple Speech.
+    #[cfg(target_os = "macos")]
+    if own_key::provider_chosen(app) {
         return Ok(());
     }
     let _ = app;
@@ -786,9 +805,12 @@ pub fn start<R: Runtime>(app: &AppHandle<R>, dir: PathBuf, new_take: bool) -> Re
     // Start consuming the microphone now, so recognition runs while the take
     // does and only the tail is left at Stop. A failure here is not fatal: the
     // processing thread falls back to transcribing the recording file.
+    // Not when a provider with the user's own key transcribes the take.
     #[cfg(target_os = "macos")]
-    if let Err(error) = live_stt::begin() {
-        tracing::warn!("live transcription unavailable, using the recording file: {error:#}");
+    if !own_key::provider_chosen(app) {
+        if let Err(error) = live_stt::begin() {
+            tracing::warn!("live transcription unavailable, using the recording file: {error:#}");
+        }
     }
     let app = app.clone();
     let handle = tauri::async_runtime::handle();
@@ -1111,6 +1133,18 @@ fn narration_moments(notes: &[NarrationNote], planned: &[Moment], duration_ms: u
     out
 }
 
+/// Records where a take's audio is going with the user's own key, before it
+/// is sent, and updates the AREC already on disk: the local edition's
+/// disclosure record. (Clipy Local on Windows records it in
+/// `edition::transcribe`.)
+#[cfg(target_os = "macos")]
+fn record_own_key_recipient(
+    dir: &Path,
+    recipient: &clipy_local_edition::disclosure::Recipient,
+) -> Result<()> {
+    edition::update_disclosure(dir, |d| d.add_audio(recipient.clone()))
+}
+
 fn process<R: Runtime>(
     app: &AppHandle<R>,
     dir: &Path,
@@ -1126,38 +1160,57 @@ fn process<R: Runtime>(
     } else {
         Transcript::default()
     };
+    // A provider with the user's own key replaces the built-in engine for
+    // recordings (`own_key`). Clipy Local on Windows runs it inside
+    // `edition::transcribe` instead.
+    #[cfg(target_os = "macos")]
+    let own = own_key::chosen(app);
+    #[cfg(target_os = "macos")]
+    let own_used = !matches!(own, own_key::OwnKey::Off);
     status(app, dir, "transcribing", &edition::transcribing_message(app))?;
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     let video = dir.join("recording.mp4");
     #[cfg(target_os = "macos")]
-    let model = crate::transcription_models::chosen_model(app);
-    #[cfg(target_os = "windows")]
-    local_edition_transcribe(app, dir, cancel, handle, &video, &mut transcript, &transcript_path)?;
-    #[cfg(target_os = "macos")]
-    let apple_failed = resolve_apple_outcome(
-        model.is_some(),
-        cancel.load(Ordering::SeqCst),
-        transcribe_on_device(app, dir, cancel, &video, &mut transcript, &transcript_path),
-    )?;
-    // Apple Speech transcribes in the system language (SFSpeech uses the
-    // current locale, SpeechAnalyzer its supported equivalent). A downloaded
-    // model below replaces this with the language it reports.
-    #[cfg(target_os = "macos")]
-    if !apple_failed && transcript.language.is_none() {
-        transcript.language = apple_speech_locale();
-    }
-    #[cfg(target_os = "macos")]
-    if let Some(model) = model {
-        transcribe_with_model(
+    if own_used {
+        own_key::transcribe(
             app,
             dir,
             cancel,
             &video,
             &mut transcript,
             &transcript_path,
-            model,
-            apple_failed,
+            own,
+            |recipient| record_own_key_recipient(dir, recipient),
         )?;
+    }
+    #[cfg(target_os = "windows")]
+    local_edition_transcribe(app, dir, cancel, handle, &video, &mut transcript, &transcript_path)?;
+    #[cfg(target_os = "macos")]
+    if !own_used {
+        let model = crate::transcription_models::chosen_model(app);
+        let apple_failed = resolve_apple_outcome(
+            model.is_some(),
+            cancel.load(Ordering::SeqCst),
+            transcribe_on_device(app, dir, cancel, &video, &mut transcript, &transcript_path),
+        )?;
+        // Apple Speech transcribes in the system language (SFSpeech uses the
+        // current locale, SpeechAnalyzer its supported equivalent). A
+        // downloaded model below replaces this with the language it reports.
+        if !apple_failed && transcript.language.is_none() {
+            transcript.language = apple_speech_locale();
+        }
+        if let Some(model) = model {
+            transcribe_with_model(
+                app,
+                dir,
+                cancel,
+                &video,
+                &mut transcript,
+                &transcript_path,
+                model,
+                apple_failed,
+            )?;
+        }
     }
     // Cleanup, then the dictionary's spelling pass, before the status leaves
     // "transcribing" (a talk take pastes the words as soon as it does). Agent
@@ -1697,8 +1750,7 @@ fn local_edition_transcribe<R: Runtime>(
     transcript: &mut Transcript,
     transcript_path: &Path,
 ) -> Result<()> {
-    let _ = handle;
-    edition::transcribe(app, dir, cancel, video, transcript, transcript_path)
+    edition::transcribe(app, dir, cancel, handle, video, transcript, transcript_path)
 }
 
 fn overview_moments(duration: u64) -> Vec<Moment> {
@@ -2638,6 +2690,7 @@ fn scan_local_recordings(
             rewrite_audio_line(&dir);
         }
         row.bytes = dir_bytes(&dir);
+        row.transcript_retry = row.stage == "ready" && transcript_needs_retry(&dir);
         row.recorded_at_ms = viewer::recorded_at_ms(
             &viewer::read_json(&dir.join("metadata.json")),
             row.updated_at_ms,
@@ -2646,6 +2699,21 @@ fn scan_local_recordings(
     }
     rows.sort_by_key(|row| std::cmp::Reverse(row.updated_at_ms));
     Ok(rows)
+}
+
+/// Clipy Local on Windows: the transcript ended on a gap the user can fix
+/// in Settings ("..., then Retry."), so the take should offer Retry.
+#[cfg(target_os = "windows")]
+fn transcript_needs_retry(dir: &Path) -> bool {
+    std::fs::read(dir.join("transcript.json"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Transcript>(&bytes).ok())
+        .is_some_and(|t| clipy_local_edition::transcript::needs_retry(&t.gaps))
+}
+
+#[cfg(not(target_os = "windows"))]
+fn transcript_needs_retry(_dir: &Path) -> bool {
+    false
 }
 
 fn trash_folder(dir: &Path) -> Result<()> {
@@ -3816,6 +3884,7 @@ mod tests {
                 recorded_at_ms: 0,
                 arec_copied: true,
                 title: None,
+                transcript_retry: false,
             },
         )
         .unwrap();

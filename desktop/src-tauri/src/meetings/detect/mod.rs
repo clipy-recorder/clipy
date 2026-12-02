@@ -21,7 +21,7 @@ mod windows;
 
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use clipy_local_meetings::detect::{App, Detector, Event, SNOOZE_MS};
+use clipy_local_meetings::detect::{Accepted, App, Detector, Event, SNOOZE_MS};
 use parking_lot::Mutex;
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
@@ -52,9 +52,9 @@ struct State {
     /// The call app in a call now, for `meeting-call.json`.
     current: Option<&'static App>,
     offer: Option<(OfferDto, Instant)>,
-    /// The user chose Record for this app's call: stop the recording when
-    /// the call ends.
-    accepted: Option<&'static str>,
+    /// The user chose Record for a call: stop that call's recording when the
+    /// call ends.
+    accepted: Accepted,
 }
 
 fn state() -> &'static Mutex<State> {
@@ -64,7 +64,7 @@ fn state() -> &'static Mutex<State> {
             detector: Detector::new(),
             current: None,
             offer: None,
-            accepted: None,
+            accepted: Accepted::default(),
         })
     })
 }
@@ -100,6 +100,17 @@ fn is_recording(app: &AppHandle) -> bool {
     )
 }
 
+/// The id of the recording in flight, once it has one.
+fn recording_in_flight(app: &AppHandle) -> Option<String> {
+    let dto = app.try_state::<RecordingController>()?.dto();
+    match dto.phase {
+        RecordingPhase::Countdown | RecordingPhase::Recording | RecordingPhase::Paused => {
+            dto.recording_id
+        }
+        _ => None,
+    }
+}
+
 pub(crate) fn spawn(app: AppHandle) {
     let result = std::thread::Builder::new()
         .name("clipy-call-detect".into())
@@ -108,6 +119,7 @@ pub(crate) fn spawn(app: AppHandle) {
                 let mut s = state().lock();
                 s.detector = Detector::new();
                 s.current = None;
+                s.accepted.clear();
                 let had_offer = s.offer.take().is_some();
                 drop(s);
                 if had_offer {
@@ -119,21 +131,28 @@ pub(crate) fn spawn(app: AppHandle) {
             let clients = mic_clients();
             let refs: Vec<&str> = clients.iter().map(String::as_str).collect();
             let recording = is_recording(&app);
-            let event = {
+            let in_flight = recording_in_flight(&app);
+            let (event, cleared_offer) = {
                 let mut s = state().lock();
                 let event = s.detector.observe(now_ms(), &refs, recording);
                 s.current = s.detector.current();
+                s.accepted.observe(in_flight.as_deref());
+                let mut cleared = false;
                 if s.offer
                     .as_ref()
                     .is_some_and(|(_, at)| at.elapsed() >= OFFER_FOR || recording)
                 {
                     s.offer = None;
+                    cleared = true;
                 }
-                event
+                (event, cleared)
             };
+            if cleared_offer {
+                let _ = app.emit(EVENT_MEETING_OFFER, None::<OfferDto>);
+            }
             match event {
                 Some(Event::Started(call)) => offer(&app, call),
-                Some(Event::Ended(call)) => ended(&app, call),
+                Some(Event::Ended(call)) => ended(&app, call, in_flight.as_deref()),
                 None => {}
             }
             std::thread::sleep(POLL);
@@ -169,17 +188,17 @@ fn offer(app: &AppHandle, call: &'static App) {
     crate::tray::show_main_raw(app);
 }
 
-fn ended(app: &AppHandle, call: &'static App) {
-    let accepted = {
+fn ended(app: &AppHandle, call: &'static App, recording: Option<&str>) {
+    let stop = {
         let mut s = state().lock();
         let had_offer = s.offer.take().is_some();
-        let accepted = s.accepted.take() == Some(call.key);
+        let stop = s.accepted.call_ended(call.key, recording);
         if had_offer {
             let _ = app.emit(EVENT_MEETING_OFFER, None::<OfferDto>);
         }
-        accepted
+        stop
     };
-    if !accepted || !is_recording(app) {
+    if !stop {
         return;
     }
     // A browser lets go of the microphone for more than calls (a tab
@@ -235,7 +254,7 @@ pub(crate) fn answer(app: &AppHandle, record: bool) -> Result<(), String> {
         return Ok(());
     };
     if record {
-        s.accepted = Some(offer.app_key);
+        s.accepted.accept(offer.app_key);
     } else {
         s.detector.snooze(offer.app_key, now_ms() + SNOOZE_MS);
     }

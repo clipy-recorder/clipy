@@ -18,6 +18,20 @@ function keyLabel(code: string, windows: boolean): string {
     NumpadDecimal: "Num .",
     NumpadEqual: "Num =",
     NumpadEnter: "Num Enter",
+    // Punctuation keys show the character on the key, not the code name
+    // ("BracketLeft" -> "["). These are the US-layout characters, the same on
+    // both platforms, matching how the shortcut editor records them.
+    Minus: "-",
+    Equal: "=",
+    BracketLeft: "[",
+    BracketRight: "]",
+    Backslash: "\\",
+    Semicolon: ";",
+    Quote: "'",
+    Backquote: "`",
+    Comma: ",",
+    Period: ".",
+    Slash: "/",
   };
   const platform: Record<string, string> = windows
     ? { Enter: "Enter", Tab: "Tab", Backspace: "Backspace", Delete: "Del", Insert: "Ins", Home: "Home", End: "End", PageUp: "PgUp", PageDown: "PgDn" }

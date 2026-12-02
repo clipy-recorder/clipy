@@ -44,12 +44,18 @@ export async function checkCapture(platform: Platform = currentPlatform(), opts:
   if (!ffmpeg) {
     return { ok: false, ffmpeg: null, problems: ["ffmpeg was not found on PATH"], hints: [INSTALL_FFMPEG[platform]] };
   }
+  const failedProbe = (flag: string, status: number | null): CaptureCheck => ({
+    ok: false,
+    ffmpeg,
+    problems: [status === null ? `ffmpeg at ${ffmpeg} could not be run` : `ffmpeg ${flag} failed (exit code ${status})`],
+    hints: [INSTALL_FFMPEG[platform]],
+  });
+
   const devices = await run(ffmpeg, ["-hide_banner", "-devices"], env);
-  if (devices.status === null) {
-    return { ok: false, ffmpeg, problems: [`ffmpeg at ${ffmpeg} could not be run`], hints: [INSTALL_FFMPEG[platform]] };
-  }
+  if (devices.status !== 0) return failedProbe("-devices", devices.status);
   const devicesText = devices.stdout + devices.stderr;
   const encoders = await run(ffmpeg, ["-hide_banner", "-encoders"], env);
+  if (encoders.status !== 0) return failedProbe("-encoders", encoders.status);
   if (!pickH264Encoder(encoders.stdout + encoders.stderr, platform)) {
     problems.push("this ffmpeg has no H.264 encoder (libx264)");
     hints.push(INSTALL_FFMPEG[platform]);
@@ -98,6 +104,7 @@ export async function checkCapture(platform: Platform = currentPlatform(), opts:
     hints.push(SCREEN_RECORDING_HINT);
   } else {
     const filters = await run(ffmpeg, ["-hide_banner", "-filters"], env);
+    if (filters.status !== 0) return failedProbe("-filters", filters.status);
     const ddagrab = hasFilter(filters.stdout + filters.stderr, "ddagrab");
     const gdigrab = hasDevice(devicesText, "gdigrab");
     if (!ddagrab && !gdigrab) {

@@ -32,7 +32,6 @@ export interface CursorMove {
     readonly y: number;
 }
 export interface HoverDwell {
-    readonly frameMs: number;
     readonly startMs: number;
     readonly endMs: number;
     readonly x: number;
@@ -283,8 +282,7 @@ export function buildCursorEvidence(raw: string, opts: CursorEvidenceOptions): C
 export function buildCursorEvidenceFromTrack(parsed: unknown, opts: CursorEvidenceOptions): CursorEvidence {
     if (!isRecord(parsed))
         return emptyEvidence();
-    const observed = parseEvents(parsed.events).filter((event) => event.time_ms >= 0);
-    const events = observed.filter((event) => event.time_ms <= opts.durationMs);
+    const events = parseEvents(parsed.events).filter((event) => event.time_ms >= 0 && event.time_ms <= opts.durationMs);
     const captureRect = parseCaptureRect(parsed.capture);
     const captureTimeline = parseCaptureTimeline(parsed.capture_timeline);
     const inPicture = (x: number | null, y: number | null, tMs: number): boolean => {
@@ -296,22 +294,11 @@ export function buildCursorEvidenceFromTrack(parsed: unknown, opts: CursorEviden
     const clicks = opts.timelineOnly
         ? []
         : clusterClicks(events, parseClickElements(parsed.click_elements)).map((click) => inPicture(click.x, click.y, click.tMs) ? click : { ...click, label: null, selector: null });
-    const pointerEvents = observed.filter(event => event.kind === 'move' || event.kind === 'pointer_gap')
-        .sort((a, b) => a.time_ms - b.time_ms);
-    const observedMoves: CursorMove[] = [];
-    const dwells: HoverDwell[] = [];
-    let start = 0;
-    for (const event of pointerEvents) {
-        if (event.kind === 'pointer_gap') {
-            dwells.push(...detectHoverDwells(observedMoves.slice(start), Math.min(opts.durationMs, Math.ceil(event.time_ms))));
-            start = observedMoves.length;
-        } else if (event.x !== null && event.y !== null) {
-            observedMoves.push({ tMs: event.time_ms, x: event.x, y: event.y });
-        }
-    }
-    dwells.push(...detectHoverDwells(observedMoves.slice(start), opts.durationMs));
-    const moves = observedMoves.filter(move => move.tMs <= opts.durationMs);
-    const hovers = dwells.filter(hover => inPicture(hover.x, hover.y, hover.frameMs));
+    const moves = events
+        .filter((event) => event.kind === 'move' && event.x !== null && event.y !== null)
+        .map((event) => ({ tMs: event.time_ms, x: event.x ?? 0, y: event.y ?? 0 }))
+        .sort((a, b) => a.tMs - b.tMs);
+    const hovers = detectHoverDwells(moves).filter((hover) => inPicture(hover.x, hover.y, hover.endMs));
     const flares = detectFlareSpans(events, keycodeDialectFor(opts.sourcePlatform));
     const penStrokes = detectPenStrokes(events, detectAnnotationSpans(events, opts.durationMs), flares, (x, y, tMs) => normalizeClick(x, y, opts.frameWidth, opts.frameHeight, captureRectAt(captureRect, captureTimeline, tMs)));
     const promptEvents = events.filter((event) => event.kind !== 'scroll' || inPicture(event.x, event.y, event.time_ms));
@@ -580,33 +567,25 @@ function buildScrollBursts(events: readonly CursorEvent[], opts: {
         };
     });
 }
-export function detectHoverDwells(moves: readonly CursorMove[], durationMs = Infinity): HoverDwell[] {
+export function detectHoverDwells(moves: readonly CursorMove[]): HoverDwell[] {
     if (moves.length < 2)
         return [];
     const dwells: HoverDwell[] = [];
     let anchor = moves[0];
     let last = moves[0];
-    if (!anchor || !last || anchor.tMs > durationMs)
+    if (!anchor || !last)
         return [];
-    const push = (start: CursorMove, end: CursorMove, departureMs = Infinity): void => {
+    const push = (start: CursorMove, end: CursorMove): void => {
         if (end.tMs - start.tMs < HOVER_MIN_MS)
             return;
-        const frameMs = Math.min(Math.floor(end.tMs), durationMs - 1, Math.ceil(departureMs) - 1);
-        const position = cursorPositionBefore(moves, frameMs);
-        if (position)
-            dwells.push({ startMs: start.tMs, endMs: end.tMs, frameMs, ...position });
+        dwells.push({ startMs: start.tMs, endMs: end.tMs, x: end.x, y: end.y });
     };
     for (const move of moves.slice(1)) {
-        if (move.tMs > durationMs) {
-            if (move.x === last.x && move.y === last.y)
-                last = { ...last, tMs: durationMs };
-            break;
-        }
         if (distancePx(anchor, move) <= HOVER_RADIUS_PX) {
             last = move;
             continue;
         }
-        push(anchor, last, move.tMs);
+        push(anchor, last);
         anchor = move;
         last = move;
     }
@@ -639,7 +618,7 @@ function buildHoverFocuses(dwells: readonly HoverDwell[], opts: {
     readonly frameHeight: number | null;
 }): PromptHover[] {
     const hovers = dwells.map((dwell) => {
-        const norm = normalizeClick(dwell.x, dwell.y, opts.frameWidth, opts.frameHeight, captureRectAt(opts.captureRect, opts.captureTimeline, dwell.frameMs));
+        const norm = normalizeClick(dwell.x, dwell.y, opts.frameWidth, opts.frameHeight, captureRectAt(opts.captureRect, opts.captureTimeline, dwell.endMs));
         return {
             start: seconds(dwell.startMs),
             end: seconds(dwell.endMs),

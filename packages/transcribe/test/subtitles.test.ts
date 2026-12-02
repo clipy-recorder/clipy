@@ -87,6 +87,24 @@ describe("toSrt", () => {
 });
 
 describe("toVtt", () => {
+
+  it("ensures positive cue duration after rounding", () => {
+    expect(
+      toVtt([{ startMs: 250.1, endMs: 250.4, text: "Hello" }]),
+    ).toBe("WEBVTT\n\n00:00:00.250 --> 00:00:00.251\nHello\n");
+  });
+
+  it("ensures positive duration when end precedes start", () => {
+    expect(
+      toVtt([{ startMs: 5000, endMs: 4000, text: "Hello" }]),
+    ).toBe("WEBVTT\n\n00:00:05.000 --> 00:00:05.001\nHello\n");
+  });
+
+  it("handles minimum cue duration across a second boundary", () => {
+    expect(
+      toVtt([{ startMs: 999, endMs: 999, text: "Hello" }]),
+    ).toBe("WEBVTT\n\n00:00:00.999 --> 00:00:01.000\nHello\n");
+  });
   it("starts with WEBVTT and uses HH:MM:SS.mmm times", () => {
     expect(toVtt(two)).toBe(
       "WEBVTT\n\n" + "00:00:00.000 --> 00:00:01.500\nHello there.\n\n" + "00:00:02.000 --> 00:00:04.250\nThis button breaks.\n",
@@ -108,7 +126,7 @@ describe("toVtt", () => {
         { startMs: Number.NaN, endMs: Number.NaN, text: "no time" },
       ]),
     ).toBe("WEBVTT\n");
-    expect(toVtt([{ startMs: 250, endMs: Number.NaN, text: "x" }])).toBe("WEBVTT\n\n00:00:00.250 --> 00:00:00.250\nx\n");
+    expect(toVtt([{ startMs: 250, endMs: Number.NaN, text: "x" }])).toBe("WEBVTT\n\n00:00:00.250 --> 00:00:00.251\nx\n");
   });
 
   it("turns lone CR and CRLF into LF, so no blank line ends a cue early", () => {

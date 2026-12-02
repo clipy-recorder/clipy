@@ -112,8 +112,7 @@
             }
           },
           "required": [
-            "kind",
-            "apiKey"
+            "kind"
           ],
           "additionalProperties": false
         },
@@ -173,8 +172,7 @@
             }
           },
           "required": [
-            "kind",
-            "apiKey"
+            "kind"
           ],
           "additionalProperties": false
         }

@@ -55,7 +55,7 @@ pub struct TranscriptSegment {
 /// One interaction event, with the sidecar's field names.
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
 pub struct InteractionEvent {
-    /// `move`, `down`, `up`, `scroll`, `key_down`, `key_up`, `annotation` or `pointer_gap` (interrupted observation).
+    /// `move`, `down`, `up`, `scroll`, `key_down`, `key_up` or `annotation`.
     pub kind: String,
     pub time_ms: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -128,7 +128,7 @@ pub struct InputError(pub String);
 
 /// Largest time the hosted planner accepts: 12 hours.
 const MAX_TIME_MS: f64 = 43_200_000.0;
-const EVENT_KINDS: [&str; 8] = [
+const EVENT_KINDS: [&str; 7] = [
     "move",
     "down",
     "up",
@@ -136,7 +136,6 @@ const EVENT_KINDS: [&str; 8] = [
     "key_down",
     "key_up",
     "annotation",
-    "pointer_gap",
 ];
 
 impl Input {

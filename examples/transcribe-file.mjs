@@ -2,24 +2,43 @@
 
 import { createInterface } from "node:readline/promises";
 import { stdin, stdout } from "node:process";
-import { resolve } from "node:path";
+import { writeFile } from "node:fs/promises";
+import { parse, resolve, join } from "node:path";
 import {
   transcribe,
   downloadModel,
   modelStatus,
   LOCAL_MODELS,
+  toSrt,
+  toVtt,
 } from "../packages/transcribe/dist/index.js";
 
+const FLAGS = ["--none", "--srt", "--vtt"];
 const args = process.argv.slice(2);
 const noTranscription = args.includes("--none");
+const writeSrt = args.includes("--srt");
+const writeVtt = args.includes("--vtt");
 const inputPath = args.find((arg) => !arg.startsWith("--"));
 
-if (!inputPath || args.some((arg) => arg !== "--none" && arg.startsWith("--"))) {
-  console.error("Usage: node examples/transcribe-file.mjs <audio-or-video-file> [--none]");
+if (!inputPath || args.some((arg) => arg.startsWith("--") && !FLAGS.includes(arg))) {
+  console.error("Usage: node examples/transcribe-file.mjs <audio-or-video-file> [--none] [--srt] [--vtt]");
+  process.exit(1);
+}
+
+if (noTranscription && (writeSrt || writeVtt)) {
+  console.error("--srt and --vtt need a transcript, so they cannot be used with --none.");
   process.exit(1);
 }
 
 const filePath = resolve(inputPath);
+
+/** Writes the segments as a subtitle file next to the input, e.g. talk.mp4 -> talk.srt. */
+async function writeSubtitles(segments, extension, format) {
+  const { dir, name } = parse(filePath);
+  const outPath = join(dir, `${name}.${extension}`);
+  await writeFile(outPath, format(segments), "utf8");
+  console.log(`Wrote ${outPath}`);
+}
 
 try {
   if (noTranscription) {
@@ -81,6 +100,9 @@ try {
         `[${formatTime(gap.startMs)} - ${formatTime(gap.endMs)}] Gap: ${gap.reason}`,
       );
     }
+
+    if (writeSrt) await writeSubtitles(result.segments, "srt", toSrt);
+    if (writeVtt) await writeSubtitles(result.segments, "vtt", toVtt);
   }
 } catch (error) {
   console.error(error instanceof Error ? error.message : "Transcription failed.");

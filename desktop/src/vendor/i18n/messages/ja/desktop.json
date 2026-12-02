@@ -82,6 +82,8 @@
       "dontAllow": "許可しない"
     },
     "errors": {
+      "recordingFileMissing": "Clipy はこの録画ファイルを見つけられませんでした。ファイルが移動または削除された可能性があります。",
+      "revealRecordingFileFailed": "Clipy は録画ファイルを表示できませんでした。もう一度お試しください。",
       "notSignedIn": "サインインしていません",
       "offline": "オフラインです。インターネットに接続してもう一度お試しください。",
       "offlineRecover": "オフラインです。インターネットに接続して、もう一度［復元］を押してください。",

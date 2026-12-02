@@ -35,9 +35,7 @@ pub(crate) struct Point {
 pub(crate) struct HoverDwell {
     pub start_ms: f64,
     pub end_ms: f64,
-    /// Last whole video millisecond observed within the rest.
-    pub frame_ms: f64,
-    /// Where the pointer was on that frame.
+    /// Where the pointer settled (the last sample).
     pub x: f64,
     pub y: f64,
 }
@@ -183,34 +181,24 @@ pub(crate) fn build(input: &Input) -> Evidence {
                 }
             })
             .collect();
-    let mut pointer_events: Vec<_> = input
-        .interactions
+    let mut move_events: Vec<&InteractionEvent> = events
         .iter()
-        .filter(|e| e.time_ms.is_finite() && e.time_ms >= 0.0)
-        .filter(|e| matches!(e.kind.as_str(), "move" | "pointer_gap"))
+        .copied()
+        .filter(|e| e.kind == "move" && e.x.is_some() && e.y.is_some())
         .collect();
-    sort_by_time(&mut pointer_events);
-    let mut moves = Vec::new();
-    let mut hovers = Vec::new();
-    let mut start = 0;
-    for event in pointer_events {
-        if event.kind == "pointer_gap" {
-            hovers.extend(detect_hover_dwells(
-                &moves[start..],
-                duration.min(event.time_ms.ceil()),
-            ));
-            start = moves.len();
-        } else if let (Some(x), Some(y)) = (event.x, event.y) {
-            moves.push(Point {
-                t_ms: event.time_ms,
-                x,
-                y,
-            });
-        }
-    }
-    hovers.extend(detect_hover_dwells(&moves[start..], duration));
-    hovers.retain(|h| geometry.in_picture(Some(h.x), Some(h.y), h.frame_ms));
-    moves.truncate(moves.partition_point(|m| m.t_ms <= duration));
+    sort_by_time(&mut move_events);
+    let moves: Vec<Point> = move_events
+        .iter()
+        .map(|e| Point {
+            t_ms: e.time_ms,
+            x: e.x.unwrap_or(0.0),
+            y: e.y.unwrap_or(0.0),
+        })
+        .collect();
+    let hovers: Vec<HoverDwell> = detect_hover_dwells(&moves)
+        .into_iter()
+        .filter(|h| geometry.in_picture(Some(h.x), Some(h.y), h.end_ms))
+        .collect();
     let flares = detect_flare_spans(&events, input.keycode_dialect);
     let pen_strokes = detect_pen_strokes(
         &events,
@@ -597,49 +585,33 @@ fn distance(a: &Point, b: &Point) -> f64 {
 }
 
 /// Segment the move track into genuine rests.
-fn detect_hover_dwells(moves: &[Point], duration_ms: f64) -> Vec<HoverDwell> {
-    if moves.len() < 2 || moves[0].t_ms > duration_ms {
+fn detect_hover_dwells(moves: &[Point]) -> Vec<HoverDwell> {
+    if moves.len() < 2 {
         return Vec::new();
     }
     let mut dwells = Vec::new();
-    let push = |dwells: &mut Vec<HoverDwell>, start: &Point, end: &Point, departure_ms: f64| {
+    let push = |dwells: &mut Vec<HoverDwell>, start: &Point, end: &Point| {
         if end.t_ms - start.t_ms >= HOVER_MIN_MS {
-            let frame_ms = end
-                .t_ms
-                .floor()
-                .min(duration_ms - 1.0)
-                .min(departure_ms.ceil() - 1.0);
-            let Some((x, y)) = cursor_position_before(moves, frame_ms) else {
-                return;
-            };
             dwells.push(HoverDwell {
                 start_ms: start.t_ms,
                 end_ms: end.t_ms,
-                frame_ms,
-                x,
-                y,
+                x: end.x,
+                y: end.y,
             });
         }
     };
     let mut anchor = moves[0];
     let mut last = moves[0];
     for m in &moves[1..] {
-        if m.t_ms > duration_ms {
-            // Clip a confirmed stationary run when the tracker outlasts the video.
-            if m.x == last.x && m.y == last.y {
-                last.t_ms = duration_ms;
-            }
-            break;
-        }
         if distance(&anchor, m) <= HOVER_RADIUS_PX {
             last = *m;
             continue;
         }
-        push(&mut dwells, &anchor, &last, m.t_ms);
+        push(&mut dwells, &anchor, &last);
         anchor = *m;
         last = *m;
     }
-    push(&mut dwells, &anchor, &last, f64::INFINITY);
+    push(&mut dwells, &anchor, &last);
     dwells
 }
 
@@ -873,7 +845,7 @@ fn hover_focuses(dwells: &[HoverDwell], geometry: &Geometry) -> Vec<Json> {
         let base = Json::obj()
             .with("start", Json::Num(start))
             .with("end", Json::Num(end));
-        out.push(coords(base, geometry.normalize(d.x, d.y, d.frame_ms)));
+        out.push(coords(base, geometry.normalize(d.x, d.y, d.end_ms)));
         last_end = Some(end);
     }
     out
