@@ -306,9 +306,18 @@ pub fn parse_condensed(answer: &str) -> Condensed {
     let mut into = Into::Notes;
     for line in clean_answer(answer).lines() {
         let trimmed = line.trim();
-        let heading = trimmed.trim_start_matches('#').trim().trim_end_matches(':');
+        // Models often bold the labels ("**Decisions:**", "**Decisions**:",
+        // "## **Decisions**"), as the prompt bolds owners.
+        let bold_line = trimmed.len() > 4 && trimmed.starts_with("**") && trimmed.ends_with("**");
+        let label = trimmed.replace("**", "");
+        let label = label.trim();
+        let heading = label
+            .trim_start_matches('#')
+            .trim()
+            .trim_end_matches(':')
+            .trim();
         let lower = heading.to_lowercase();
-        if trimmed.ends_with(':') || trimmed.starts_with('#') {
+        if label.ends_with(':') || label.starts_with('#') || bold_line {
             if lower.starts_with("decision") {
                 into = Into::Decisions;
                 continue;
@@ -477,7 +486,13 @@ fn take_title(markdown: &str) -> (Option<String>, String) {
     let mut out = Vec::new();
     for line in markdown.lines() {
         if title.is_none() && out.iter().all(|l: &&str| l.trim().is_empty()) {
-            if let Some(rest) = line.trim().strip_prefix("Title:") {
+            // "Title:" as asked, or bolded by the model: "**Title:**", "**Title**:".
+            let label = line
+                .trim()
+                .trim_start_matches('*')
+                .strip_prefix("Title")
+                .map(|rest| rest.trim_start_matches('*'));
+            if let Some(rest) = label.and_then(|rest| rest.strip_prefix(':')) {
                 let t = rest.trim().trim_matches('*').trim();
                 if !t.is_empty() {
                     title = Some(t.chars().take(120).collect());
@@ -547,6 +562,28 @@ fn section_of(heading: &str) -> Section {
     } else {
         Section::Other
     }
+}
+
+/// The prompt's four sections ("## Decisions") written at another level or
+/// as a bold line, as models sometimes do: "# Decisions", "### Action
+/// items", "**Action items:**". Only those exact names, so a discussion
+/// topic such as "### Decisions on pricing" stays a topic.
+fn misplaced_section(line: &str) -> Option<(Section, String)> {
+    let bold = line.starts_with("**") && (line.ends_with("**") || line.ends_with("**:"));
+    if !line.starts_with('#') && !bold {
+        return None;
+    }
+    let name = line
+        .trim_start_matches('#')
+        .trim()
+        .trim_matches('*')
+        .trim_end_matches(':')
+        .trim_matches('*')
+        .trim();
+    let known = ["summary", "decisions", "action items", "discussion"];
+    known
+        .contains(&name.to_lowercase().as_str())
+        .then(|| (section_of(name), name.to_string()))
 }
 
 /// Adds the carried items the notes left out to the end of their section,
@@ -676,6 +713,11 @@ pub fn parse(markdown: &str) -> Parsed {
             heading = h.trim().to_string();
             continue;
         }
+        if let Some((s, name)) = misplaced_section(line) {
+            section = s;
+            heading = name;
+            continue;
+        }
         if let Some(h) = line.strip_prefix("### ") {
             heading = h.trim().to_string();
             continue;
@@ -713,17 +755,22 @@ pub fn parse(markdown: &str) -> Parsed {
 }
 
 /// `line` (a list item) with its checkbox set to `done`, adding one if it
-/// has none. The bullet and indentation are kept.
+/// has none. The bullet, indentation and trailing whitespace (two spaces
+/// are a Markdown hard line break) are kept.
 pub(crate) fn with_checkbox(line: &str, done: bool) -> String {
-    let trimmed = line.trim_start();
-    let indent = &line[..line.len() - trimmed.len()];
-    let Some(rest) = bullet(trimmed) else {
+    let content = line.trim();
+    let start = line.len() - line.trim_start().len();
+    let indent = &line[..start];
+    let trailing = &line[start + content.len()..];
+    let Some(rest) = bullet(content) else {
         return line.to_string();
     };
-    let marker = trimmed[..trimmed.len() - trimmed[trimmed.len() - rest.len()..].len()].trim_end();
+    // `bullet` returns a trimmed suffix of `content`, which has no trailing
+    // whitespace, so what comes before `rest` is exactly the marker.
+    let marker = content[..content.len() - rest.len()].trim_end();
     let (text, _) = strip_checkbox(rest);
     let check = if done { "[x]" } else { "[ ]" };
-    format!("{indent}{marker} {check} {text}")
+    format!("{indent}{marker} {check} {text}{trailing}")
 }
 
 fn strip_checkbox(text: &str) -> (&str, bool) {
@@ -964,6 +1011,24 @@ mod tests {
     }
 
     #[test]
+    fn the_title_is_read_with_or_without_bold_around_its_label() {
+        for answer in [
+            "Title: Pricing kickoff\n\n## Summary\nX",
+            "**Title:** Pricing kickoff\n\n## Summary\nX",
+            "**Title**: Pricing kickoff\n\n## Summary\nX",
+            "Title: **Pricing kickoff**\n\n## Summary\nX",
+        ] {
+            let (title, body) = take_title(answer);
+            assert_eq!(title.as_deref(), Some("Pricing kickoff"), "{answer:?}");
+            assert_eq!(body, "## Summary\nX", "{answer:?}");
+        }
+        // Only a label: a sentence that starts with the word stays.
+        let (title, body) = take_title("Titles were discussed.\n## Summary\nX");
+        assert_eq!(title, None);
+        assert!(body.starts_with("Titles were discussed."));
+    }
+
+    #[test]
     fn action_items_read_in_the_common_shapes() {
         let a = parse_action("[x] **Theo**: Send the deck (due 3 Dec)");
         assert_eq!(a.owner.as_deref(), Some("Theo"));
@@ -996,6 +1061,38 @@ mod tests {
     }
 
     #[test]
+    fn the_four_sections_are_found_at_any_heading_level() {
+        for heading in [
+            "## Action items",
+            "# Action items",
+            "### Action items",
+            "**Action items**",
+            "**Action items:**",
+            "**Action Items**:",
+        ] {
+            let md = format!(
+                "## Summary\nShort.\n\n{heading}\n- [ ] **Elena**: Send the deck\n\n# Decisions\n- Ship on Friday."
+            );
+            let parsed = parse(&md);
+            assert_eq!(parsed.action_items.len(), 1, "{heading:?}");
+            assert_eq!(parsed.action_items[0].owner.as_deref(), Some("Elena"));
+            assert_eq!(parsed.decisions, vec!["Ship on Friday."], "{heading:?}");
+        }
+    }
+
+    #[test]
+    fn a_discussion_topic_named_like_a_section_stays_a_topic() {
+        let md = "## Discussion\n### Decisions on pricing\n- Elena wants a lower tier.\n**Elena**: wants a lower tier";
+        let parsed = parse(md);
+        assert!(parsed.decisions.is_empty());
+        assert!(parsed
+            .lines
+            .iter()
+            .all(|l| l.section == Section::Discussion));
+        assert_eq!(parsed.lines[0].heading, "Decisions on pricing");
+    }
+
+    #[test]
     fn condensed_parts_read_back() {
         let c = parse_condensed("Notes:\n- a\n- b\nDecisions:\n- None\nAction items:\n- **X**: y");
         assert_eq!(c.notes, ["a", "b"]);
@@ -1004,8 +1101,84 @@ mod tests {
     }
 
     #[test]
+    fn bold_condensed_labels_still_start_their_section() {
+        for answer in [
+            "**Notes:**\n- a\n**Decisions:**\n- b\n**Action items:**\n- **X**: y",
+            "**Notes**:\n- a\n**Decisions**:\n- b\n**Action items**:\n- **X**: y",
+            "**Notes**\n- a\n**Decisions**\n- b\n**Action items**\n- **X**: y",
+            "## **Notes**\n- a\n## **Decisions**\n- b\n## **Action items**\n- **X**: y",
+        ] {
+            let c = parse_condensed(answer);
+            assert_eq!(c.notes, ["a"], "{answer}");
+            assert_eq!(c.decisions, ["b"], "{answer}");
+            assert_eq!(c.actions, ["**X**: y"], "{answer}");
+        }
+        // A bold line that is not a label does not move the items.
+        let c = parse_condensed("Notes:\n- a\n**Roadmap**\n- b");
+        assert_eq!(c.notes, ["a", "b"]);
+    }
+
+    #[test]
+    fn carried_items_survive_bold_labels_in_a_condensed_part() {
+        let lines: Vec<(&str, &str)> = (0..60)
+            .map(|i| {
+                if i == 3 {
+                    ("p1", "I will migrate the billing database before launch.")
+                } else {
+                    (
+                        "you",
+                        "We keep talking about the roadmap and the plan for the quarter.",
+                    )
+                }
+            })
+            .collect();
+        let m = meeting(&lines);
+        let g = generate(&m, &Context::default(), 2_000, 9, |p: &Prompt| {
+            Ok::<_, ()>(match p.stage {
+                Stage::Condense { part: 1, .. } => {
+                    "**Notes:**\n- Roadmap talk\n\n**Decisions:**\n- Launch stays in March\n\n**Action items:**\n- **Person 1**: Migrate the billing database (due launch)".into()
+                }
+                Stage::Condense { .. } => "**Notes:**\n- More roadmap talk".into(),
+                // The final answer forgets the migration and the decision.
+                Stage::Notes => "## Summary\nRoadmap.\n\n## Decisions\n- None recorded.\n\n## Action items\n- [ ] **You**: Write the plan\n\n## Discussion\n### Roadmap\n- Talked.".into(),
+            })
+        })
+        .unwrap();
+        assert_eq!(g.decisions, ["Launch stays in March"]);
+        assert_eq!(g.action_items.len(), 2);
+        assert_eq!(g.action_items[1].owner.as_deref(), Some("Person 1"));
+        assert!(!g.markdown.contains("None recorded"));
+    }
+
+    #[test]
     fn missing_sections_are_added() {
         let out = ensure_items("## Summary\nS", Section::Actions, &["**A**: do it".into()]);
         assert!(out.ends_with("## Action items\n- [ ] **A**: do it\n"));
+    }
+
+    #[test]
+    fn a_checkbox_keeps_the_bullet_indent_and_trailing_spaces() {
+        assert_eq!(
+            with_checkbox("- Ship the report  ", true),
+            "- [x] Ship the report  "
+        );
+        assert_eq!(with_checkbox("- [x] Ship it \t", false), "- [ ] Ship it \t");
+        assert_eq!(
+            with_checkbox("  * Call support ", true),
+            "  * [x] Call support "
+        );
+        assert_eq!(
+            with_checkbox("12. [ ] **A**: one   ", true),
+            "12. [x] **A**: one   "
+        );
+        assert_eq!(
+            with_checkbox("-   Extra spaces", true),
+            "- [x] Extra spaces"
+        );
+        assert_eq!(with_checkbox("- Plain", true), "- [x] Plain");
+        assert_eq!(
+            with_checkbox("Not a list item  ", true),
+            "Not a list item  "
+        );
     }
 }

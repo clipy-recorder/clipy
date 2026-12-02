@@ -11,7 +11,7 @@
  */
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
 import { atExit, trackChild } from "./children.js";
@@ -46,6 +46,19 @@ function freeDisplayNumber(): number {
     if (!existsSync(`/tmp/.X11-unix/X${n}`) && !existsSync(`/tmp/.X${n}-lock`)) return n;
   }
   throw new Error("no free X display number between :90 and :199");
+}
+
+/**
+ * The pid in display n's lock file (`/tmp/.X<n>-lock`), or null when there is
+ * none yet. The X server that owns the display writes its own pid there.
+ */
+function lockOwner(n: number): number | null {
+  try {
+    const pid = Number(readFileSync(`/tmp/.X${n}-lock`, "utf8").trim());
+    return Number.isInteger(pid) && pid > 0 ? pid : null;
+  } catch {
+    return null;
+  }
 }
 
 function gone(child: ChildProcess): boolean {
@@ -147,13 +160,17 @@ export async function startVirtualDisplay(opts: { width?: number; height?: numbe
     xvfb.on("error", (err) => {
       spawnError = err;
     });
+    // Ready once the display's socket is there and its lock names our Xvfb.
+    // The socket alone is not enough: when another start won the same number,
+    // its socket is there while our Xvfb is about to exit.
+    const ours = () => existsSync(`/tmp/.X11-unix/X${n}`) && lockOwner(n) === xvfb.pid;
     const deadline = Date.now() + 5000;
-    while (Date.now() < deadline && !gone(xvfb) && !spawnError && !existsSync(`/tmp/.X11-unix/X${n}`)) await sleep(50);
+    while (Date.now() < deadline && !gone(xvfb) && !spawnError && !ours()) await sleep(50);
     if (spawnError) {
       removeAuth();
       throw new Error(`Xvfb could not start: ${(spawnError as Error).message}`);
     }
-    if (gone(xvfb) || !existsSync(`/tmp/.X11-unix/X${n}`)) {
+    if (gone(xvfb) || !ours()) {
       await terminate(xvfb);
       removeAuth();
       continue;

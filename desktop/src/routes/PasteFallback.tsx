@@ -22,10 +22,13 @@ export default function PasteFallback() {
 
   useEffect(() => {
     let active = true;
+    let receivedLiveFallback = false;
     let unlisten: (() => void) | undefined;
     // A window reused for the next take gets the event; a new one reads the
     // current text once its page has loaded.
     void onPasteFallbackShow((next) => {
+      if (!active) return;
+      receivedLiveFallback = true;
       setFallback(next);
       setCopied(false);
     }).then((fn) => {
@@ -34,7 +37,8 @@ export default function PasteFallback() {
     });
     getPasteFallback()
       .then((current) => {
-        if (active && current) setFallback(current);
+        // A reply to the initial read can arrive after a newer live event.
+        if (active && !receivedLiveFallback && current) setFallback(current);
       })
       .catch(() => {});
     return () => {

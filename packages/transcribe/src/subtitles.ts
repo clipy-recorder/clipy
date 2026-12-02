@@ -63,9 +63,14 @@ function vttText(text: string): string {
 }
 
 /** WebVTT (`.vtt`): the `WEBVTT` header, then cues with `HH:MM:SS.mmm` times. */
+
 export function toVtt(segments: TranscriptSegment[]): string {
   const body = cues(segments)
-    .map((c) => `${subtitleTime(c.startMs, ".")} --> ${subtitleTime(c.endMs, ".")}\n${vttText(c.text)}\n`)
+    .map((c) => {
+      // WebVTT requires a strictly positive cue duration.
+      const endMs = Math.max(c.endMs, c.startMs + 1);
+      return `${subtitleTime(c.startMs, ".")} --> ${subtitleTime(endMs, ".")}\n${vttText(c.text)}\n`;
+    })
     .join("\n");
   return body ? `WEBVTT\n\n${body}` : "WEBVTT\n";
 }

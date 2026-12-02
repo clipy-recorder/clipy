@@ -82,6 +82,8 @@
       "dontAllow": "Não permitir"
     },
     "errors": {
+      "recordingFileMissing": "O Clipy não encontrou o arquivo desta gravação. Ele pode ter sido movido ou excluído.",
+      "revealRecordingFileFailed": "O Clipy não conseguiu mostrar o arquivo da gravação. Tente novamente.",
       "notSignedIn": "Você não entrou na sua conta",
       "offline": "Você está offline. Conecte-se à internet e tente de novo.",
       "offlineRecover": "Você está offline. Conecte-se à internet e tente Recuperar de novo.",

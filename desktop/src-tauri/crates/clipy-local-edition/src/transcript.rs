@@ -11,14 +11,14 @@ use crate::settings::LocalModelId;
 /// Ends every gap that Settings can fix.
 pub const RETRY_HINT: &str = "then Retry.";
 
-pub const NOT_SET_UP_GAP: &str = "0 ms: No transcription is set up, so no transcript was made; the recorded audio is unchanged. Choose a model or add a key in Settings, then Retry.";
+pub const NOT_SET_UP_GAP: &str = "0 ms: No transcription is set up, so no transcript was made; the recorded audio is unchanged. Choose a model, or a provider such as OpenRouter with your own key, in Settings, then Retry.";
 pub const NO_AUDIO_GAP: &str = "0 ms: No audio track captured.";
 pub const NO_SPEECH_GAP: &str = "0 ms: No speech was detected; the recorded audio is unchanged.";
 
 /// The chosen model is not downloaded. The take still completes.
 pub fn model_missing_gap(model: LocalModelId) -> String {
     format!(
-        "0 ms: The {} model is not downloaded yet, so no transcript was made; the recorded audio is unchanged. Download it in Settings, then Retry.",
+        "0 ms: The {} model is not downloaded yet, so no transcript was made; the recorded audio is unchanged. Download it in Settings, or choose a provider such as OpenRouter or OpenAI with your own key there, then Retry.",
         model.label()
     )
 }

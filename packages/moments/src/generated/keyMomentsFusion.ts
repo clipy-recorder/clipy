@@ -237,7 +237,7 @@ function flarePosition(moves: readonly CursorMove[], atMs: number): {
 }
 export function fuseMoments(input: FuseInput): FusedMoment[] {
     const { deixis, clicks, moves, hovers, segments, durationMs, normalizeAt } = input;
-    const clickByCue = assignClicks(deixis, clicks);
+    const clickByCue = assignClicks(deixis, clicks.filter((click) => normalizeAt(click.x, click.y, click.tMs) !== null));
     const usedClicks = new Set<number>([...clickByCue.values()].map((click) => click.tMs));
     const usedDwells = new Set<number>();
     const annotations = groupDrawAnnotations(input.strokes ?? []);

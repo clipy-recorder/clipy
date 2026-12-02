@@ -5,7 +5,7 @@
 use std::io::{self, Read};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use reqwest::blocking::{Client, RequestBuilder, Response};
 
@@ -83,13 +83,103 @@ pub(crate) fn request_json(
     request_json_capped(provider, req, cancel, MAX_RESPONSE_BYTES)
 }
 
+/// Longest wait a `Retry-After` can ask for (`MAX_RETRY_WAIT_MS` in http.ts).
+const MAX_RETRY_WAIT: Duration = Duration::from_secs(30);
+
+/// `request_json` for a request `build` makes, sent once more when the
+/// provider answers 429 or 503: after its `Retry-After` (seconds or an HTTP
+/// date, capped at 30 s; 1 s when absent or unreadable). A second 429 or 503,
+/// and every other status, is the error as before. `build` makes the whole
+/// request again, body included, because an upload streamed from a reader
+/// cannot be sent twice. A cancel ends the wait.
+pub(crate) fn request_json_retrying(
+    provider: &str,
+    cancel: &CancelToken,
+    mut build: impl FnMut() -> Result<RequestBuilder>,
+) -> Result<serde_json::Value> {
+    let mut res = send_cancellable(provider, build()?, cancel)?;
+    if matches!(res.status().as_u16(), 429 | 503) {
+        let wait = retry_after(
+            res.headers()
+                .get(reqwest::header::RETRY_AFTER)
+                .and_then(|v| v.to_str().ok()),
+            SystemTime::now(),
+        );
+        drop(res);
+        sleep(wait, cancel)?;
+        res = send_cancellable(provider, build()?, cancel)?;
+    }
+    read_json(provider, res, cancel, MAX_RESPONSE_BYTES)
+}
+
+/// How long a `Retry-After` header asks to wait (`retryAfterMs` in http.ts).
+pub(crate) fn retry_after(header: Option<&str>, now: SystemTime) -> Duration {
+    let value = header.unwrap_or("").trim();
+    if !value.is_empty() && value.bytes().all(|b| b.is_ascii_digit()) {
+        return value
+            .parse::<u64>()
+            .map_or(MAX_RETRY_WAIT, Duration::from_secs)
+            .min(MAX_RETRY_WAIT);
+    }
+    if let Some(at) = http_date(value) {
+        return at
+            .duration_since(now)
+            .unwrap_or(Duration::ZERO)
+            .min(MAX_RETRY_WAIT);
+    }
+    Duration::from_secs(1)
+}
+
+/// An IMF-fixdate (`Sun, 06 Nov 1994 08:49:37 GMT`), the form HTTP servers send.
+fn http_date(value: &str) -> Option<SystemTime> {
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    let parts: Vec<&str> = value.split_ascii_whitespace().collect();
+    let [weekday, day, month, year, time, "GMT"] = parts[..] else {
+        return None;
+    };
+    if !weekday.ends_with(',') {
+        return None;
+    }
+    let day: u64 = day.parse().ok()?;
+    let month = MONTHS.iter().position(|m| *m == month)? as u64 + 1;
+    let year: u64 = year.parse().ok()?;
+    let mut hms = time.split(':').map(|p| p.parse::<u64>().ok());
+    let (h, m, s) = (hms.next()??, hms.next()??, hms.next()??);
+    if hms.next().is_some() || !(1..=31).contains(&day) || year < 1970 || h > 23 || m > 59 || s > 60
+    {
+        return None;
+    }
+    // Days since 1970-01-01 (days_from_civil, H. Hinnant).
+    let (y, mp) = if month <= 2 {
+        (year - 1, month + 9)
+    } else {
+        (year, month - 3)
+    };
+    let yoe = y % 400;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + (153 * mp + 2) / 5 + day - 1;
+    let days = (y / 400) * 146_097 + doe - 719_468;
+    Some(UNIX_EPOCH + Duration::from_secs(days * 86_400 + h * 3_600 + m * 60 + s))
+}
+
 pub(crate) fn request_json_capped(
     provider: &str,
     req: RequestBuilder,
     cancel: &CancelToken,
     max_bytes: u64,
 ) -> Result<serde_json::Value> {
-    let mut res = send_cancellable(provider, req, cancel)?;
+    let res = send_cancellable(provider, req, cancel)?;
+    read_json(provider, res, cancel, max_bytes)
+}
+
+/// Turn a non-2xx answer into a ProviderError and read the body as JSON.
+fn read_json(
+    provider: &str,
+    mut res: Response,
+    cancel: &CancelToken,
+    max_bytes: u64,
+) -> Result<serde_json::Value> {
     let status = res.status();
     if !status.is_success() {
         return Err(ProviderError::new(provider, Some(status.as_u16()), None).into());

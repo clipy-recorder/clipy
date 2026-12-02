@@ -1,6 +1,6 @@
 "use strict";
 
-const { appendFileSync, existsSync, writeFileSync } = require("node:fs");
+const { appendFileSync, existsSync, readFileSync, writeFileSync } = require("node:fs");
 
 module.exports = {
   OfflineRecognizer: {
@@ -11,6 +11,8 @@ module.exports = {
       const load = process.env.CLIPY_FAKE_ENGINE_LOAD;
       if (load === "throw") throw new Error("fake load error");
       if (load === "exit") process.exit(1);
+      const launches = load === "alternating-exits" ? readFileSync(log, "utf8").trim().split("\n").length : 0;
+      if (launches === 1 || launches === 3 || launches === 5) process.exit(1);
 
       let decodes = 0;
       return {
@@ -19,6 +21,7 @@ module.exports = {
         },
         async decodeAsync() {
           decodes++;
+          if ((launches === 2 || launches === 4) && decodes === 2) process.exit(1);
           const crash = process.env.CLIPY_FAKE_ENGINE_CRASH;
           if (crash === "all") process.exit(1);
           if (crash && decodes === Number(crash)) {

@@ -93,10 +93,13 @@ fn with_clicked_label(caption: &str, label: Option<&str>) -> String {
 }
 
 /// Globally best-first click to cue assignment.
-fn assign_clicks<'a>(deixis: &[Cue], clicks: &'a [ClickCluster]) -> Vec<Option<&'a ClickCluster>> {
+fn assign_clicks<'a>(
+    deixis: &[Cue],
+    clicks: impl IntoIterator<Item = &'a ClickCluster>,
+) -> Vec<Option<&'a ClickCluster>> {
     let mut pairs: Vec<(usize, &ClickCluster, f64)> = Vec::new();
-    for (cue_index, cue) in deixis.iter().enumerate() {
-        for click in clicks {
+    for click in clicks {
+        for (cue_index, cue) in deixis.iter().enumerate() {
             let delta = click.t_ms - cue.t_ms;
             if !(-FUSE_BEFORE_MS..=FUSE_AFTER_MS).contains(&delta) {
                 continue;
@@ -292,7 +295,10 @@ pub(crate) fn fuse(input: &FuseInput) -> Vec<FusedMoment> {
         normalize_at,
         ..
     } = *input;
-    let click_by_cue = assign_clicks(deixis, clicks);
+    let visible_clicks = clicks
+        .iter()
+        .filter(|click| normalize_at(click.x, click.y, click.t_ms).is_some());
+    let click_by_cue = assign_clicks(deixis, visible_clicks);
     let used_clicks: Vec<f64> = click_by_cue.iter().flatten().map(|c| c.t_ms).collect();
     let mut used_dwells: Vec<f64> = Vec::new();
     let annotations = group_drawings(input.strokes);

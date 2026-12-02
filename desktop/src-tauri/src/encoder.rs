@@ -27,8 +27,9 @@
 
 #![allow(dead_code)]
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::path::Path;
+use std::sync::Mutex;
 
 use anyhow::{anyhow, bail, Result};
 #[cfg(target_os = "macos")]
@@ -98,6 +99,8 @@ unsafe impl Send for Mp4Encoder {}
 
 struct VideoLane {
     encoder: encoder::Video,
+    /// The H.264 encoder in use, e.g. `h264_nvenc` or `libx264`.
+    codec_name: &'static str,
     stream_index: usize,
     /// Encoder time base = `(1, VIDEO_TIME_BASE)`.
     time_base: Rational,
@@ -201,6 +204,15 @@ impl Mp4Encoder {
     }
 
     pub fn open(path: &Path, cfg: Config) -> Result<Self> {
+        Self::open_with_encoders(path, cfg, video_encoder_candidates(std::env::consts::OS))
+    }
+
+    /// `open`, trying only `candidates` for the video track, in order.
+    pub(crate) fn open_with_encoders(
+        path: &Path,
+        cfg: Config,
+        candidates: &[&'static str],
+    ) -> Result<Self> {
         Self::init_global();
 
         let path_str = path
@@ -221,7 +233,7 @@ impl Mp4Encoder {
             .flags()
             .contains(format::Flags::GLOBAL_HEADER);
 
-        let video = VideoLane::open(&mut output, &cfg, global_header)?;
+        let video = VideoLane::open(&mut output, &cfg, global_header, candidates)?;
         let audio = AudioLane::open(&mut output, global_header)?;
 
         // Fragmented-MP4 muxer flags. These must be set on `write_header`
@@ -316,6 +328,11 @@ impl Mp4Encoder {
     }
 
     /// Frames whose size differed from the encoder's and were scaled to fit.
+    /// The H.264 encoder this take uses, e.g. `h264_nvenc` or `libx264`.
+    pub fn video_encoder_name(&self) -> &'static str {
+        self.video.codec_name
+    }
+
     pub fn rescaled_video_frames(&self) -> u64 {
         self.video.rescaled_frames
     }
@@ -400,34 +417,16 @@ impl VideoLane {
         output: &mut format::context::Output,
         cfg: &Config,
         global_header: bool,
+        candidates: &[&'static str],
     ) -> Result<Self> {
-        // Prefer hardware: VideoToolbox H.264. Falls back to libx264 if VT
-        // isn't available (shouldn't happen on macOS but worth being safe).
-        let (codec, encoder_options) = pick_video_codec(cfg);
-
-        // VideoToolbox wants NV12 input on macOS. SCK delivers BGRA, so
-        // we always plumb a converter on this path. (The converter is
-        // cheap and runs in CPU since SCK frames are CPU-side already.)
+        // Hardware first (VideoToolbox on macOS; NVENC, QSV, AMF or Media
+        // Foundation on Windows), libx264 last: see `open_best_video_encoder`.
+        // Every candidate takes NV12; SCK and WGC deliver BGRA, so the
+        // converter below runs on every path. (It is cheap and runs on the
+        // CPU, where the captured frames already are.)
         let encoder_format = Pixel::NV12;
-        let mut encoder_ctx = codec::context::Context::new_with_codec(codec);
-        encoder_ctx.set_threading(codec::threading::Config::count(2));
-
-        let mut video_encoder = encoder_ctx.encoder().video()?;
-        if global_header {
-            video_encoder.set_flags(codec::Flags::GLOBAL_HEADER);
-        }
-        video_encoder.set_width(cfg.width);
-        video_encoder.set_height(cfg.height);
-        video_encoder.set_format(encoder_format);
-        video_encoder.set_time_base(Rational::new(1, VIDEO_TIME_BASE));
-        video_encoder.set_frame_rate(Some(Rational::new(cfg.fps as i32, 1)));
-        video_encoder.set_bit_rate(cfg.video_bitrate_bps);
-        video_encoder.set_max_bit_rate(constrained_vbr_max_bitrate(cfg.video_bitrate_bps));
-        video_encoder.set_gop(cfg.fps * 2);
-
-        let video_encoder = video_encoder
-            .open_with(encoder_options)
-            .map_err(|e| anyhow!("video encoder open: {e:?}"))?;
+        let (codec, codec_name, video_encoder) =
+            open_best_video_encoder(cfg, global_header, candidates)?;
 
         let mut stream = output.add_stream(codec)?;
         let stream_index = stream.index();
@@ -439,6 +438,7 @@ impl VideoLane {
 
         Ok(Self {
             encoder: video_encoder,
+            codec_name,
             stream_index,
             time_base: Rational::new(1, VIDEO_TIME_BASE),
             converter: Some(converter),
@@ -570,32 +570,212 @@ impl VideoLane {
     }
 }
 
-fn pick_video_codec(cfg: &Config) -> (Codec, Dictionary<'static>) {
-    let mut options = Dictionary::new();
-
-    if let Some(codec) = encoder::find_by_name("h264_videotoolbox") {
-        // Real-time mode = encoder picks lower latency over absolute
-        // best quality. Right tradeoff for live screen recording.
-        options.set("realtime", "true");
-        options.set("constant_bit_rate", "false");
-        // Long-term reference frames help quality at the same bitrate
-        // but cost the encoder a bit; safe to leave default.
-        return (codec, options);
+/// H.264 encoders to try for `os` (`std::env::consts::OS`), best first.
+///
+/// Windows tries the GPU vendors' encoders (NVIDIA NVENC, Intel Quick Sync,
+/// AMD AMF), then Media Foundation's hardware encoder, then libx264. The
+/// shared FFmpeg build ships all of them whether or not the GPU is there, so
+/// each hardware one encodes a test frame before a take uses it
+/// (`probe_video_encoder`) and the first that works wins. On a laptop with
+/// two GPUs that is the discrete one when it is NVIDIA.
+pub(crate) fn video_encoder_candidates(os: &str) -> &'static [&'static str] {
+    match os {
+        "macos" => &["h264_videotoolbox", "libx264"],
+        "windows" => &["h264_nvenc", "h264_qsv", "h264_amf", "h264_mf", "libx264"],
+        _ => &["libx264"],
     }
+}
 
-    if let Some(codec) = encoder::find_by_name("libx264") {
-        let keyint = (cfg.fps * 2).to_string();
-        options.set("preset", "ultrafast");
-        options.set("tune", "zerolatency");
-        options.set("g", &keyint);
-        options.set("keyint_min", &keyint);
-        return (codec, options);
+/// Whether `name` must encode a test frame before a take may use it. A
+/// hardware encoder can be in the build with no device behind it, or open
+/// and then refuse the first frame (a driver too old, a session limit).
+/// libx264 always works, and VideoToolbox is part of every Mac.
+pub(crate) fn needs_probe(name: &str) -> bool {
+    !matches!(name, "libx264" | "h264_videotoolbox")
+}
+
+/// Encoder options for `name`: low latency, and a keyframe every two
+/// seconds (set on the context with `set_gop`; libx264 also takes it here).
+pub(crate) fn video_encoder_options(name: &str, cfg: &Config) -> Vec<(&'static str, String)> {
+    let keyint = (cfg.fps * 2).to_string();
+    match name {
+        // Real-time mode: lower latency over the last bit of quality, the
+        // right trade for live screen recording.
+        "h264_videotoolbox" => vec![
+            ("realtime", "true".into()),
+            ("constant_bit_rate", "false".into()),
+        ],
+        "h264_nvenc" => vec![
+            ("preset", "p4".into()),
+            ("tune", "ll".into()),
+            ("rc", "vbr".into()),
+            ("zerolatency", "1".into()),
+        ],
+        "h264_qsv" => vec![("preset", "veryfast".into()), ("look_ahead", "0".into())],
+        "h264_amf" => vec![
+            ("usage", "lowlatency".into()),
+            ("quality", "speed".into()),
+            ("rc", "vbr_peak".into()),
+        ],
+        // Hardware only: libx264 is the software fallback.
+        "h264_mf" => vec![
+            ("hw_encoding", "1".into()),
+            ("scenario", "display_remoting".into()),
+            ("rate_control", "u_vbr".into()),
+        ],
+        _ => vec![
+            ("preset", "ultrafast".into()),
+            ("tune", "zerolatency".into()),
+            ("g", keyint.clone()),
+            ("keyint_min", keyint),
+        ],
     }
+}
 
-    panic!(
-        "no H.264 encoder available (looked for h264_videotoolbox, libx264). \
-         Reinstall ffmpeg with --enable-videotoolbox or --enable-libx264."
+/// Hardware encoders that failed at a size in this session, so later takes
+/// skip them instead of probing them again.
+/// An encoder name and the width and height it failed at.
+type FailedEncoder = (&'static str, u32, u32);
+
+static FAILED_VIDEO_ENCODERS: Mutex<Option<HashSet<FailedEncoder>>> = Mutex::new(None);
+
+fn known_failed(name: &'static str, cfg: &Config) -> bool {
+    FAILED_VIDEO_ENCODERS
+        .lock()
+        .map(|set| {
+            set.as_ref()
+                .is_some_and(|s| s.contains(&(name, cfg.width, cfg.height)))
+        })
+        .unwrap_or(false)
+}
+
+fn remember_failed(name: &'static str, cfg: &Config) {
+    if let Ok(mut set) = FAILED_VIDEO_ENCODERS.lock() {
+        set.get_or_insert_with(HashSet::new)
+            .insert((name, cfg.width, cfg.height));
+    }
+}
+
+/// The first of `candidates` that `open` accepts, with why each earlier one
+/// was skipped. `available` says whether the FFmpeg build has it at all.
+pub(crate) fn choose_video_encoder<T>(
+    candidates: &[&'static str],
+    mut available: impl FnMut(&str) -> bool,
+    mut open: impl FnMut(&'static str) -> Result<T>,
+) -> Result<(&'static str, T, Vec<String>)> {
+    let mut skipped = Vec::new();
+    for &name in candidates {
+        if !available(name) {
+            skipped.push(format!("{name}: not in this FFmpeg build"));
+            continue;
+        }
+        match open(name) {
+            Ok(opened) => return Ok((name, opened, skipped)),
+            Err(err) => skipped.push(format!("{name}: {err:#}")),
+        }
+    }
+    bail!("no H.264 encoder could be opened ({})", skipped.join("; "))
+}
+
+fn open_best_video_encoder(
+    cfg: &Config,
+    global_header: bool,
+    candidates: &[&'static str],
+) -> Result<(Codec, &'static str, encoder::Video)> {
+    let (name, (codec, video_encoder), skipped) = choose_video_encoder(
+        candidates,
+        |name| encoder::find_by_name(name).is_some(),
+        |name| {
+            let codec = encoder::find_by_name(name).ok_or_else(|| anyhow!("not found"))?;
+            if needs_probe(name) {
+                if known_failed(name, cfg) {
+                    bail!("failed earlier in this session");
+                }
+                if let Err(err) = probe_video_encoder(codec, name, cfg, global_header) {
+                    remember_failed(name, cfg);
+                    return Err(err);
+                }
+            }
+            Ok((codec, open_video_encoder(codec, name, cfg, global_header)?))
+        },
+    )?;
+    tracing::info!(
+        encoder = name,
+        skipped = ?skipped,
+        width = cfg.width,
+        height = cfg.height,
+        "video encoder chosen"
     );
+    Ok((codec, name, video_encoder))
+}
+
+fn open_video_encoder(
+    codec: Codec,
+    name: &str,
+    cfg: &Config,
+    global_header: bool,
+) -> Result<encoder::Video> {
+    if let Ok(video) = codec.video() {
+        if let Some(mut formats) = video.formats() {
+            if !formats.any(|f| f == Pixel::NV12) {
+                bail!("does not take NV12 frames");
+            }
+        }
+    }
+    let mut encoder_ctx = codec::context::Context::new_with_codec(codec);
+    encoder_ctx.set_threading(codec::threading::Config::count(2));
+
+    let mut video_encoder = encoder_ctx.encoder().video()?;
+    if global_header {
+        video_encoder.set_flags(codec::Flags::GLOBAL_HEADER);
+    }
+    video_encoder.set_width(cfg.width);
+    video_encoder.set_height(cfg.height);
+    video_encoder.set_format(Pixel::NV12);
+    video_encoder.set_time_base(Rational::new(1, VIDEO_TIME_BASE));
+    video_encoder.set_frame_rate(Some(Rational::new(cfg.fps as i32, 1)));
+    video_encoder.set_bit_rate(cfg.video_bitrate_bps);
+    video_encoder.set_max_bit_rate(constrained_vbr_max_bitrate(cfg.video_bitrate_bps));
+    video_encoder.set_gop(cfg.fps * 2);
+
+    let mut options = Dictionary::new();
+    for (key, value) in video_encoder_options(name, cfg) {
+        options.set(key, &value);
+    }
+    video_encoder
+        .open_with(options)
+        .map_err(|e| anyhow!("open failed: {e}"))
+}
+
+/// Encode one black frame with a throwaway encoder of the take's settings.
+/// Opening is not enough: a hardware encoder can open and then refuse the
+/// first frame.
+fn probe_video_encoder(codec: Codec, name: &str, cfg: &Config, global_header: bool) -> Result<()> {
+    let mut probe = open_video_encoder(codec, name, cfg, global_header)?;
+    let mut frame = frame::Video::new(Pixel::NV12, cfg.width, cfg.height);
+    // Limited-range black: Y = 16, chroma neutral.
+    frame.data_mut(0).fill(16);
+    frame.data_mut(1).fill(128);
+    frame.set_pts(Some(0));
+    probe
+        .send_frame(&frame)
+        .map_err(|e| anyhow!("test frame refused: {e}"))?;
+    probe
+        .send_eof()
+        .map_err(|e| anyhow!("test flush refused: {e}"))?;
+    let mut packet = ffmpeg::Packet::empty();
+    let mut packets = 0;
+    loop {
+        match probe.receive_packet(&mut packet) {
+            Ok(()) => packets += 1,
+            Err(ffmpeg::Error::Eof) => break,
+            Err(e) => bail!("test frame failed: {e}"),
+        }
+    }
+    if packets == 0 {
+        bail!("test frame produced no output");
+    }
+    Ok(())
 }
 
 fn constrained_vbr_max_bitrate(average_bps: usize) -> usize {
@@ -1146,6 +1326,234 @@ mod tests {
     #[test]
     fn constrained_vbr_allows_fifty_percent_peak_headroom() {
         assert_eq!(constrained_vbr_max_bitrate(3_500_000), 5_250_000);
+    }
+
+    #[test]
+    fn encoder_candidates_put_hardware_first_and_libx264_last() {
+        assert_eq!(
+            video_encoder_candidates("windows"),
+            ["h264_nvenc", "h264_qsv", "h264_amf", "h264_mf", "libx264"]
+        );
+        assert_eq!(
+            video_encoder_candidates("macos"),
+            ["h264_videotoolbox", "libx264"]
+        );
+        assert_eq!(video_encoder_candidates("linux"), ["libx264"]);
+        for os in ["windows", "macos", "linux"] {
+            assert_eq!(video_encoder_candidates(os).last(), Some(&"libx264"));
+        }
+    }
+
+    #[test]
+    fn only_hardware_that_can_be_missing_is_probed() {
+        for name in ["h264_nvenc", "h264_qsv", "h264_amf", "h264_mf"] {
+            assert!(needs_probe(name), "{name}");
+        }
+        assert!(!needs_probe("libx264"));
+        assert!(!needs_probe("h264_videotoolbox"));
+    }
+
+    #[test]
+    fn encoder_options_are_low_latency_with_two_second_keyframes() {
+        let cfg = Config::default();
+        let opts = |name| video_encoder_options(name, &cfg);
+        let has = |name, key: &str, value: &str| {
+            opts(name)
+                .iter()
+                .any(|(k, v)| *k == key && v.as_str() == value)
+        };
+        assert!(has("h264_nvenc", "tune", "ll"));
+        assert!(has("h264_nvenc", "zerolatency", "1"));
+        assert!(has("h264_amf", "usage", "lowlatency"));
+        assert!(has("h264_qsv", "look_ahead", "0"));
+        assert!(has("h264_mf", "hw_encoding", "1"));
+        // libx264 keeps today's settings: ultrafast, zerolatency, 2 s GOP.
+        assert!(has("libx264", "preset", "ultrafast"));
+        assert!(has("libx264", "tune", "zerolatency"));
+        assert!(has("libx264", "g", "60"));
+        assert!(has("libx264", "keyint_min", "60"));
+        assert!(has("h264_videotoolbox", "realtime", "true"));
+    }
+
+    #[test]
+    fn a_failing_hardware_encoder_falls_through_to_the_next() {
+        let candidates = ["h264_nvenc", "h264_qsv", "h264_amf", "h264_mf", "libx264"];
+        // QSV is not in the build, NVENC opens but fails its test frame,
+        // AMF works.
+        let mut tried = Vec::new();
+        let (name, opened, skipped) = choose_video_encoder(
+            &candidates,
+            |name| name != "h264_qsv",
+            |name| {
+                tried.push(name);
+                match name {
+                    "h264_nvenc" => Err(anyhow!(
+                        "test frame refused: Generic error in an external library"
+                    )),
+                    other => Ok(other.len()),
+                }
+            },
+        )
+        .unwrap();
+        assert_eq!(name, "h264_amf");
+        assert_eq!(opened, "h264_amf".len());
+        assert_eq!(tried, ["h264_nvenc", "h264_amf"]);
+        assert_eq!(skipped.len(), 2);
+        assert!(skipped[0].starts_with("h264_nvenc: test frame refused"));
+        assert_eq!(skipped[1], "h264_qsv: not in this FFmpeg build");
+    }
+
+    #[test]
+    fn no_working_hardware_still_records_with_libx264() {
+        let candidates = video_encoder_candidates("windows");
+        let (name, _, skipped) = choose_video_encoder(
+            candidates,
+            |_| true,
+            |name| {
+                if name == "libx264" {
+                    Ok(())
+                } else {
+                    Err(anyhow!("no device"))
+                }
+            },
+        )
+        .unwrap();
+        assert_eq!(name, "libx264");
+        assert_eq!(skipped.len(), 4);
+    }
+
+    #[test]
+    fn no_encoder_at_all_is_an_error_that_lists_every_reason() {
+        let err = choose_video_encoder(
+            &["h264_nvenc", "libx264"],
+            |name| name == "libx264",
+            |_| -> Result<()> { Err(anyhow!("open failed")) },
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            err.contains("h264_nvenc: not in this FFmpeg build"),
+            "{err}"
+        );
+        assert!(err.contains("libx264: open failed"), "{err}");
+    }
+
+    /// On this machine's FFmpeg the chosen encoder is one of the candidates
+    /// and writes a take: hardware where the machine has it, libx264 where
+    /// it has none (CI runners have no GPU).
+    #[test]
+    fn the_chosen_encoder_writes_a_take() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("chosen.mp4");
+        let cfg = Config {
+            width: 1280,
+            height: 720,
+            fps: 30,
+            video_bitrate_bps: 2_500_000,
+        };
+        let mut enc = Mp4Encoder::open(&path, cfg).expect("open encoder");
+        let name = enc.video_encoder_name();
+        assert!(
+            video_encoder_candidates(std::env::consts::OS).contains(&name),
+            "{name}"
+        );
+        for i in 0..60i64 {
+            let pts = i * (VIDEO_TIME_BASE as i64 / 30);
+            enc.queue_video(black_nv12_frame(cfg.width, cfg.height, pts))
+                .expect("queue_video");
+        }
+        enc.finish().expect("finish");
+        let bytes = std::fs::read(&path).unwrap();
+        assert!(bytes.len() > 1_000, "{name} wrote {} bytes", bytes.len());
+        assert!(
+            bytes.windows(4).any(|w| w == b"moof"),
+            "{name} wrote no fragment"
+        );
+    }
+
+    /// CPU each available H.264 encoder uses for ten seconds of moving 1080p
+    /// and 1440p video, BGRA in as from Windows Graphics Capture. Opt-in:
+    /// `cargo test --lib encoder::tests::encoder_cpu_benchmark -- --ignored --nocapture`
+    #[cfg(target_os = "windows")]
+    #[test]
+    #[ignore = "benchmark; needs the GPU it measures"]
+    fn encoder_cpu_benchmark() {
+        use windows::Win32::Foundation::FILETIME;
+        use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
+        fn cpu() -> std::time::Duration {
+            let (mut a, mut b, mut k, mut u) = (
+                FILETIME::default(),
+                FILETIME::default(),
+                FILETIME::default(),
+                FILETIME::default(),
+            );
+            // SAFETY: four valid out-pointers, pseudo-handle for this process.
+            unsafe { GetProcessTimes(GetCurrentProcess(), &mut a, &mut b, &mut k, &mut u) }
+                .unwrap();
+            let t = |f: FILETIME| (u64::from(f.dwHighDateTime) << 32) | u64::from(f.dwLowDateTime);
+            std::time::Duration::from_nanos((t(k) + t(u)) * 100)
+        }
+        const FPS: i64 = 30;
+        const FRAMES: i64 = 300;
+        for (width, height) in [(1920u32, 1080u32), (2560, 1440)] {
+            // Thirty distinct frames of scrolling bars and noise, made once,
+            // so building them is not part of the measurement.
+            let frames: Vec<frame::Video> = (0..30u32)
+                .map(|i| {
+                    let mut f = frame::Video::new(Pixel::BGRA, width, height);
+                    let stride = f.stride(0);
+                    let data = f.data_mut(0);
+                    let mut seed = 0x9e37_79b9u32.wrapping_mul(i + 1);
+                    for y in 0..height as usize {
+                        for x in 0..width as usize {
+                            seed ^= seed << 13;
+                            seed ^= seed >> 17;
+                            seed ^= seed << 5;
+                            let bar = (((x as u32 + i * 24) / 64) % 2) as u8 * 160;
+                            let o = y * stride + x * 4;
+                            data[o] = bar.wrapping_add((seed & 0x1f) as u8);
+                            data[o + 1] = ((y as u32 + i * 8) % 256) as u8;
+                            data[o + 2] = (seed >> 24) as u8 / 4;
+                            data[o + 3] = 255;
+                        }
+                    }
+                    f
+                })
+                .collect();
+            for &name in video_encoder_candidates("windows") {
+                let dir = tempfile::tempdir().unwrap();
+                let path = dir.path().join("bench.mp4");
+                let cfg = Config {
+                    width,
+                    height,
+                    fps: FPS as u32,
+                    video_bitrate_bps: 8_000_000,
+                };
+                let mut enc = match Mp4Encoder::open_with_encoders(&path, cfg, &[name]) {
+                    Ok(enc) => enc,
+                    Err(err) => {
+                        println!("{width}x{height} {name:>10}: unavailable ({err:#})");
+                        continue;
+                    }
+                };
+                let (cpu0, wall0) = (cpu(), std::time::Instant::now());
+                for i in 0..FRAMES {
+                    let mut f = frames[(i % 30) as usize].clone();
+                    f.set_pts(Some(i * (VIDEO_TIME_BASE as i64 / FPS)));
+                    enc.queue_video(f).unwrap();
+                }
+                enc.finish().unwrap();
+                let (cpu_used, wall) = (cpu() - cpu0, wall0.elapsed());
+                let size = std::fs::metadata(&path).unwrap().len();
+                println!(
+                    "{width}x{height} {name:>10}: {:5.2} s CPU for 10 s of video ({:4.0}% of one core), {:4.1} s wall, {:5.1} MB",
+                    cpu_used.as_secs_f64(),
+                    100.0 * cpu_used.as_secs_f64() / 10.0,
+                    wall.as_secs_f64(),
+                    size as f64 / 1e6
+                );
+            }
+        }
     }
 
     /// Black NV12 frame at PTS, ready to feed straight to the encoder.

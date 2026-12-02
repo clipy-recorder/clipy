@@ -92,11 +92,9 @@ pub(crate) fn project(input: &Input, evidence: &Evidence, cues: &[Cue]) -> Vec<M
     // Without capture geometry raw positions still anchor frames, but they are
     // never reported: a coordinate in an unknown space is not evidence.
     let coords_trusted = evidence.capture_rect.is_some();
-    let last = duration - 1.0;
-    let clamp = |t: f64| js::round(t).min(last).max(0.0) as u64;
     let normalize_at = |x: f64, y: f64, t: f64| {
         if coords_trusted {
-            geometry.normalize(x, y, clamp(t) as f64)
+            geometry.normalize(x, y, t)
         } else {
             Some((x, y))
         }
@@ -120,6 +118,8 @@ pub(crate) fn project(input: &Input, evidence: &Evidence, cues: &[Cue]) -> Vec<M
         normalize_at: &normalize_at,
     });
 
+    let last = duration - 1.0;
+    let clamp = |t: f64| js::round(t).min(last).max(0.0) as u64;
     let all: Vec<Moment> = fused
         .into_iter()
         .map(|m| {

@@ -35,10 +35,10 @@ describe("config.schema.json", () => {
     expect(storedConfigSchema.parse(config)).toEqual(config);
   });
 
-  it("rejects nested typos and a missing key for hosted transcription", () => {
+  it("rejects nested typos and accepts hosted transcription keys from outside the file", () => {
     const schema = checkedInSchema();
     expect(schema.safeParse({ model: { preset: "openai", apikey: "example" } }).success).toBe(false);
     expect(schema.safeParse({ transcription: { kind: "local", modle: "english-fast" } }).success).toBe(false);
-    expect(schema.safeParse({ transcription: { kind: "groq" } }).success).toBe(false);
+    expect(schema.safeParse({ transcription: { kind: "groq" } }).success).toBe(true);
   });
 });

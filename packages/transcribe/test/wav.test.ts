@@ -278,4 +278,29 @@ describe("readWavSlice", () => {
     expect(slice.readUInt32LE(40)).toBe(0);
     expect(slice.length).toBe(44);
   });
+
+  it("drops a trailing half frame when the file was cut mid-sample", async () => {
+    const path = writeFile(wavFromPcm(pcm(32_000)).subarray(0, 44 + 31_999));
+    const info = await readWavInfo(path);
+    expect(info.dataBytes).toBe(31_999);
+    const tail = await readWavSlice(path, info, 0.5, 1);
+    expect(tail.readUInt32LE(40)).toBe(15_998);
+    expect(tail.length).toBe(44 + 15_998);
+    expect(tail.subarray(44)).toEqual(pcm(32_000).subarray(16_000, 31_998));
+  });
+
+  it("returns an empty WAV when the range starts at a lone trailing byte", async () => {
+    const path = writeFile(wavFromPcm(pcm(32_000)).subarray(0, 44 + 31_999));
+    const info = await readWavInfo(path);
+    const slice = await readWavSlice(path, info, 15_999 / 16_000, 0.5);
+    expect(slice.readUInt32LE(40)).toBe(0);
+    expect(slice.length).toBe(44);
+  });
+
+  it("drops a trailing partial frame of stereo audio", async () => {
+    const path = writeFile(wavFromPcm(pcm(32_000)).subarray(0, 44 + 31_999));
+    const info = { ...(await readWavInfo(path)), channels: 2 };
+    const slice = await readWavSlice(path, info, 0.25, 1);
+    expect(slice.readUInt32LE(40) % 4).toBe(0);
+  });
 });

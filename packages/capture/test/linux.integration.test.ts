@@ -6,7 +6,6 @@ import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
-import { planMoments } from "../../moments/src/index.js";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -150,7 +149,7 @@ describe.skipIf(!enabled)("Linux capture on a virtual display", () => {
     { pausedMove: false, missingInfo: false },
     { pausedMove: true, missingInfo: false },
     { pausedMove: true, missingInfo: true },
-  ])("keeps click markers on the recorded control (pause: $pausedMove, missing window info: $missingInfo)", async ({ pausedMove, missingInfo }) => {
+  ])("records window origins that locate each click on the recorded control (pause: $pausedMove, missing window info: $missingInfo)", async ({ pausedMove, missingInfo }) => {
     const driver = spawn("python3", [fileURLToPath(new URL("./fixtures/moving-window.py", import.meta.url))], {
       env: display.env(), stdio: ["pipe", "pipe", "inherit"],
     });
@@ -179,7 +178,7 @@ describe.skipIf(!enabled)("Linux capture on a virtual display", () => {
         }
         driver.stdin.write(`${x} ${size}\n`);
         expect((await lines.next()).value).toBe("released");
-        await delay(1650); // keep clicks on the same control in separate clusters
+        await delay(200); // let the pointer sampler observe the release before the next press
       }
       // Closing the window ends x11grab and the pointer sampler.
       driver.stdin.end();
@@ -196,21 +195,18 @@ describe.skipIf(!enabled)("Linux capture on a virtual display", () => {
       const frames = JSON.parse(execFileSync("ffprobe", ["-v", "error", "-select_streams", "v:0",
         "-show_entries", "frame=width,height", "-of", "json", path], { encoding: "utf8" })).frames as { width: number; height: number }[];
       expect(new Set(frames.map(f => `${f.width}x${f.height}`))).toEqual(new Set(["200x200"]));
-      for (const { time_ms } of downs) {
+      for (const click of downs) {
+        const { time_ms } = click;
+        const viewport = result.captureTimeline?.filter(rect => rect.time_ms <= time_ms).at(-1) ?? result.geometry!;
+        const x = click.x! - viewport.x;
+        const y = click.y! - viewport.y;
+        expect([x, y]).toEqual([40, 40]);
         const frame = execFileSync("ffmpeg", ["-v", "error", "-ss", String(time_ms / 1000), "-i", path,
           "-frames:v", "1", "-pix_fmt", "gray", "-f", "rawvideo", "pipe:1"]);
         expect(frame.length).toBe(200 * 200);
-        expect(frame[40 * 200 + 40]).toBeGreaterThan(240);
+        expect(frame[y * 200 + x]).toBeGreaterThan(240);
         expect(frame[10 * 200 + 10]).toBeLessThan(15);
       }
-      const { plan } = await planMoments({
-        schemaVersion: 2, durationMs: result.durationMs, transcript: [], clickElements: [],
-        interactions: result.interactions, capture: result.geometry!, captureTimeline: result.captureTimeline,
-        interactionSelection: "bounded sample; full stream retained locally",
-      });
-      expect(plan.moments.filter(m => "source" in m && m.source === "click")).toEqual(
-        downs.map(e => expect.objectContaining({ frame_at_ms: e.time_ms, x: 0.2, y: 0.2 })),
-      );
     } finally {
       driver.kill();
       await session?.abort();
@@ -459,6 +455,30 @@ describe.skipIf(!enabled || process.platform !== "linux")("no orphans when the p
     while (running(spawned).length > 0 && Date.now() < deadline) await new Promise((r) => setTimeout(r, 100));
     expect(running(spawned)).toEqual([]);
     if (info.xauthority) expect(existsSync(info.xauthority)).toBe(false);
+  });
+});
+
+const canStartXvfb = process.platform === "linux" && findExecutable("Xvfb", "linux") !== null;
+
+describe.skipIf(!canStartXvfb)("virtual displays started at the same time", () => {
+  it("gives each its own display, served by its own running Xvfb", async () => {
+    // Both calls pick the same free number. The second Xvfb finds it taken
+    // and exits, but the first one's socket is there, so the second call
+    // must not take that for its own server starting.
+    const [a, b] = await Promise.all([
+      startVirtualDisplay({ width: 640, height: 480 }),
+      startVirtualDisplay({ width: 640, height: 480 }),
+    ]);
+    try {
+      expect(a.display).not.toBe(b.display);
+      for (const d of [a, b]) {
+        const n = d.display.slice(1);
+        expect(existsSync(`/proc/${d.pid}`)).toBe(true);
+        expect(Number(readFileSync(`/tmp/.X${n}-lock`, "utf8").trim())).toBe(d.pid);
+      }
+    } finally {
+      await Promise.all([a.stop(), b.stop()]);
+    }
   });
 });
 

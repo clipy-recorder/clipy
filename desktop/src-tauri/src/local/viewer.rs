@@ -190,7 +190,7 @@ pub fn read_local_recording(app: AppHandle, id: String) -> Result<LocalRecording
 }
 
 #[tauri::command]
-pub fn show_local_viewer(app: AppHandle, id: String) -> Result<(), String> {
+pub async fn show_local_viewer(app: AppHandle, id: String) -> Result<(), String> {
     show(&app, &id).map_err(|e| format!("{e:#}"))
 }
 
@@ -214,20 +214,38 @@ pub(crate) fn select_in_explorer(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(any(test, target_os = "macos", target_os = "windows"))]
+fn validate_reveal_file(path: &Path) -> std::io::Result<()> {
+    if std::fs::metadata(path)?.is_file() {
+        Ok(())
+    } else {
+        Err(std::io::ErrorKind::NotFound.into())
+    }
+}
+
 #[tauri::command]
 pub fn reveal_local_recording_file(path: PathBuf) -> Result<(), String> {
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    validate_reveal_file(&path).map_err(|err| match err.kind() {
+        std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory => {
+            crate::i18n::t("errors.recordingFileMissing")
+        }
+        _ => crate::i18n::t("errors.revealRecordingFileFailed"),
+    })?;
+
     #[cfg(target_os = "macos")]
     {
         std::process::Command::new("/usr/bin/open")
             .arg("-R")
             .arg(&path)
             .spawn()
-            .map_err(|e| e.to_string())?;
-        Ok(())
+            .map(|_| ())
+            .map_err(|_| crate::i18n::t("errors.revealRecordingFileFailed"))
     }
     #[cfg(target_os = "windows")]
     {
         select_in_explorer(&path)
+            .map_err(|_| crate::i18n::t("errors.revealRecordingFileFailed"))
     }
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
@@ -242,6 +260,41 @@ pub fn reveal_local_recording_file(path: PathBuf) -> Result<(), String> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn reveal_rejects_a_missing_recording_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("recording.arec");
+        assert_eq!(
+            validate_reveal_file(&path).unwrap_err().kind(),
+            std::io::ErrorKind::NotFound
+        );
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        assert_eq!(
+            reveal_local_recording_file(path),
+            Err(crate::i18n::t("errors.recordingFileMissing"))
+        );
+    }
+
+    #[test]
+    fn reveal_rejects_a_directory_in_place_of_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("recording.arec");
+        std::fs::create_dir(&path).unwrap();
+        assert!(validate_reveal_file(&path).is_err());
+    }
+
+    #[test]
+    fn reveal_accepts_a_recording_after_it_is_restored() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("recording copy.arec");
+        let moved = dir.path().join("moved.arec");
+        std::fs::write(&path, "# Test recording").unwrap();
+        std::fs::rename(&path, &moved).unwrap();
+        assert!(validate_reveal_file(&path).is_err());
+        std::fs::rename(&moved, &path).unwrap();
+        assert!(validate_reveal_file(&path).is_ok());
+    }
 
     fn write(dir: &Path, name: &str, value: Value) {
         std::fs::write(dir.join(name), serde_json::to_vec(&value).unwrap()).unwrap();

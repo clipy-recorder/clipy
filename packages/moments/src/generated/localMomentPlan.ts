@@ -34,11 +34,7 @@ export const localMomentInput = z.object({
     }).strict()).max(2000),
     interactionSelection: z.literal('bounded sample; full stream retained locally'),
     capture: capture.optional(),
-    captureTimeline: z.array(capture.extend({ time_ms: time.int() })).max(864001).optional(),
-}).strict().refine(input => !input.captureTimeline?.length || (input.capture !== undefined &&
-    input.captureTimeline.every((sample, i, timeline) => sample.time_ms <= input.durationMs &&
-        (i === 0 || sample.time_ms > timeline[i - 1].time_ms))), 'Capture changes need an initial rectangle and increasing timestamps within the recording')
-    .refine(input => input.transcript.every(s => s.startMs <= s.endMs && s.endMs <= input.durationMs), 'Transcript timestamps must be within the recording');
+}).strict().refine(input => input.transcript.every(s => s.startMs <= s.endMs && s.endMs <= input.durationMs), 'Transcript timestamps must be within the recording');
 export type LocalMomentInput = z.infer<typeof localMomentInput>;
 export type LocalMomentSource = 'spoken' | 'fused' | 'flare' | 'draw' | 'click' | 'hover';
 export interface LocalMoment {
@@ -177,13 +173,21 @@ function projectV1(moments: readonly {
         moment: LocalMoment;
         spoken: boolean;
     }) => (m.spoken ? 0 : V1_GESTURE_PRIORITY[m.moment.source]);
-    const kept = [...moments]
-        .sort((a, b) => priority(a) - priority(b) || a.moment.frame_at_ms - b.moment.frame_at_ms)
-        .slice(0, LOCAL_V1_MOMENTS_MAX)
-        .map(m => m.moment)
-        .map(m => ({ timestamp_ms: m.frame_at_ms, reason: m.reason }))
-        .sort((a, b) => a.timestamp_ms - b.timestamp_ms);
-    return { moments: kept.filter((m, i) => i === 0 || m.timestamp_ms !== kept[i - 1].timestamp_ms) };
+    const ranked = [...moments].sort((a, b) => priority(a) - priority(b) || a.moment.frame_at_ms - b.moment.frame_at_ms);
+    const seen = new Set<number>();
+    const kept: Array<{
+        timestamp_ms: number;
+        reason: string;
+    }> = [];
+    for (const { moment } of ranked) {
+        if (seen.has(moment.frame_at_ms))
+            continue;
+        seen.add(moment.frame_at_ms);
+        kept.push({ timestamp_ms: moment.frame_at_ms, reason: moment.reason });
+        if (kept.length === LOCAL_V1_MOMENTS_MAX)
+            break;
+    }
+    return { moments: kept.sort((a, b) => a.timestamp_ms - b.timestamp_ms) };
 }
 export interface LocalMomentPlanOptions {
     sourcePlatform?: 'mac' | 'extension';
@@ -191,7 +195,7 @@ export interface LocalMomentPlanOptions {
 export async function planLocalMoments(input: LocalMomentInput, signal: AbortSignal, options: LocalMomentPlanOptions = {}): Promise<LocalMomentPlan> {
     const frameWidth = input.capture?.output_width ?? null;
     const frameHeight = input.capture?.output_height ?? null;
-    const evidence = buildCursorEvidenceFromTrack({ events: input.interactions, click_elements: input.clickElements, capture: input.capture ?? null, capture_timeline: input.captureTimeline }, { durationMs: input.durationMs, frameWidth, frameHeight, sourcePlatform: options.sourcePlatform ?? 'mac' });
+    const evidence = buildCursorEvidenceFromTrack({ events: input.interactions, click_elements: input.clickElements, capture: input.capture ?? null }, { durationMs: input.durationMs, frameWidth, frameHeight, sourcePlatform: options.sourcePlatform ?? 'mac' });
     const deixis = await planSpokenCues(input, evidence.promptContext, signal);
     const coordsTrusted = evidence.captureRect !== null;
     const fused = fuseMoments({
@@ -206,7 +210,7 @@ export async function planLocalMoments(input: LocalMomentInput, signal: AbortSig
         maxMoments: LOCAL_SPOKEN_MOMENTS_MAX,
         maxAnnotationMoments: LOCAL_GESTURE_MOMENTS_MAX,
         normalizeAt: coordsTrusted
-            ? (x, y, tMs) => normalizeClick(x, y, frameWidth, frameHeight, captureRectAt(evidence.captureRect, evidence.captureTimeline, Math.min(Math.round(tMs), input.durationMs - 1)))
+            ? (x, y, tMs) => normalizeClick(x, y, frameWidth, frameHeight, captureRectAt(evidence.captureRect, evidence.captureTimeline, tMs))
             : (x, y) => ({ x, y }),
     });
     const moments = fused

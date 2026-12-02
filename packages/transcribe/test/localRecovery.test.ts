@@ -75,6 +75,21 @@ describe("transcribeLocal crash recovery", () => {
     expect(readFileSync(log, "utf8").trim().split("\n")).toHaveLength(3);
   });
 
+  it("retries a startup crash after the previous child made progress", async () => {
+    const log = join(tempDir(), "loads.log");
+    process.env.CLIPY_FAKE_ENGINE_LOG = log;
+    process.env.CLIPY_FAKE_ENGINE_LOAD = "alternating-exits";
+
+    const result = await transcribeLocal(await audioInput(680), "english-fast", fakeModelDir(), enginePath);
+    // Workers 2 and 4 each decode one piece and crash on the next. Worker 6
+    // should still get a chance to finish the recording after 5's startup crash.
+    expect(result.gaps.map(({ startMs, endMs }) => [startMs, endMs])).toEqual([
+      [130_000, 260_000], [390_000, 520_000],
+    ]);
+    expect(result.segments).toHaveLength(3);
+    expect(readFileSync(log, "utf8").trim().split("\n")).toHaveLength(6);
+  });
+
   it("reports progress that never decreases and ends at 1", async () => {
     const dir = tempDir();
     process.env.CLIPY_FAKE_ENGINE_CRASH = "2";

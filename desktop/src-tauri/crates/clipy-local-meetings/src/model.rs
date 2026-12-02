@@ -342,6 +342,23 @@ mod tests {
     }
 
     #[test]
+    fn ticking_an_action_item_keeps_its_trailing_spaces() {
+        let mut m = with_notes();
+        let input =
+            "## Action items\n- Ship the report  \n- Call support\n\n## Discussion\nMore detail.";
+        m.notes.as_mut().unwrap().markdown = input.into();
+        assert!(m.set_action_done(0, true));
+        let notes = m.notes.as_ref().unwrap();
+        assert_eq!(notes.markdown, input.replacen("- Ship", "- [x] Ship", 1));
+        assert!(notes.action_items[0].done);
+        assert_eq!(notes.action_items[0].task, "Ship the report");
+        assert!(m.set_action_done(0, false));
+        let notes = m.notes.as_ref().unwrap();
+        assert_eq!(notes.markdown, input.replacen("- Ship", "- [ ] Ship", 1));
+        assert!(!notes.action_items[0].done);
+    }
+
+    #[test]
     fn ticking_skips_an_intro_line_and_handles_numbered_items() {
         let mut m = with_notes();
         m.notes.as_mut().unwrap().markdown =

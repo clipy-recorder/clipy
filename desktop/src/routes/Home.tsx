@@ -17,13 +17,17 @@ import { LazyStore } from "@tauri-apps/plugin-store";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { focusReArmsHighlight, shouldShowSourceHighlight } from "../lib/sourceHighlight";
 import {
+  audioSetupSignature,
+  decidePreStartMic,
   disconnectedMicDeviceId,
   resolveAudioOptions,
+  type PreStartMicDecision,
 } from "../lib/micSelection";
 import {
   cancelRecording,
   checkForUpdates,
   checkDesktopPermissions,
+  type PermissionStatus,
   probeScreenCapture,
   describeStartError,
   discardRecoverableRecording,
@@ -707,6 +711,9 @@ export default function Home({ user, onCloud, initialLocal = false }: Props) {
   });
   const [micChecking] = useState(false);
   const [micCheckError, setMicCheckError] = useState<string | null>(null);
+  const [micPermission, setMicPermission] = useState<PermissionStatus | null>(null);
+  const [micPrompt, setMicPrompt] = useState<Extract<PreStartMicDecision, { kind: "prompt" }> | null>(null);
+  const rememberedNoMicSignatureRef = useRef<string | null>(null);
   const [videoOptions, setVideoOptions] = useState<VideoOptionsDto>({
     maxHeight: 720,
     windowCapture: "window",
@@ -1078,6 +1085,29 @@ export default function Home({ user, onCloud, initialLocal = false }: Props) {
   useEffect(() => {
     setMicCheckError(null);
   }, [audioOptions.includeMic, audioOptions.micDeviceId]);
+
+  useEffect(() => {
+    if (rememberedNoMicSignatureRef.current === null) return;
+    const currentSignature = audioSetupSignature(audioOptions, audioDevices, micPermission);
+    if (currentSignature !== rememberedNoMicSignatureRef.current) {
+      rememberedNoMicSignatureRef.current = null;
+    }
+  }, [audioOptions, audioDevices, micPermission]);
+
+  useEffect(() => {
+    if (state.phase !== "idle" || !pickerOpen) {
+      setMicPrompt(null);
+    }
+  }, [state.phase, pickerOpen]);
+
+  useEffect(() => {
+    if (!micPrompt) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setMicPrompt(null);
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [micPrompt]);
 
   useEffect(() => {
     const previousPhase = previousPhaseRef.current;
@@ -2371,13 +2401,7 @@ export default function Home({ user, onCloud, initialLocal = false }: Props) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [panelVisible, startingRecording, state.phase, captureSetupComplete, pickerOpen, gated]);
 
-  const handleConfirmAndStart = async () => {
-    setError(null);
-    setMicCheckError(null);
-    if (!cameraOnlyRef.current && !sourceMatchesTab(pendingSelection, sourceTabRef.current)) {
-      setError(t("home.errors.chooseSource"));
-      return;
-    }
+  const startTakeWithAudio = async (selectedAudio: AudioOptionsDto) => {
     activeRecordingModeRef.current = recordingMode;
     // Closes the auto-open race: `setPickerOpen(false)` below lands while
     // the phase is still `idle` and the panel is still visible, so without
@@ -2389,7 +2413,7 @@ export default function Home({ user, onCloud, initialLocal = false }: Props) {
     try {
       // Resolved for this recording only; the saved settings keep the
       // preference.
-      const audioForRecording = { ...resolvedAudioOptions(), ...(cameraOnly ? { includeSystemAudio: false } : {}) };
+      const audioForRecording = { ...selectedAudio, ...(cameraOnly ? { includeSystemAudio: false } : {}) };
       if (cameraOnly && !webcamDeviceId) {
         throw new Error(t("home.camera.chooseConnected"));
       }
@@ -2520,6 +2544,42 @@ export default function Home({ user, onCloud, initialLocal = false }: Props) {
       }
       showToast(failure.message, 7000);
     }
+  };
+
+  const handleConfirmAndStart = async () => {
+    setError(null);
+    setMicCheckError(null);
+    if (!cameraOnlyRef.current && !sourceMatchesTab(pendingSelection, sourceTabRef.current)) {
+      setError(t("home.errors.chooseSource"));
+      return;
+    }
+    const [freshDevices, freshPermissions] = await Promise.all([
+      listAudioInputDevices().catch(() => audioDevices),
+      checkDesktopPermissions().catch(() => null),
+    ]);
+    setAudioDevices(freshDevices);
+    const nextMicPermission = freshPermissions?.microphone ?? micPermission;
+    if (freshPermissions) setMicPermission(freshPermissions.microphone);
+
+    const decision = decidePreStartMic({
+      options: audioOptions,
+      devices: freshDevices,
+      micPermission: nextMicPermission,
+      rememberedSignature: rememberedNoMicSignatureRef.current,
+    });
+    if (decision.kind === "prompt") {
+      rememberedNoMicSignatureRef.current = null;
+      setMicPrompt(decision);
+      return;
+    }
+    await startTakeWithAudio(decision.audioOptions);
+  };
+
+  const handleStartWithoutMic = async () => {
+    if (!micPrompt) return;
+    rememberedNoMicSignatureRef.current = micPrompt.signature;
+    setMicPrompt(null);
+    await startTakeWithAudio({ ...audioOptions, includeMic: false, micDeviceId: null });
   };
 
   const handleCancel = async () => {
@@ -3781,6 +3841,49 @@ export default function Home({ user, onCloud, initialLocal = false }: Props) {
               }}
               onRemoveDomain={(domain) => setShareDomains((prev) => prev.filter((d) => d !== domain))}
             />
+          </div>
+        </div>
+      )}
+
+      {phase === "idle" && micPrompt && (
+        <div className="absolute inset-0 z-50 flex items-center justify-center bg-black/45 p-4">
+          <div
+            role="alertdialog"
+            aria-modal="true"
+            aria-labelledby="mic-prompt-title"
+            aria-describedby="mic-prompt-body"
+            className="w-full rounded-2xl border border-subtle bg-surface p-4 shadow-pop animate-pop-in"
+          >
+            <p id="mic-prompt-title" className="text-[15px] font-semibold text-ink-text">
+              {t("home.micPrompt.title")}
+            </p>
+            <p id="mic-prompt-body" className="mt-1.5 text-[12px] leading-snug text-ink-secondary [overflow-wrap:anywhere]">
+              {micPrompt.reason === "deviceUnavailable"
+                ? t("home.micPrompt.reasons.deviceUnavailable", { name: micPrompt.unavailableDeviceId ?? "" })
+                : t(`home.micPrompt.reasons.${micPrompt.reason}`)}
+            </p>
+            <div className="mt-3 flex flex-col gap-2">
+              <PrimaryButton onClick={() => void handleStartWithoutMic()}>
+                {t("home.micPrompt.startWithoutMic")}
+              </PrimaryButton>
+              <button
+                type="button"
+                onClick={() => {
+                  setMicPrompt(null);
+                  setRowMenu("mic");
+                }}
+                className="w-full rounded-xl border border-subtle bg-row px-3 py-2 text-[13px] font-medium text-ink-text transition-colors hover:bg-row-hover"
+              >
+                {t("home.micPrompt.chooseMic")}
+              </button>
+              <button
+                type="button"
+                onClick={() => setMicPrompt(null)}
+                className="w-full rounded-xl px-3 py-1.5 text-[12px] font-medium text-ink-secondary transition-colors hover:text-ink-text"
+              >
+                {t("home.micPrompt.cancel")}
+              </button>
+            </div>
           </div>
         </div>
       )}

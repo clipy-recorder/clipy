@@ -1,9 +1,10 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AddressInfo } from "node:net";
+import { afterAll } from "vitest";
 import { ffmpegPath, readWavInfo, wavFromPcm } from "../src/audio.js";
 import type { SilenceSpan } from "../src/chunking.js";
 import type { AudioInput } from "../src/providers/common.js";
@@ -57,8 +58,16 @@ export async function formData(rec: Recorded): Promise<FormData> {
   return new Request("http://x/", { method: "POST", headers: { "content-type": String(rec.headers["content-type"]) }, body: new Uint8Array(rec.body) }).formData();
 }
 
+const tempDirs: string[] = [];
+
+afterAll(() => {
+  for (const dir of tempDirs) rmSync(dir, { recursive: true, force: true });
+});
+
 export function tempDir(prefix = "clipy-transcribe-test-"): string {
-  return mkdtempSync(join(tmpdir(), prefix));
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
 }
 
 /** A 16 kHz mono WAV of `seconds`, a quiet ramp so every byte differs. */

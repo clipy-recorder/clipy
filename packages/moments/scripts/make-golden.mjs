@@ -10,6 +10,12 @@
  *   body the planner sent is recorded, so the Rust client can be checked
  *   byte for byte.
  *
+ * One case carries a capture timeline. The planner input has no field for it
+ * (the hosted endpoint never received one), so that case runs through
+ * `rulesWithTimeline` below, which repeats planLocalMoments' rules-only path
+ * with the timeline passed to the detector. The script first checks that the
+ * same function gives exactly `planMoments`' output on every other case.
+ *
  * All inputs are synthetic: invented words, labels and pointer paths, and the
  * synthetic flare sample in test/fixtures. Deterministic: re-running it writes
  * the same files.
@@ -46,6 +52,13 @@ const tsc = createRequire(join(pkg, "package.json")).resolve("typescript/bin/tsc
 execFileSync(process.execPath, [tsc, "-p", join(pkg, "tsconfig.json")], { stdio: "inherit" });
 
 const { planMoments } = await import(pathToFileURL(join(pkg, "dist", "index.js")).href);
+const { buildCursorEvidenceFromTrack, captureRectAt, normalizeClick } = await import(
+  pathToFileURL(join(pkg, "dist", "generated", "keyMomentsCursorContext.js")).href
+);
+const { fuseMoments } = await import(pathToFileURL(join(pkg, "dist", "generated", "keyMomentsFusion.js")).href);
+const { LOCAL_SPOKEN_MOMENTS_MAX, LOCAL_GESTURE_MOMENTS_MAX, LOCAL_V2_MOMENTS_MAX } = await import(
+  pathToFileURL(join(pkg, "dist", "generated", "localMomentPlan.js")).href
+);
 
 const SELECTION = "bounded sample; full stream retained locally";
 
@@ -136,10 +149,9 @@ function utterance(start, ms, text) {
   }));
 }
 
-function input({ durationMs, transcript = [], interactions = [], clickElements = [], capture, captureTimeline }) {
+function input({ durationMs, transcript = [], interactions = [], clickElements = [], capture }) {
   const out = { schemaVersion: 2, durationMs, transcript, interactions, clickElements, interactionSelection: SELECTION };
   if (capture) out.capture = capture;
-  if (captureTimeline) out.captureTimeline = captureTimeline;
   return out;
 }
 
@@ -309,27 +321,8 @@ const cases = [];
       durationMs: 10_000,
       ...r.done(),
       capture: { x: 0, y: 0, width: 800, height: 600, output_width: 1600, output_height: 1200 },
-      captureTimeline,
     }),
-  });
-}
-
-// Fractional event times and the recording end can land on a different
-// viewport from the integer millisecond actually selected for a screenshot.
-{
-  const capture = { x: 0, y: 0, width: 200, height: 200 };
-  cases.push({
-    name: "moving-frame-boundaries",
-    description: "Both clicks use the origin at their rounded or clamped screenshot time.",
-    input: input({
-      durationMs: 5000,
-      interactions: [1999.6, 5000].map(time_ms => ({ kind: "down", button: 1, time_ms, x: 60, y: 40 })),
-      capture,
-      captureTimeline: [
-        { ...capture, time_ms: 2000, x: 20 },
-        { ...capture, time_ms: 5000, x: 400 },
-      ],
-    }),
+    captureTimeline,
   });
 }
 
@@ -566,13 +559,56 @@ const cases = [];
       durationMs: 4000,
       ...r.done(),
       capture: { x: 0, y: 0, width: 400, height: 400, output_width: 800, output_height: 800 },
-      captureTimeline,
     }),
+    captureTimeline,
   });
 }
 
 // ---------------------------------------------------------------------------
 // Running.
+
+/** planLocalMoments' rules-only path, with a capture timeline passed to the detector. */
+function rulesWithTimeline(inp, captureTimeline) {
+  const frameWidth = inp.capture?.output_width ?? null;
+  const frameHeight = inp.capture?.output_height ?? null;
+  const evidence = buildCursorEvidenceFromTrack(
+    { events: inp.interactions, click_elements: inp.clickElements, capture: inp.capture ?? null, capture_timeline: captureTimeline },
+    { durationMs: inp.durationMs, frameWidth, frameHeight, sourcePlatform: "mac" },
+  );
+  const coordsTrusted = evidence.captureRect !== null;
+  const fused = fuseMoments({
+    deixis: [],
+    clicks: evidence.clicks,
+    moves: evidence.moves,
+    hovers: evidence.hovers,
+    flares: evidence.flares,
+    strokes: evidence.penStrokes,
+    segments: inp.transcript.map((s) => ({ start: s.startMs / 1000, end: s.endMs / 1000, text: s.text })),
+    durationMs: inp.durationMs,
+    maxMoments: LOCAL_SPOKEN_MOMENTS_MAX,
+    maxAnnotationMoments: LOCAL_GESTURE_MOMENTS_MAX,
+    normalizeAt: coordsTrusted
+      ? (x, y, tMs) => normalizeClick(x, y, frameWidth, frameHeight, captureRectAt(evidence.captureRect, evidence.captureTimeline, tMs))
+      : (x, y) => ({ x, y }),
+  });
+  const moments = fused
+    .map((m) => {
+      const moment = {
+        timestamp_ms: Math.min(Math.round(m.tMs), inp.durationMs - 1),
+        frame_at_ms: Math.min(Math.round(m.frameAtMs), inp.durationMs - 1),
+        reason: m.caption.slice(0, 1000),
+        source: m.source === "deixis" ? "spoken" : m.source,
+      };
+      if (coordsTrusted && m.x != null && m.y != null) {
+        moment.x = m.x;
+        moment.y = m.y;
+      }
+      return moment;
+    })
+    .filter((m, i, all) => i === 0 || m.timestamp_ms !== all[i - 1].timestamp_ms)
+    .slice(0, LOCAL_V2_MOMENTS_MAX);
+  return { schemaVersion: 2, moments };
+}
 
 async function withFakeProvider(reply, fenced, fn) {
   const seen = { requests: 0 };
@@ -622,7 +658,19 @@ for (const c of cases) {
   const rules = await planMoments(c.input);
   if (rules.planner !== "rules") throw new Error(`${c.name}: rules-only run reported ${rules.planner}`);
 
-  const golden = { name: c.name, description: c.description, input: c.input, rules: { planner: "rules", moments: v2(rules.plan) } };
+  // The replica must match planMoments wherever both can run.
+  const replica = rulesWithTimeline(c.input, []);
+  if (JSON.stringify(wellFormed(replica.moments)) !== JSON.stringify(v2(rules.plan))) {
+    throw new Error(`${c.name}: rulesWithTimeline does not reproduce planMoments; fix the replica first`);
+  }
+
+  const golden = { name: c.name, description: c.description, input: c.input };
+  if (c.captureTimeline) {
+    golden.input = { ...c.input, captureTimeline: c.captureTimeline };
+    golden.rules = { planner: "rules", moments: wellFormed(rulesWithTimeline(c.input, c.captureTimeline).moments) };
+  } else {
+    golden.rules = { planner: "rules", moments: v2(rules.plan) };
+  }
 
   if (c.cues) {
     const reply = { moments: c.cues };

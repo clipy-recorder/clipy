@@ -222,6 +222,22 @@ describe("env vars override the file", () => {
 });
 
 describe("transcription presets", () => {
+  it.each(["openai", "groq", "deepgram", "assemblyai", "elevenlabs", "gemini", "revai"] as const)(
+    "gets the key for a saved %s provider from the environment without saving it",
+    (kind) => {
+      saveConfig({ transcription: { kind, model: "configured-model" } }, env);
+      const override = { ...env, CLIPY_TRANSCRIBE_API_KEY: "fixture-env-key" };
+      expect(loadConfig(override).transcription).toMatchObject({
+        kind: kind === "openai" || kind === "groq" ? "openai-compatible" : kind,
+        model: "configured-model",
+        apiKey: "fixture-env-key",
+      });
+      expect(explainConfig(override).transcription.apiKey).toBe("env:CLIPY_TRANSCRIBE_API_KEY");
+      expect(JSON.parse(readFileSync(file, "utf8")).transcription).toEqual({ kind, model: "configured-model" });
+      expect(errorOf(() => loadConfig(env)).message).toMatch(/needs an API key.*CLIPY_TRANSCRIBE_API_KEY/);
+    },
+  );
+
   it("maps OpenAI and Groq to their OpenAI-compatible endpoints", () => {
     const empty = { CLIPY_LOCAL_CONFIG: join(dir, "absent.json") };
     expect(loadConfig({ ...empty, CLIPY_TRANSCRIBE: "openai", CLIPY_TRANSCRIBE_API_KEY: "sk" }).transcription).toEqual({
@@ -570,6 +586,12 @@ describe("transcription.language", () => {
     expect(loadConfig({ ...env, CLIPY_TRANSCRIBE: "none" }).transcription).toStrictEqual({ kind: "none" });
   });
 
+  it("honors an explicit opt-out even when the shell has a language override", () => {
+    const override = { ...env, CLIPY_TRANSCRIBE: "none", CLIPY_TRANSCRIBE_LANGUAGE: "en-US" };
+    expect(loadConfig(override).transcription).toEqual({ kind: "none" });
+    expect(explainConfig(override).transcription.language).toBeNull();
+  });
+
   it.each(["zz", "en-US", "eng", "auto", "jw"])("rejects %s from either source and names the setting", (language) => {
     const error = errorOf(() => loadConfig({ ...env, CLIPY_TRANSCRIBE_LANGUAGE: language }));
     expect(error.message).toContain("transcription.language");
@@ -672,6 +694,16 @@ describe("a malformed file", () => {
     const error = errorOf(() => loadConfig(env));
     expect(error.message).toMatch(/not valid JSON at line 2, column 30\.$/);
     expect(error.message).not.toContain("deepgram");
+  });
+
+  it.each([
+    ["LF", "\n"],
+    ["CRLF", "\r\n"],
+    ["CR", "\r"],
+  ])("locates JSON errors with %s line endings", (_name, eol) => {
+    writeConfig(["{", '  "model": ,', "}"].join(eol));
+    const error = errorOf(() => loadConfig(env));
+    expect(error.message).toMatch(/not valid JSON at line 2, column 12\.$/);
   });
 
   it("names the bad field", () => {

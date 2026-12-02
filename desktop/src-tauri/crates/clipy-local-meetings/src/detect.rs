@@ -368,9 +368,93 @@ impl Detector {
     }
 }
 
+/// Record, chosen on a call's offer. The first recording to start after it
+/// is that call's, and only that recording is stopped when the call ends.
+#[derive(Debug, Default)]
+pub struct Accepted {
+    app: Option<&'static str>,
+    recording: Option<String>,
+}
+
+impl Accepted {
+    /// Record was chosen for `app_key`'s call.
+    pub fn accept(&mut self, app_key: &'static str) {
+        *self = Self {
+            app: Some(app_key),
+            recording: None,
+        };
+    }
+
+    /// Forget the answer, as when call detection is turned off.
+    pub fn clear(&mut self) {
+        *self = Self::default();
+    }
+
+    /// One look at the id of the recording in flight (`None` while nothing
+    /// records). Once the call's recording is over the answer is used up, so
+    /// a later recording is never stopped for the call.
+    pub fn observe(&mut self, recording: Option<&str>) {
+        match (self.recording.as_deref(), recording) {
+            (None, Some(id)) if self.app.is_some() => self.recording = Some(id.to_string()),
+            (Some(call), now) if now != Some(call) => self.clear(),
+            _ => {}
+        }
+    }
+
+    /// `app_key`'s call ended: whether to stop `recording`, the one in
+    /// flight. The answer is used up either way.
+    pub fn call_ended(&mut self, app_key: &str, recording: Option<&str>) -> bool {
+        let stop = self.app == Some(app_key)
+            && recording.is_some()
+            && self.recording.as_deref() == recording;
+        self.clear();
+        stop
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_call_s_recording_is_stopped_when_the_call_ends() {
+        let mut a = Accepted::default();
+        a.accept("zoom");
+        a.observe(None);
+        a.observe(Some("take-1"));
+        assert!(a.call_ended("zoom", Some("take-1")));
+        // Used up: the next call's end stops nothing.
+        a.observe(Some("take-2"));
+        assert!(!a.call_ended("zoom", Some("take-2")));
+    }
+
+    #[test]
+    fn a_recording_started_after_the_call_s_recording_is_never_stopped() {
+        let mut a = Accepted::default();
+        a.accept("zoom");
+        a.observe(Some("meeting"));
+        a.observe(None); // the meeting recording was stopped early
+        a.observe(Some("bug-repro"));
+        assert!(!a.call_ended("zoom", Some("bug-repro")));
+    }
+
+    #[test]
+    fn nothing_is_stopped_without_a_recording_for_that_call() {
+        let mut a = Accepted::default();
+        a.accept("zoom");
+        assert!(!a.call_ended("zoom", None));
+
+        a.accept("zoom");
+        a.observe(Some("take"));
+        assert!(!a.call_ended("teams", Some("take")));
+
+        // Detection turned off and on again, then a later call: the old
+        // answer does not carry over to a recording made in it.
+        a.accept("zoom");
+        a.clear();
+        a.observe(Some("later"));
+        assert!(!a.call_ended("zoom", Some("later")));
+    }
 
     #[test]
     fn identifies_bundle_ids_helpers_and_executables() {

@@ -51,7 +51,7 @@ sidecar event with `cursor_type` or `render_x` deserializes as is.
 | `interactions` | Sidecar events: `kind` (`move`, `down`, `up`, `scroll`, `key_down`, `key_up`, `annotation`), `time_ms`, optional `x`, `y`, `button`, `key_code`, `delta_x`, `delta_y`, `active`. |
 | `clickElements` | `[{time_ms, role, label}]`, the accessibility element under each click. |
 | `capture` | Optional `{x, y, width, height, output_width?, output_height?}` in event coordinates. Without it no moment has `x`/`y` and pen strokes cannot be placed. |
-| `captureTimeline` | Optional `[{time_ms, x, y, width, height}]` for a window-following take. The starting rectangle applies before the first change. |
+| `captureTimeline` | Optional `[{time_ms, x, y, width, height}]` for a window-following take. Not in the TypeScript input; empty gives exactly its output. |
 | `keycodeDialect` | `mac` (default, what the TypeScript local planner uses) or `dom` for Windows virtual-key codes (Control is 17). |
 
 `Input::validate()` applies the TypeScript input limits (at most 8000 events,
@@ -144,6 +144,7 @@ Known differences:
   `Unparseable` here and invalid output in TypeScript. Both are retried.
 - Invalid-output issue strings (`too_big@moments.0.timestamp_ms`) follow
   Zod's `code@path` shape but are not guaranteed to be Zod's exact codes.
-- `keycodeDialect` defaults to the Mac virtual key codes used by the TypeScript planner.
+- `captureTimeline` and `keycodeDialect` are additions; with their defaults
+  the output is the TypeScript output.
 - Only the v2 plan is produced (the TypeScript planner also has a v1
   projection for desktop builds from before September 2026).

@@ -82,6 +82,8 @@
       "dontAllow": "不允许"
     },
     "errors": {
+      "recordingFileMissing": "Clipy 找不到此录制文件。文件可能已被移动或删除。",
+      "revealRecordingFileFailed": "Clipy 无法显示录制文件。请重试。",
       "notSignedIn": "尚未登录",
       "offline": "你已离线。请连接互联网后重试。",
       "offlineRecover": "你已离线。请连接互联网后再次点击“恢复”。",

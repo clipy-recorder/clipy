@@ -100,6 +100,8 @@ export default function Viewer() {
   const openedAutomatically = useMemo(() => params.get("auto") === "1", [params]);
   const [recording, setRecording] = useState<LocalRecordingDto | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [revealError, setRevealError] = useState<string | null>(null);
+  const [revealing, setRevealing] = useState(false);
   const [position, setPosition] = useState(0);
   const [copied, setCopied] = useState(false);
   const [transcriptCopied, setTranscriptCopied] = useState(false);
@@ -346,6 +348,19 @@ export default function Viewer() {
     window.setTimeout(() => setCopied(false), 1500);
   };
 
+  const revealArec = async () => {
+    if (!recording || revealing) return;
+    setRevealing(true);
+    setRevealError(null);
+    try {
+      await revealLocalRecordingFile(recording.arecPath);
+    } catch (err) {
+      setRevealError(String(err));
+    } finally {
+      setRevealing(false);
+    }
+  };
+
   // One line per transcript line, with its timestamp, as shown in the list.
   const copyTranscript = async () => {
     if (lines.length === 0) return;
@@ -534,8 +549,10 @@ export default function Viewer() {
         </button>
         <button
           type="button"
-          onClick={() => void revealLocalRecordingFile(recording.arecPath).catch(() => {})}
-          className="rounded-full bg-row px-4 py-2 text-[13px] font-semibold hover:bg-row-hover"
+          onClick={() => void revealArec()}
+          disabled={revealing}
+          aria-describedby={revealError ? "recording-reveal-error" : undefined}
+          className="rounded-full bg-row px-4 py-2 text-[13px] font-semibold hover:bg-row-hover disabled:opacity-50"
         >
           {isWindows ? t("showInExplorer") : t("showInFinder")}
         </button>
@@ -589,6 +606,12 @@ export default function Viewer() {
           )}
         </div>
       </header>
+
+      <div id="recording-reveal-error" role="alert">
+        {revealError && (
+          <p className="border-b border-subtle px-6 py-2 text-[13px] text-status-error">{revealError}</p>
+        )}
+      </div>
 
       {openedAutomatically && autoOpen !== "dismissed" && (
         <div className="flex items-center gap-3 border-b border-subtle bg-note px-6 py-2 text-[12px] text-note-ink">

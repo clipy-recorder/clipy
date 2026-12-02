@@ -111,6 +111,21 @@ describe("Linux parsers", () => {
     expect(parseWindowProps('_NET_WM_NAME(UTF8_STRING) = "C:\\\\Users"\nWM_CLASS(STRING) = "wine", "Wine"')).toEqual({ title: "C:\\Users", app: "Wine" });
   });
 
+  it("ignores geometry and state words in the window title", () => {
+    const g = parseWindowGeometry(
+      'xwininfo: Window id: 0x1a00003 "Width: 12 Height: 6 Absolute upper-left X: 5000 Map State: IsViewable"\n' +
+        "  Absolute upper-left X:  10\n  Absolute upper-left Y:  20\n  Width: 800\n  Height: 600\n  Map State: IsUnMapped\n",
+    );
+    expect(g).toEqual({ x: 10, y: 20, width: 800, height: 600, viewable: false });
+  });
+
+  it("reads geometry when the title spoofs a viewable state", () => {
+    const g = parseWindowGeometry(
+      'xwininfo: Window id: 0x1 "Map State: IsViewable"\n  Absolute upper-left X:  0\n  Absolute upper-left Y:  0\n  Width: 640\n  Height: 480\n  Map State: IsViewable\n',
+    );
+    expect(g).toEqual({ x: 0, y: 0, width: 640, height: 480, viewable: true });
+  });
+
   // Output of xprop 1.2.6 for the same window title, run with LANG unset and
   // with LC_ALL=C.UTF-8. Without a UTF-8 locale xprop writes every byte of a
   // non-ASCII character as an octal escape.

@@ -7,8 +7,9 @@
 //!   most of the line. Without turns every call line is "Others".
 //! - Voices are numbered in the order they first speak in what is kept, and
 //!   a run of lines from one speaker with short pauses becomes one line.
-//! - A voice that introduces itself ("I'm Priya", "this is Ben") gets that
-//!   name as a suggestion, never applied by itself.
+//! - A voice that introduces itself ("I'm Priya", "I am Priya", "Hi, this is
+//!   Ben", "my name's Ana") gets that name as a suggestion, never applied by
+//!   itself.
 
 use std::collections::{HashMap, HashSet};
 
@@ -292,19 +293,43 @@ fn heard_name(id: &str, utterances: &[Utterance]) -> Option<String> {
     None
 }
 
+/// Words that may come before "this is Name" at the start of a line.
+const GREETINGS: &[&str] = &[
+    "hi",
+    "hello",
+    "hey",
+    "good",
+    "morning",
+    "afternoon",
+    "evening",
+    "everyone",
+    "everybody",
+    "all",
+    "folks",
+    "there",
+];
+
 fn introduced_name(text: &str) -> Option<String> {
+    // Transcribers write the apostrophe either way: "I'm" or "I’m".
+    let text = text.replace('\u{2019}', "'");
     let tokens: Vec<&str> = text
         .split_whitespace()
         .map(|t| t.trim_matches(|c: char| !c.is_alphanumeric() && c != '\''))
         .filter(|t| !t.is_empty())
         .collect();
     let lower: Vec<String> = tokens.iter().map(|t| t.to_lowercase()).collect();
+    // "this is" opens the line, or follows only a greeting ("Hi, this is").
+    let opens_line = |i: usize| lower[..i].iter().all(|w| GREETINGS.contains(&w.as_str()));
     for i in 0..tokens.len() {
-        let after = if lower[i] == "i'm" || lower[i] == "im" {
+        let after = if lower[i] == "i'm"
+            || lower[i] == "im"
+            || (lower[i] == "name's" && i > 0 && lower[i - 1] == "my")
+        {
             Some(i + 1)
-        } else if lower.get(i + 1).is_some_and(|w| w == "is")
-            && ((lower[i] == "name" && i > 0 && lower[i - 1] == "my")
-                || (lower[i] == "this" && i == 0))
+        } else if (lower[i] == "i" && lower.get(i + 1).is_some_and(|w| w == "am"))
+            || (lower.get(i + 1).is_some_and(|w| w == "is")
+                && ((lower[i] == "name" && i > 0 && lower[i - 1] == "my")
+                    || (lower[i] == "this" && opens_line(i))))
         {
             Some(i + 2)
         } else {
@@ -507,6 +532,25 @@ mod tests {
         assert_eq!(introduced_name("my name is Theo.").as_deref(), Some("Theo"));
         assert_eq!(introduced_name("I'm Going to share my screen"), None);
         assert_eq!(introduced_name("this is the plan"), None);
+    }
+
+    #[test]
+    fn introductions_in_other_common_forms_are_heard() {
+        for line in [
+            "Hi, I\u{2019}m Elena.",
+            "Hi, I am Elena.",
+            "Hi, this is Elena.",
+            "Good morning everyone, this is Elena.",
+            "Hello all, my name\u{2019}s Elena.",
+            "my name's Elena",
+        ] {
+            assert_eq!(introduced_name(line).as_deref(), Some("Elena"), "{line:?}");
+        }
+        // Not introductions.
+        assert_eq!(introduced_name("I think this is Python."), None);
+        assert_eq!(introduced_name("So this is Monday's plan."), None);
+        assert_eq!(introduced_name("I am Sorry about that."), None);
+        assert_eq!(introduced_name("I am going to share."), None);
     }
 
     #[test]

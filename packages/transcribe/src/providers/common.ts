@@ -315,7 +315,7 @@ export function languageCode(raw: string | null | undefined): string | undefined
   if (typeof raw !== "string") return undefined;
   const value = raw.trim().toLowerCase();
   if (!value) return undefined;
-  const named = NAME_TO_CODE[value];
+  const named = Object.hasOwn(NAME_TO_CODE, value) ? NAME_TO_CODE[value] : undefined;
   if (named) return named;
   // The language subtag of a regional or script tag: en_us, en-US, zh-Hant-TW.
   const base = value.split(/[-_]/)[0];

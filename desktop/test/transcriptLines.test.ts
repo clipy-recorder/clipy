@@ -35,11 +35,21 @@ describe("groupTranscriptLines", () => {
   it.each([
     ["Latin", "a".repeat(88), "b", " b"],
     ["CJK", "漢".repeat(44), "字", "字"],
-  ])("wraps %s text only when the joined width exceeds 90", (_script, prefix, word, suffix) => {
-    const next = segment(200, 300, word);
-    expect(groupTranscriptLines([segment(0, 100, prefix), segment(100, 200, word), next]))
-      .toEqual([segment(0, 200, prefix + suffix), next]);
-  });
+    ["Korean", "안".repeat(43), "안", " 안"],
+    ["Thai", "ก".repeat(89), "ก", "ก"],
+  ])(
+    "wraps %s text only when the joined width exceeds 90",
+    (_script, prefix, word, suffix) => {
+      const next = segment(200, 300, word);
+      expect(
+        groupTranscriptLines([
+          segment(0, 100, prefix),
+          segment(100, 200, word),
+          next,
+        ]),
+      ).toEqual([segment(0, 200, prefix + suffix), next]);
+    },
+  );
 
   it("joins mixed-script seams and retains spaces between Korean words", () => {
     const words = ["Open", "設定", "panel", "메뉴", "열기"].map((text, i) => segment(i * 100, (i + 1) * 100, text));

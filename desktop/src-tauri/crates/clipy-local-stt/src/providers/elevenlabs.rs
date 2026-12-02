@@ -3,9 +3,9 @@
 use reqwest::blocking::multipart::Form;
 use serde::Deserialize;
 
-use super::http::{client, file_part, request_json};
+use super::http::{client, file_part, request_json_retrying};
 use super::{engine_name, whole_piece_segment, AudioInput};
-use crate::chunking::{group_words_into_segments, to_timeline_within, TimedWord};
+use crate::chunking::{group_words_for_language, to_timeline_within, TimedWord};
 use crate::error::{ProviderError, Result};
 use crate::util::join_url;
 use crate::Transcript;
@@ -39,23 +39,33 @@ pub(crate) fn transcribe(
     let model = model
         .filter(|m| !m.is_empty())
         .unwrap_or(ELEVENLABS_DEFAULT_MODEL);
-    let form = Form::new()
-        .text("model_id", model.to_string())
-        .part(
-            "file",
-            file_part(input.wav(), "audio.wav", "audio/wav", input.cancel)?,
-        )
-        .text("timestamps_granularity", "word")
-        .text("tag_audio_events", "false");
-    let req = client()?
-        .post(join_url(
-            base_url.unwrap_or(ELEVENLABS_BASE_URL),
-            "v1/speech-to-text",
-        ))
-        .header("xi-api-key", api_key)
-        .multipart(form);
-    let parsed: Answer = serde_json::from_value(request_json(PROVIDER, req, input.cancel)?)
+    let http = client()?;
+    let answer = request_json_retrying(PROVIDER, input.cancel, || {
+        let form = Form::new()
+            .text("model_id", model.to_string())
+            .part(
+                "file",
+                file_part(input.wav(), "audio.wav", "audio/wav", input.cancel)?,
+            )
+            .text("timestamps_granularity", "word")
+            .text("tag_audio_events", "false");
+        Ok(http
+            .post(join_url(
+                base_url.unwrap_or(ELEVENLABS_BASE_URL),
+                "v1/speech-to-text",
+            ))
+            .header("xi-api-key", api_key)
+            .multipart(form))
+    })?;
+    let parsed: Answer = serde_json::from_value(answer)
         .map_err(|_| ProviderError::new(PROVIDER, Some(200), Some("unexpected answer shape")))?;
+    // A transcript has its text or its words (even when empty). An answer with
+    // neither, such as a gateway's error object, is not "no speech".
+    if parsed.text.is_none() && parsed.words.is_none() {
+        return Err(
+            ProviderError::new(PROVIDER, Some(200), Some("unexpected answer shape")).into(),
+        );
+    }
     // Words come with "spacing" and optional "audio_event" entries; keep timed
     // non-empty words and fall back to top-level text if none survive.
     let words: Vec<TimedWord> = parsed
@@ -78,7 +88,14 @@ pub(crate) fn transcribe(
         })
         .collect();
     let duration_sec = input.duration_sec();
-    let mut segments = to_timeline_within(group_words_into_segments(&words, " "), duration_sec);
+    let mut segments = to_timeline_within(
+        group_words_for_language(
+            &words,
+            parsed.language_code.as_deref(),
+            parsed.text.as_deref(),
+        ),
+        duration_sec,
+    );
     if segments.is_empty() {
         segments = to_timeline_within(
             whole_piece_segment(parsed.text.as_deref().unwrap_or(""), duration_sec),
@@ -164,6 +181,36 @@ mod tests {
                 start_ms: 0,
                 end_ms: 1500,
                 text: "Fallback words".into(),
+            }]
+        );
+    }
+
+    #[test]
+    fn joins_japanese_words_without_spaces() {
+        // Scribe sends Japanese as timed words with no spacing entries.
+        let server = TestServer::start(|_req| {
+            Reply::json(
+                200,
+                json!({
+                    "language_code": "jpn",
+                    "text": "画面を開いてください。",
+                    "words": [
+                        {"text": "画面", "type": "word", "start": 0.0, "end": 0.4},
+                        {"text": "を", "type": "word", "start": 0.4, "end": 0.5},
+                        {"text": "開いて", "type": "word", "start": 0.5, "end": 0.9},
+                        {"text": "ください。", "type": "word", "start": 0.9, "end": 1.4}
+                    ]
+                }),
+            )
+        });
+        let t = run(&server, 2.0);
+        assert_eq!(t.language.as_deref(), Some("ja"));
+        assert_eq!(
+            t.segments,
+            vec![Segment {
+                start_ms: 0,
+                end_ms: 1400,
+                text: "画面を開いてください。".into(),
             }]
         );
     }

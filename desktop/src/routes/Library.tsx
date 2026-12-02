@@ -112,12 +112,14 @@ function useSelectedId(onExternal: () => void): [string | null, (id: string) => 
   return [id, setId];
 }
 
-function useRows(): { rows: LocalLibraryRowDto[] | null; error: string | null; refresh: () => void } {
+export function useRows(): { rows: LocalLibraryRowDto[] | null; error: string | null; refresh: () => void } {
   const [rows, setRows] = useState<LocalLibraryRowDto[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const seq = useRef(0);
+  const scanning = useRef(false);
   const refresh = useCallback(() => {
     const mine = ++seq.current;
+    scanning.current = true;
     listLocalLibrary()
       .then((next) => {
         if (mine !== seq.current) return;
@@ -126,11 +128,18 @@ function useRows(): { rows: LocalLibraryRowDto[] | null; error: string | null; r
       })
       .catch((err) => {
         if (mine === seq.current) setError(String(err));
+      })
+      .finally(() => {
+        if (mine === seq.current) scanning.current = false;
       });
   }, []);
   useEffect(() => {
     refresh();
-    const timer = window.setInterval(refresh, POLL_MS);
+    const timer = window.setInterval(() => {
+      // A slow scan still needs to finish to populate the library. Another poll
+      // would supersede it before its response can be applied.
+      if (!scanning.current) refresh();
+    }, POLL_MS);
     window.addEventListener("focus", refresh);
     return () => {
       window.clearInterval(timer);
@@ -244,11 +253,12 @@ export default function Library() {
 
 type Formatter = ReturnType<typeof useFormatter>;
 
-function dayLabel(t: ReturnType<typeof useTranslations<"desktop.library">>, format: Formatter, ms: number): string {
+export function dayLabel(t: ReturnType<typeof useTranslations<"desktop.library">>, format: Formatter, ms: number): string {
   const start = new Date();
   start.setHours(0, 0, 0, 0);
   if (ms >= start.getTime()) return t("today");
-  if (ms >= start.getTime() - DAY_MS) return t("yesterday");
+  const yesterday = new Date(start.getFullYear(), start.getMonth(), start.getDate() - 1);
+  if (ms >= yesterday.getTime()) return t("yesterday");
   return format.dateTime(new Date(ms), { weekday: "long", month: "long", day: "numeric" });
 }
 
@@ -599,7 +609,7 @@ function RecordingDetail({ row, onChanged }: { row: LocalLibraryRowDto; onChange
           {revealLabel}
         </ActionButton>
         <div className="ml-auto flex items-center gap-1">
-          {status === "failed" && (
+          {(status === "failed" || row.transcriptRetry) && (
             <ActionButton icon="bulb" onClick={() => void act("retry_local_recording", { id: row.id })}>{t("actions.retry")}</ActionButton>
           )}
           <IconButton

@@ -271,7 +271,7 @@ The result contains:
 - `captureTimeline`: Optional X11 window origin changes. Each `{time_ms, x, y, width, height}` applies from that millisecond on the interaction clock. Positions are root-screen pixels. Each resumed segment starts at the preceding segments’ measured video length. A move during a pause takes effect when recording resumes. The viewport keeps its original dimensions when the window grows, including across a pause. Display captures and stationary windows normally omit this field.
 - `warnings`: Recording warnings.
 
-Pass `capture: result.geometry ?? undefined` and `captureTimeline: result.captureTimeline` to `planMoments`. The initial geometry applies until the first observed change. Timeline timestamps must increase and lie within the recording. The sampler stores changes only, with room for every 50 ms poll in the planner's maximum 12-hour input. If a longer session exceeds that capacity, capture keeps the recorded changes and warns from the first missing observation.
+To locate a global pointer event in the video, subtract the most recent viewport origin at or before the event time. The initial geometry applies until the first observed change. Timeline timestamps must increase and lie within the recording. The sampler stores changes only, with room for every 50 ms poll in the planner's maximum 12-hour input. If a longer session exceeds that capacity, capture keeps the recorded changes and warns from the first missing observation.
 
 ### 4. startVirtualDisplay()
 

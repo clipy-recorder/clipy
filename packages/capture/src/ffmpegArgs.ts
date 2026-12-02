@@ -268,6 +268,10 @@ export function buildFfmpegArgs(plan: CapturePlan): string[] {
   if (audioMap) args.push("-map", audioMap);
   args.push("-vf", videoFilter(plan.video.backend));
   args.push(...encoderArgs(plan.encoder, plan.fps, plan.quality));
+  // Pin the output rate. Without it ffmpeg keeps whatever rate it detects at
+  // start-up, so one pause/resume session can end up with segments at different
+  // rates and time bases, which the stream-copy join cannot concatenate (#845).
+  args.push("-r", String(plan.fps));
   if (audioMap) args.push("-c:a", "aac", "-b:a", "128k", "-ac", "2");
   if (plan.maxSeconds !== undefined && plan.maxSeconds > 0) args.push("-t", String(plan.maxSeconds));
   // A still screen compresses to almost nothing, so without flushing the

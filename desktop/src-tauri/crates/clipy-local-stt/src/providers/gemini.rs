@@ -6,7 +6,7 @@
 use base64::Engine as _;
 use serde_json::{json, Value};
 
-use super::http::{client, request_json};
+use super::http::{client, request_json_retrying};
 use super::{engine_name, run_in_pieces, AudioInput, PieceOutput};
 use crate::chunking::RelativeSegment;
 use crate::error::{ProviderError, Result};
@@ -97,10 +97,21 @@ pub(crate) fn parse_transcript(v: &Value) -> Option<(Option<String>, Vec<Relativ
 
 /// Pull the JSON object out of a reply, tolerating a ```json fence.
 fn parse_reply(text: &str) -> Option<Value> {
+    // Plain JSON, which responseMimeType asks for, is read as it is: a ``` in
+    // one of its strings (a spoken "three backticks") is text, not a fence.
+    // stripCodeFence in packages/moments follows the same rule.
+    let trimmed = text.trim();
+    if trimmed.starts_with(['{', '[']) {
+        return serde_json::from_str(trimmed).ok();
+    }
     let body = match text.find("```") {
         Some(open) => {
             let after = &text[open + 3..];
-            let after = after.strip_prefix("json").unwrap_or(after);
+            // The tag in any case, as the TS port reads it (```JSON).
+            let after = match after.get(..4) {
+                Some(tag) if tag.eq_ignore_ascii_case("json") => &after[4..],
+                _ => after,
+            };
             match after.find("```") {
                 Some(close) => &after[..close],
                 None => text,
@@ -137,12 +148,14 @@ pub(crate) fn transcribe(
             }],
             "generationConfig": { "temperature": 0, "responseMimeType": "application/json", "responseSchema": response_schema() }
         });
-        let req = http
-            .post(&url)
-            .header("x-goog-api-key", api_key)
-            .header("Content-Type", "application/json")
-            .body(body.to_string());
-        let raw = request_json(PROVIDER, req, input.cancel)?;
+        let body = body.to_string();
+        let raw = request_json_retrying(PROVIDER, input.cancel, || {
+            Ok(http
+                .post(&url)
+                .header("x-goog-api-key", api_key)
+                .header("Content-Type", "application/json")
+                .body(body.clone()))
+        })?;
         let text: String = raw
             .pointer("/candidates/0/content/parts")
             .and_then(Value::as_array)
@@ -240,5 +253,38 @@ mod tests {
         assert!(parse_transcript(&json!({"segments": [{"start": 0, "text": "x"}]})).is_none());
         assert!(parse_transcript(&json!({"language": 3, "segments": []})).is_none());
         assert!(parse_reply("not json").is_none());
+    }
+
+    fn first_text(reply: &str) -> Option<String> {
+        let (_, segs) = parse_transcript(&parse_reply(reply)?)?;
+        Some(segs.first()?.text.clone())
+    }
+
+    #[test]
+    fn backticks_inside_a_plain_json_answer_are_text_not_a_fence() {
+        // A screen recording of someone writing Markdown: Gemini writes the
+        // spoken "three backticks" as ``` in the transcript.
+        let said = "type ``` then the language, and close it with ``` again";
+        let reply =
+            json!({ "language": "en", "segments": [{ "start": 0, "end": 3, "text": said }] });
+        assert_eq!(first_text(&reply.to_string()).as_deref(), Some(said));
+        assert_eq!(first_text(&format!("\n  {reply}\n")).as_deref(), Some(said));
+    }
+
+    #[test]
+    fn a_fence_is_read_whatever_the_case_of_its_json_tag() {
+        let body = r#"{"segments": [{"start": 0, "end": 1, "text": "hi"}]}"#;
+        for fence in ["```json", "```JSON", "```Json", "```"] {
+            assert_eq!(
+                first_text(&format!("{fence}\n{body}\n```")).as_deref(),
+                Some("hi"),
+                "{fence}"
+            );
+        }
+        // Prose around a fence still works.
+        assert_eq!(
+            first_text(&format!("Here it is:\n```json\n{body}\n```\nDone.")).as_deref(),
+            Some("hi")
+        );
     }
 }

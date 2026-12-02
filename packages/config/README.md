@@ -56,6 +56,10 @@ Settings come from the JSON file at `configPath()`, and non-empty environment va
 | `CLIPY_TRANSCRIBE_BASE_URL` | `transcription.baseUrl` (OpenAI-compatible only) |
 | `CLIPY_LOCAL_CONFIG` | the file's path |
 
+For hosted transcription, you can save the provider and model in the file and
+set `CLIPY_TRANSCRIBE_API_KEY` separately. A key is still required at runtime
+for a preset or a keyed provider.
+
 `explainConfig().transcription.language` is `"file"` or
 `"env:CLIPY_TRANSCRIBE_LANGUAGE"` when a language is selected. It is `null`
 when the engine uses its own default or transcription is disabled.

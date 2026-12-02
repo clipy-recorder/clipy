@@ -21,15 +21,19 @@ export type NotesBlock =
       done: boolean;
     };
 
+// The `s` flag on the patterns below: without it `.` stops at U+2028 and
+// U+2029, which JavaScript counts as line ends but Rust's `lines()` does not,
+// so an item holding one lost its checkbox (#913).
+
 /** The same list markers as `bullet` in notes.rs: "- ", "* ", "• ", "1. ". */
 function bulletText(line: string): string | null {
-  const match = /^(?:[-*•] |\d+\. )(.*)$/.exec(line.trimStart());
+  const match = /^(?:[-*•] |\d+\. )(.*)$/s.exec(line.trimStart());
   return match ? match[1].trim() : null;
 }
 
 /** The same checkboxes as `strip_checkbox` in notes.rs. */
 function withoutCheckbox(text: string): string {
-  const match = /^\[[ xX]\] (.*)$/.exec(text);
+  const match = /^\[[ xX]\] (.*)$/s.exec(text);
   return match ? match[1].trim() : text;
 }
 

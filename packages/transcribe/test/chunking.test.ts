@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  MAX_CHUNK_PIECES,
   groupTokensIntoSegments,
   groupWordsForLanguage,
   groupWordsIntoSegments,
@@ -19,6 +20,8 @@ import { LOCAL_CHUNKING } from "../src/local.js";
 function assertTiles(plan: ChunkPlan[], total: number, maxSec: number) {
   expect(plan.length).toBeGreaterThan(0);
   for (const p of plan) {
+    expect(p.extractDurSec).toBeGreaterThan(0);
+    expect(p.keepEndSec).toBeGreaterThan(p.keepStartSec);
     expect(p.extractDurSec).toBeLessThanOrEqual(maxSec + 1e-9);
     expect(p.extractStartSec).toBeGreaterThanOrEqual(0);
     expect(p.extractStartSec + p.extractDurSec).toBeLessThanOrEqual(total + 1e-9);
@@ -127,6 +130,82 @@ describe("planChunks", () => {
   it("rejects a non-positive target instead of looping forever", () => {
     expect(() => planChunks([], 200, { ...parakeet, targetSec: 0 })).toThrow("chunk target must be a positive finite number");
     expect(() => planChunks([], 200, { ...parakeet, targetSec: -1 })).toThrow("chunk target must be a positive finite number");
+  });
+
+  it.each([0, -1, NaN, Infinity, -Infinity])("rejects invalid target %s even for a short recording", (targetSec) => {
+    expect(() => planChunks([], 1, { ...parakeet, targetSec })).toThrow("chunk target must be a positive finite number");
+  });
+
+  it.each([-1, NaN, Infinity, -Infinity])("rejects invalid recording duration %s", (totalSec) => {
+    expect(() => planChunks([], totalSec, parakeet)).toThrow("totalSec must be a non-negative finite number");
+  });
+
+  it.each([0, -1, NaN, Infinity, -Infinity])("rejects invalid maximum length %s", (maxSec) => {
+    expect(() => planChunks([], 400, { ...parakeet, maxSec })).toThrow("maxSec must be a positive finite number");
+  });
+
+  for (const field of ["overlapSec", "minSec"] as const) {
+    it.each([-1, NaN, Infinity, -Infinity])(`rejects invalid ${field} %s`, (value) => {
+      for (const totalSec of [1, 400]) {
+        expect(() => planChunks([], totalSec, { ...parakeet, [field]: value })).toThrow(`${field} must be a non-negative finite number`);
+      }
+    });
+  }
+
+  it("rejects overlap that leaves no room for an inner piece", () => {
+    for (const overlapSec of [90, 100]) {
+      expect(() => planChunks([], 400, { ...parakeet, overlapSec })).toThrow("chunk overlap leaves no room for audio");
+    }
+  });
+
+  it("moves past a previous silence when minimum spacing is zero", () => {
+    const plan = planChunks([{ startSec: 127, endSec: 129 }], 400, { ...parakeet, minSec: 0 });
+    assertTiles(plan, 400, parakeet.maxSec);
+    expect(plan.map((p) => p.keepEndSec)).toEqual([128, 258, Infinity]);
+    expect(plan[0].hardCut).toBe(false);
+    expect(plan[1].hardCut).toBe(true);
+  });
+
+  it("still chooses a later silence after excluding the previous cut", () => {
+    const plan = planChunks(
+      [{ startSec: 9, endSec: 11 }, { startSec: 9, endSec: 11 }, { startSec: 24, endSec: 26 }],
+      60,
+      { targetSec: 1, maxSec: 20, overlapSec: 0, minSec: 0 },
+    );
+    assertTiles(plan, 60, 20);
+    expect(plan[0].keepEndSec).toBe(10);
+    expect(plan[1].keepEndSec).toBe(25);
+    expect(plan[1].hardCut).toBe(false);
+  });
+
+  it("rejects tiny targets before they exhaust memory", () => {
+    expect(() => planChunks([], 3600, { ...parakeet, targetSec: 0.001 })).toThrow(`chunk plan exceeds ${MAX_CHUNK_PIECES} pieces`);
+  });
+
+  it("allows exactly the piece limit and rejects one more without returning a partial plan", () => {
+    const opts = { targetSec: 1, maxSec: 1, overlapSec: 0, minSec: 0 };
+    const plan = planChunks([], MAX_CHUNK_PIECES, opts);
+    expect(plan).toHaveLength(MAX_CHUNK_PIECES);
+    expect(plan[plan.length - 1]).toMatchObject({ extractStartSec: MAX_CHUNK_PIECES - 1, extractDurSec: 1, keepEndSec: Infinity });
+    expect(() => planChunks([], MAX_CHUNK_PIECES + 1, opts)).toThrow("chunk plan exceeds");
+  });
+
+  it("limits actual cuts rather than rejecting a tiny target that usable silences avoid", () => {
+    const plan = planChunks(
+      [{ startSec: 129, endSec: 131 }, { startSec: 259, endSec: 261 }],
+      400,
+      { ...parakeet, targetSec: 0.001 },
+    );
+    assertTiles(plan, 400, parakeet.maxSec);
+    expect(plan.map((p) => p.keepEndSec)).toEqual([130, 260, Infinity]);
+  });
+
+  it("rejects a cut when a positive target rounds back to the current timestamp", () => {
+    expect(() => planChunks(
+      [{ startSec: 1e16 - 2, endSec: 1e16 + 2 }],
+      4e16,
+      { targetSec: 1, maxSec: 2e16, overlapSec: 0, minSec: 0 },
+    )).toThrow("chunk settings cannot advance the cut");
   });
 
   it("cuts inside the silence nearest the target", () => {
@@ -526,6 +605,39 @@ describe("grouping", () => {
     ]);
   });
 
+  it("preserves the end time of a word that extends beyond the last word", () => {
+    const words = [
+      { start: 0, end: 2.4, text: "Save" },
+      { start: 0.5, end: 0.8, text: "it" },
+    ];
+
+    expect(toTimeline(groupWordsIntoSegments(words))).toEqual([
+      {
+        startMs: 0,
+        endMs: 2400,
+        text: "Save it",
+        words: [
+          { startMs: 0, endMs: 2400, text: "Save" },
+          { startMs: 500, endMs: 800, text: "it" },
+        ],
+      },
+    ]);
+  });
+
+  it("separates a real pause from a gap already covered by an overlapping word", () => {
+    const words = [
+      { start: 0, end: 2.4, text: "Save" },
+      { start: 0.5, end: 0.8, text: "it" },
+      { start: 2.6, end: 2.8, text: "now" },
+      { start: 4, end: 4.2, text: "Done" },
+    ];
+
+    expect(groupWordsIntoSegments(words).map(({ start, end, text }) => ({ start, end, text }))).toEqual([
+      { start: 0, end: 2.8, text: "Save it now" },
+      { start: 4, end: 4.2, text: "Done" },
+    ]);
+  });
+
   it("keeps the space before a word that starts with a dot, such as a file name", () => {
     const at = (text: string, start: number) => ({ start, end: start + 0.3, text });
     const text = (words: string[]) => groupWordsIntoSegments(words.map((w, i) => at(w, i * 0.3)))[0].text;
@@ -620,6 +732,235 @@ describe("grouping", () => {
       { start: 3.1, end: 3.5, text: "Next" },
     ];
     expect(groupWordsIntoSegments(words).map((segment) => segment.text)).toEqual([text, "Next"]);
+  });
+
+  it("keeps standalone punctuation emitted after a pause with its sentence", () => {
+    const segs = groupWordsIntoSegments([
+      { start: 1, end: 1.3, text: "Done" },
+      { start: 2.5, end: 2.5, text: "." },
+      { start: 2.6, end: 2.9, text: "Next" },
+    ]);
+    expect(segs).toEqual([
+      { start: 1, end: 1.3, text: "Done.", words: [{ start: 1, end: 1.3, text: "Done." }] },
+      { start: 2.6, end: 2.9, text: "Next", words: [{ start: 2.6, end: 2.9, text: "Next" }] },
+    ]);
+
+    expect(
+      groupWordsIntoSegments([
+        { start: 1, end: 1.3, text: "Done" },
+        { start: 2.5, end: 2.5, text: "." },
+      ]),
+    ).toEqual([{ start: 1, end: 1.3, text: "Done.", words: [{ start: 1, end: 1.3, text: "Done." }] }]);
+  });
+
+  it("keeps chained closing punctuation and ellipsis after a pause or long run", () => {
+    expect(
+      groupWordsIntoSegments([
+        { start: 0, end: 3.5, text: "Done" },
+        { start: 5.0, end: 5.0, text: "." },
+        { start: 5.0, end: 5.0, text: "”" },
+        { start: 5.1, end: 5.4, text: "Next" },
+      ]),
+    ).toEqual([
+      { start: 0, end: 3.5, text: "Done.”", words: [{ start: 0, end: 3.5, text: "Done.”" }] },
+      { start: 5.1, end: 5.4, text: "Next", words: [{ start: 5.1, end: 5.4, text: "Next" }] },
+    ]);
+
+    expect(
+      groupWordsIntoSegments([
+        { start: 0, end: 18, text: "Wait" },
+        { start: 18.2, end: 18.2, text: "…" },
+        { start: 18.3, end: 18.6, text: "Next" },
+      ]),
+    ).toEqual([
+      { start: 0, end: 18, text: "Wait…", words: [{ start: 0, end: 18, text: "Wait…" }] },
+      { start: 18.3, end: 18.6, text: "Next", words: [{ start: 18.3, end: 18.6, text: "Next" }] },
+    ]);
+  });
+
+  it("keeps standalone punctuation with the preceding speaker across speaker changes", () => {
+    expect(
+      groupWordsIntoSegments([
+        { start: 0, end: 0.6, text: "Hello", speaker: "A" },
+        { start: 0.7, end: 0.7, text: "?", speaker: "B" },
+        { start: 0.8, end: 1.2, text: "Hi", speaker: "B" },
+      ]),
+    ).toEqual([
+      { start: 0, end: 0.6, text: "Hello?", speaker: "A", words: [{ start: 0, end: 0.6, text: "Hello?" }] },
+      { start: 0.8, end: 1.2, text: "Hi", speaker: "B", words: [{ start: 0.8, end: 1.2, text: "Hi" }] },
+    ]);
+
+    // Speaker omitted on punctuation within gap, vs speaker changed.
+    // Wait: when w.speaker !== curSpeaker ("A" vs undefined), we still do not split,
+    // and we do not stretch speaker A's end time with an unlabeled/other-speaker token.
+    expect(
+      groupWordsIntoSegments([
+        { start: 0, end: 0.6, text: "Hello", speaker: "A" },
+        { start: 0.7, end: 0.7, text: "?" },
+        { start: 0.8, end: 1.2, text: "Hi", speaker: "B" },
+      ]),
+    ).toEqual([
+      { start: 0, end: 0.6, text: "Hello?", speaker: "A", words: [{ start: 0, end: 0.6, text: "Hello?" }] },
+      { start: 0.8, end: 1.2, text: "Hi", speaker: "B", words: [{ start: 0.8, end: 1.2, text: "Hi" }] },
+    ]);
+  });
+
+  it("still starts a new segment after a pause for dot-prefixed words with letters", () => {
+    expect(
+      groupWordsIntoSegments([
+        { start: 0, end: 0.5, text: "Open" },
+        { start: 2.0, end: 2.5, text: ".env" },
+      ]),
+    ).toEqual([
+      { start: 0, end: 0.5, text: "Open", words: [{ start: 0, end: 0.5, text: "Open" }] },
+      { start: 2.0, end: 2.5, text: ".env", words: [{ start: 2.0, end: 2.5, text: ".env" }] },
+    ]);
+  });
+
+  it("handles leading standalone punctuation without crashing", () => {
+    expect(
+      groupWordsIntoSegments([
+        { start: 0.2, end: 0.2, text: "." },
+        { start: 0.3, end: 0.7, text: "Hello" },
+      ]),
+    ).toEqual([
+      {
+        start: 0.2,
+        end: 0.7,
+        text: ". Hello",
+        words: [
+          { start: 0.2, end: 0.2, text: "." },
+          { start: 0.3, end: 0.7, text: "Hello" },
+        ],
+      },
+    ]);
+  });
+
+  it("does not pull opening punctuation after a pause onto the previous sentence", () => {
+    expect(
+      groupWordsIntoSegments([
+        { start: 1.0, end: 1.3, text: "Wait" },
+        { start: 2.5, end: 2.5, text: "(" },
+        { start: 2.5, end: 2.9, text: "aside)" },
+      ]),
+    ).toEqual([
+      { start: 1.0, end: 1.3, text: "Wait", words: [{ start: 1.0, end: 1.3, text: "Wait" }] },
+      {
+        start: 2.5,
+        end: 2.9,
+        text: "( aside)",
+        words: [
+          { start: 2.5, end: 2.5, text: "(" },
+          { start: 2.5, end: 2.9, text: "aside)" },
+        ],
+      },
+    ]);
+  });
+
+  it("handles unspaced joiner, whitespace tokens, boundaries, and multiple punctuation tokens", () => {
+    // Unspaced (CJK) with post-pause full stop and closing quote
+    expect(
+      groupWordsIntoSegments(
+        [
+          { start: 0, end: 3.2, text: "終わり" },
+          { start: 4.5, end: 4.5, text: "。" },
+          { start: 4.5, end: 4.5, text: "」" },
+          { start: 4.6, end: 5.0, text: "次" },
+        ],
+        "",
+      ),
+    ).toEqual([
+      { start: 0, end: 3.2, text: "終わり。」", words: [{ start: 0, end: 3.2, text: "終わり。」" }] },
+      { start: 4.6, end: 5.0, text: "次", words: [{ start: 4.6, end: 5.0, text: "次" }] },
+    ]);
+
+    // Blank whitespace tokens interleaved and exact SEGMENT_GAP_SEC (0.8) vs > 0.8
+    expect(
+      groupWordsIntoSegments([
+        { start: 0, end: 0.5, text: "One" },
+        { start: 0.6, end: 0.6, text: "   " },
+        { start: 1.3, end: 1.35, text: "," },
+        { start: 1.4, end: 1.8, text: "two" },
+        { start: 2.61, end: 2.61, text: "!" },
+        { start: 2.65, end: 2.65, text: "?" },
+      ]),
+    ).toEqual([
+      {
+        start: 0,
+        end: 1.8,
+        text: "One, two!?",
+        words: [
+          { start: 0, end: 0.5, text: "One" },
+          { start: 1.3, end: 1.35, text: "," },
+          { start: 1.4, end: 1.8, text: "two!?" },
+        ],
+      },
+    ]);
+
+    // Contiguous zero-duration punctuation within gap, max length, and speaker
+    // stays attached in the same segment.
+    expect(
+      groupWordsIntoSegments([
+        { start: 0, end: 1.0, text: "Ok" },
+        { start: 1.2, end: 1.2, text: "." },
+      ]),
+    ).toEqual([
+      {
+        start: 0,
+        end: 1.2,
+        text: "Ok.",
+        words: [
+          { start: 0, end: 1.0, text: "Ok" },
+          { start: 1.2, end: 1.2, text: "." },
+        ],
+      },
+    ]);
+  });
+
+  it("preserves text, monotonicity, and punctuation attachment across randomized word streams", () => {
+    const wordsPool = ["alpha", "beta", "gamma", ".env", "終わり"];
+    const punctPool = [".", ",", "!", "?", "…", "”", "」"];
+    const speakers: Array<string | undefined> = ["A", "B", undefined];
+
+    for (let seed = 1; seed <= 200; seed++) {
+      const rnd = seededRandom(seed);
+      const joiner = seed % 2 === 0 ? "" : " ";
+      const words: Array<{ start: number; end: number; text: string; speaker?: string }> = [];
+      let t = 0;
+      const count = 5 + Math.floor(rnd() * 35);
+      for (let i = 0; i < count; i++) {
+        // First token is always a regular word so no segment should ever begin with trailing punct.
+        const isPunct = i > 0 && rnd() < 0.3;
+        const gap = rnd() < 0.25 ? 0.85 + rnd() * 1.2 : rnd() * 0.4;
+        const start = Number((t + gap).toFixed(3));
+        const dur = isPunct ? (rnd() < 0.5 ? 0 : 0.05) : 0.1 + rnd() * 2.5;
+        const end = Number((start + dur).toFixed(3));
+        t = end;
+        const text = isPunct
+          ? punctPool[Math.floor(rnd() * punctPool.length)]
+          : wordsPool[Math.floor(rnd() * wordsPool.length)];
+        const speaker = speakers[Math.floor(rnd() * speakers.length)];
+        words.push({ start, end, text, ...(speaker !== undefined ? { speaker } : {}) });
+        if (rnd() < 0.1) words.push({ start: end, end, text: "  " });
+      }
+
+      const segs = groupWordsIntoSegments(words, joiner);
+      expect(segs.length, `seed ${seed}`).toBeGreaterThan(0);
+
+      for (let i = 0; i < segs.length; i++) {
+        expect(segs[i].text.trim().length, `seed ${seed} seg ${i}`).toBeGreaterThan(0);
+        expect(segs[i].start, `seed ${seed} seg ${i}`).toBeGreaterThanOrEqual(0);
+        expect(segs[i].end, `seed ${seed} seg ${i}`).toBeGreaterThanOrEqual(segs[i].start);
+        expect(/^[.,!?…'’”」]+(?:\s|$)/.test(segs[i].text), `seed ${seed} seg ${i}: ${segs[i].text}`).toBe(false);
+        if (i > 0) {
+          expect(segs[i].start, `seed ${seed} seg ${i}`).toBeGreaterThanOrEqual(segs[i - 1].end);
+        }
+      }
+
+      const expectedChars = words.map((w) => w.text.replace(/\s+/g, "")).join("");
+      const actualChars = segs.map((s) => s.text.replace(/\s+/g, "")).join("");
+      expect(actualChars, `seed ${seed}`).toBe(expectedChars);
+    }
   });
 
   it.each(["。", "！", "？"])("breaks at %s after three seconds of Japanese speech", (mark) => {

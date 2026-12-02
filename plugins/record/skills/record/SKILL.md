@@ -56,9 +56,11 @@ take that app's largest window, find the display that holds its centre, and add
 `--display <that display's id>` to the command. With one screen, or when it is
 not clear, leave `--display` out.
 
-- `--local` keeps the recording on this computer: the video and the
-  screenshots never leave it (on a Mac, the audio does not either). Never drop `--local`, and never upload the
-  recording unless the user asks.
+- `--local` keeps the recording files on this computer: the video and
+  screenshots stay here. If a hosted transcription provider is configured,
+  audio goes to that provider; if a hosted model provider is configured,
+  transcript and interaction data go to that provider. Never drop `--local`,
+  and never upload the recording unless the user asks.
 - `--mic` records the user's voice. They asked to record and will talk you
   through it, so their microphone is part of what they asked for. System audio
   is on too.

@@ -33,8 +33,16 @@ describe("buildFfmpegArgs", () => {
       "-map", "0:v:0",
       "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2,format=yuv420p",
       "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p", "-g", "60",
+      "-r", "30",
       "-flush_packets", "1", "-movflags", "+frag_keyframe+empty_moov+default_base_moof", "-f", "mp4", "/tmp/out.mp4",
     ]);
+  });
+
+  it("pins the output frame rate so pause/resume segments share one time base", () => {
+    const args = buildFfmpegArgs({ ...base, fps: 24, video: { backend: "x11grab", xDisplay: ":99" } });
+    expect(after(args, "-r")).toBe("24");
+    expect(args.indexOf("-r")).toBeGreaterThan(args.indexOf("-g"));
+    expect(args.indexOf("-r")).toBeLessThan(args.indexOf("-flush_packets"));
   });
 
   it("crops one monitor of an X screen, at even sizes", () => {

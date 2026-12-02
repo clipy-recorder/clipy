@@ -14,7 +14,11 @@ import { hasCommand, tempDir } from "./helpers.js";
 
 const enabled = process.env.CLIPY_TEST_MODELS === "1" && hasCommand("espeak-ng");
 const modelDir = process.env.CLIPY_TEST_MODEL_DIR || defaultModelDir();
-const dir = tempDir();
+let dir: string;
+
+beforeAll(() => {
+  dir = tempDir();
+});
 
 const SENTENCE = "The quick brown fox jumps over the lazy dog. Please open the settings page and click save.";
 

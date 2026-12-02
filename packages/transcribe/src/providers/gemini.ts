@@ -54,14 +54,25 @@ const Seconds = z.preprocess((v) => {
 }, z.number().finite().nonnegative());
 
 export const GeminiTranscript = z.object({
-  language: z.string().optional(),
+  language: z.string().nullish(),
   segments: z.array(z.object({ start: Seconds, end: Seconds, text: z.string() })),
 });
 
 const Answer = z
   .object({
     candidates: z
-      .array(z.object({ content: z.object({ parts: z.array(z.object({ text: z.string().optional() }).passthrough()).optional() }).passthrough().optional() }).passthrough())
+      .array(
+        z
+          .object({
+            content: z
+              .object({
+                parts: z.array(z.object({ text: z.string().optional(), thought: z.boolean().nullish() }).passthrough()).optional(),
+              })
+              .passthrough()
+              .optional(),
+          })
+          .passthrough(),
+      )
       .optional(),
   })
   .passthrough();
@@ -102,7 +113,12 @@ export async function transcribeGemini(
       input.signal,
     );
     const answer = Answer.safeParse(raw);
-    const text = answer.success ? (answer.data.candidates?.[0]?.content?.parts ?? []).map((p) => p.text ?? "").join("") : "";
+    const text = answer.success
+     ? (answer.data.candidates?.[0]?.content?.parts ?? [])
+      .filter((p) => !p.thought)
+      .map((p) => p.text ?? "")
+      .join("")
+     : "";
     if (!text.trim()) throw new ProviderError(provider, 200, "the answer had no transcript");
     let json: unknown;
     try {

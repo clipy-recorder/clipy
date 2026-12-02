@@ -1,3 +1,4 @@
+
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { describe, expect, it } from "vitest";
@@ -106,15 +107,6 @@ describe("ProviderError", () => {
     );
   });
 });
-
-describe("joinUrl", () => {
-  it("removes extra slashes from both sides of the URL boundary", () => {
-    expect(joinUrl("https://example.com///", "///v1/transcribe")).toBe(
-      "https://example.com/v1/transcribe",
-    );
-  });
-});
-
 
 describe("joinUrl", () => {
   it("puts exactly one slash between the base URL and the path", () => {

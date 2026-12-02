@@ -30,7 +30,9 @@ pub struct Input {
     pub capture: Option<CaptureGeometry>,
     /// Where the captured area was over time (a window-following take), from
     /// the sidecar's `capture_timeline`. Each sample applies from its
-    /// `time_ms` on; before the first one, `capture` applies.
+    /// `time_ms` on; before the first one, `capture` applies. The TypeScript
+    /// planner input has no such field, so leaving it empty gives exactly its
+    /// output.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub capture_timeline: Vec<CaptureSample>,
     /// Key code space of `key_down`/`key_up` events, which decides how a

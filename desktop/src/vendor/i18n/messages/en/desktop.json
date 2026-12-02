@@ -82,6 +82,8 @@
       "dontAllow": "Don't Allow"
     },
     "errors": {
+      "recordingFileMissing": "Clipy couldn't find this recording file. It may have been moved or deleted.",
+      "revealRecordingFileFailed": "Clipy couldn't show the recording file. Try again.",
       "notSignedIn": "Not signed in",
       "offline": "You're offline. Connect to the internet and try again.",
       "offlineRecover": "You're offline. Connect to the internet and try Recover again.",
@@ -229,6 +231,7 @@
         "saveLabel": "{action} transcription",
         "macSubtitle": "On this Mac with Apple Speech, while you record. The audio never leaves this Mac.",
         "windowsSubtitle": "A downloaded model transcribes on this PC. A provider key sends the audio to that provider instead.",
+        "macKeySubtitle": "Apple Speech transcribes on this Mac while you record, and the audio stays here. A provider key sends the audio to that provider instead.",
         "apple": "On this Mac (Apple Speech)",
         "englishFast": "English, fast (download, about 104 MB)",
         "multilingual": "All languages (download, about 161 MB)",
@@ -538,6 +541,21 @@
       "voicesMissing": "The voice models ({size}) download when needed.",
       "writer": "Notes are written by {writer}.",
       "systemAudio": "Turn on system audio for the recording, so the call is captured."
+    },
+    "ownKey": {
+      "title": "Your own key",
+      "off": "Off",
+      "offSubtitle": "Recordings use the speech model above. Choose a provider to transcribe them with your own key instead.",
+      "onSubtitle": "Recordings saved on this computer are transcribed by {provider} with your key: their audio goes to {host}. Dictation keeps the speech model above.",
+      "keyLabel": "{provider} API key",
+      "keySaved": "{provider} key saved",
+      "replaceKey": "Replace",
+      "modelLabel": "Transcription model",
+      "modelPlaceholder": "Model (optional, the provider's default otherwise)",
+      "openRouterModelPlaceholder": "Model (optional, openai/whisper-large-v3-turbo otherwise)",
+      "save": "Save",
+      "saving": "Saving…",
+      "saved": "Saved. Used from the next recording."
     }
   },
   "ui": {
@@ -819,6 +837,18 @@
       "turnOn": "Turn microphone on",
       "menuLabel": "Microphone",
       "disconnected": "{name} is disconnected. Using the system default until it is back."
+    },
+    "micPrompt": {
+      "title": "No working microphone",
+      "startWithoutMic": "Start without microphone",
+      "chooseMic": "Choose microphone",
+      "cancel": "Cancel",
+      "reasons": {
+        "off": "Your microphone is turned off. Start a silent take or choose a microphone first.",
+        "permissionDenied": "Microphone access is turned off in System Settings. Allow access to record your voice, or start without a microphone.",
+        "noDevice": "No microphone is connected. Connect one to record your voice, or start without a microphone.",
+        "deviceUnavailable": "{name} is unavailable. Reconnect it, choose another microphone, or start without one."
+      }
     },
     "upload": {
       "failedSaved": "Upload failed. The recording file is saved on this Mac.",

@@ -111,6 +111,7 @@ export type LocalModelId = "english-fast" | "multilingual";
 export type TranscriptionKind =
   | "apple"
   | "local"
+  | "openrouter"
   | "openai"
   | "groq"
   | "deepgram"

@@ -48,9 +48,16 @@ function join(line: string, token: string): string {
  * full-width glyph occupies about two Latin ones, so counting them equally
  * would let a Japanese line run to four wrapped rows instead of two.
  */
+const WIDE_GLYPH =
+  /[\u1100-\u11FF\u2E80-\u303F\u3040-\u33FF\u3400-\u4DBF\u4E00-\u9FFF\uAC00-\uD7AF\uF900-\uFAFF\uFE30-\uFE4F\uFF00-\uFF60\uFFE0-\uFFE6]/;
+const WIDTHLESS_MARK = /\p{M}/u;
+
 function width(text: string): number {
   let total = 0;
-  for (const char of text) total += NO_SPACE_SCRIPT.test(char) ? 2 : 1;
+  for (const char of text) {
+    if (WIDTHLESS_MARK.test(char)) continue; // marks take no room: 0
+    total += WIDE_GLYPH.test(char) ? 2 : 1;
+  }
   return total;
 }
 
@@ -106,7 +113,42 @@ export interface TranscriptSearchMatch extends TranscriptMatchRange {
   startMs: number;
 }
 
+const COMBINING_MARK = /\p{Mn}/u;
 const COMBINING_MARKS = /\p{Mn}/gu;
+
+const ACCENT_RANGES: ReadonlyArray<readonly [number, number]> = [
+  [0x0300, 0x036f],
+  [0x0591, 0x05c7],
+  [0x0610, 0x061a],
+  [0x064b, 0x065f],
+  [0x0670, 0x0670],
+  [0x06d6, 0x06ed],
+  [0x08d3, 0x08ff],
+  [0x1ab0, 0x1aff],
+  [0x1dc0, 0x1dff],
+  [0xfe20, 0xfe2f],
+];
+
+function stripAccents(text: string): string {
+  return text.replace(COMBINING_MARKS, (mark) => {
+    const codePoint = mark.codePointAt(0)!;
+    return ACCENT_RANGES.some(([low, high]) => codePoint >= low && codePoint <= high)
+      ? ""
+      : mark;
+  });
+}
+
+function foldText(text: string): string {
+  return stripAccents(text.normalize("NFD")).normalize("NFC").toLowerCase();
+}
+
+function extendsCharacter(codePoint: number): boolean {
+  return (
+    (codePoint >= 0x1160 && codePoint <= 0x11ff) ||
+    (codePoint >= 0xd7b0 && codePoint <= 0xd7ff) ||
+    COMBINING_MARK.test(String.fromCodePoint(codePoint))
+  );
+}
 
 /**
  * Folds a string to lowercase with diacritics stripped, while tracking the
@@ -120,28 +162,31 @@ function foldWithMap(text: string): { folded: string; starts: number[]; ends: nu
   const ends: number[] = [];
 
   for (let offset = 0; offset < text.length; ) {
-    const codePoint = text.codePointAt(offset)!;
-    const width = codePoint > 0xffff ? 2 : 1;
-    const raw = text.slice(offset, offset + width);
-    const cleaned = raw.normalize("NFD").replace(COMBINING_MARKS, "").toLowerCase();
+    let end = offset + (text.codePointAt(offset)! > 0xffff ? 2 : 1);
+    while (end < text.length) {
+      const next = text.codePointAt(end)!;
+      if (!extendsCharacter(next)) break;
+      end += next > 0xffff ? 2 : 1;
+    }
+    const cleaned = foldText(text.slice(offset, end));
 
     if (cleaned.length === 0) {
       // A standalone combining mark extends the preceding base character's span.
       if (ends.length > 0) {
         const prevEnd = ends[ends.length - 1];
         for (let i = ends.length - 1; i >= 0 && ends[i] === prevEnd; i--) {
-          ends[i] = offset + width;
+          ends[i] = end;
         }
       }
     } else {
       for (let i = 0; i < cleaned.length; i++) {
         folded += cleaned[i];
         starts.push(offset);
-        ends.push(offset + width);
+        ends.push(end);
       }
     }
 
-    offset += width;
+    offset = end;
   }
 
   return { folded, starts, ends };
@@ -158,7 +203,7 @@ export function findTranscriptTextMatches(
   const trimmed = query.trim();
   if (!trimmed || !text) return [];
 
-  const needle = trimmed.normalize("NFD").replace(COMBINING_MARKS, "").toLowerCase();
+  const needle = foldText(trimmed);
   if (!needle) return [];
 
   const { folded, starts, ends } = foldWithMap(text);

@@ -1162,6 +1162,7 @@ mod tests {
             recorded_at_ms: 0,
             arec_copied: false,
             title: None,
+            transcript_retry: false,
         }
     }
 

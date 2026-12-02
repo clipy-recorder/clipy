@@ -14,7 +14,12 @@ import {
 } from "../src/index.js";
 import { chatJSON, MAX_COMPLETION_BYTES, withModelProvider } from "../src/llm.js";
 import { localPlannerRetry, parseLocalMoments } from "../src/generated/localMomentPlan.js";
-import { buildCursorEvidenceFromTrack, detectAnnotationSpans, detectFlareSpans } from "../src/generated/keyMomentsCursorContext.js";
+import {
+  buildCursorEvidenceFromTrack,
+  detectAnnotationSpans,
+  detectFlareSpans,
+  detectPenStrokes,
+} from "../src/generated/keyMomentsCursorContext.js";
 
 // The provider payload for the synthetic flare sample (27 s, see
 // fixtures/make-flare-sample.mjs), built the way a desktop app builds it.
@@ -72,6 +77,32 @@ describe("standalone click selection", () => {
     expect(clicks[0]).toMatchObject({ x: 0, y: 0 });
     expect(clicks.at(-1)).toMatchObject({ x: 1, y: 1 });
   });
+});
+
+it("fills the v1 screenshot budget with distinct frames", async () => {
+  const { baseUrl } = await fakeProvider({
+    moments: [
+      ...Array.from({ length: 12 }, (_, index) => ({
+        timestamp_ms: 300 + index * 100,
+        reason: "Shows the same highlighted control",
+      })),
+      { timestamp_ms: 10_000, reason: "Shows the result later" },
+    ],
+  });
+  const { plan } = await planMoments({
+    durationMs: 12_000,
+    transcript: [{ startMs: 200, endMs: 11_000, text: "This control here, then see the result." }],
+    capture: { x: 0, y: 0, width: 200, height: 200 },
+    interactions: [
+      { kind: "key_down", time_ms: 100, key_code: 59 },
+      { kind: "move", time_ms: 150, x: 20, y: 20 },
+      { kind: "key_up", time_ms: 3000, key_code: 59 },
+    ],
+    clickElements: [],
+    interactionSelection: "bounded sample; full stream retained locally",
+  }, { provider: { baseUrl, model: "fixture" } });
+  expect(plan.moments).toHaveLength(2);
+  expect(plan.moments.at(-1)).toEqual({ timestamp_ms: 10_000, reason: "Shows the result later" });
 });
 
 const servers: Server[] = [];
@@ -176,6 +207,35 @@ describe("click cluster labels", () => {
 });
 
 describe("planMoments with an OpenAI-compatible provider", () => {
+  it.each([
+    { visibleClick: true, source: "fused", frameAt: 2800 },
+    { visibleClick: false, source: "spoken", frameAt: 2000 },
+  ])("ignores an off-window click when visibleClick=$visibleClick", async ({ visibleClick, source, frameAt }) => {
+    const reason = "Points out the Save button";
+    const { baseUrl } = await fakeProvider({ moments: [{ timestamp_ms: 2000, reason }] });
+    const interactions: LocalMomentInput["interactions"] = [
+      { kind: "down", time_ms: 2100, x: 330, y: 100, button: 1 },
+    ];
+    if (visibleClick) interactions.push({ kind: "down", time_ms: 2800, x: 80, y: 100, button: 1 });
+    const { plan } = await planMoments({
+      schemaVersion: 2,
+      durationMs: 6000,
+      transcript: [{ startMs: 1950, endMs: 2900, text: "This is the Save button." }],
+      interactions,
+      clickElements: [],
+      interactionSelection: "bounded sample; full stream retained locally",
+      capture: { x: 0, y: 0, width: 200, height: 200 },
+    }, { provider: { baseUrl, model: "test/model" } });
+
+    expect(v2(plan)).toEqual([{
+      timestamp_ms: 2000,
+      frame_at_ms: frameAt,
+      source,
+      reason,
+      ...(visibleClick ? { x: 0.4, y: 0.5 } : {}),
+    }]);
+  });
+
   it("adds the model's spoken cues on top of the rules", async () => {
     const { baseUrl, seen } = await fakeProvider({ moments: fixture.llmMoments });
     const { plan, planner } = await planMoments(payload(), {
@@ -435,6 +495,22 @@ describe("planMoments when the provider fails", () => {
   });
 });
 
+describe("planner cancellation without a model request", () => {
+  it.each([false, true])("rejects an already-aborted rules plan (speech included: %s)", async (withSpeech) => {
+    const input = payload();
+    if (!withSpeech) input.transcript = [];
+    const reason = new Error("cancelled by the caller");
+    await expect(planMoments(input, { signal: AbortSignal.abort(reason) })).rejects.toBe(reason);
+  });
+
+  it("rejects when a rules plan is cancelled before its result is returned", async () => {
+    const controller = new AbortController();
+    const pending = planMoments({ ...payload(), transcript: [] }, { signal: controller.signal });
+    controller.abort();
+    await expect(pending).rejects.toBe(controller.signal.reason);
+  });
+});
+
 describe("long captures", () => {
   // A 10-minute take: the pointer sampled at 20 Hz, plus clicks and a held key.
   function tenMinutes(): LocalMomentInput["interactions"] {
@@ -558,6 +634,66 @@ describe("long typing sessions", () => {
     for (const [down, up] of others) expect(kept.has(down)).toBe(kept.has(up));
     expect(others.some(([down]) => kept.has(down))).toBe(true);
   });
+
+  it("thins plain typing before clicks and pen strokes", async () => {
+    // The same take with a click every minute and a pen stroke in every pen session.
+    const events = typing().flatMap((e) => {
+      const s = e.time_ms % 60_000;
+      if (e.kind === "key_down" && s === 20_000) {
+        const t = e.time_ms;
+        return [e, { kind: "down", time_ms: t + 10, x: 400, y: 300, button: 1 }, { kind: "up", time_ms: t + 80, x: 400, y: 300, button: 1 }];
+      }
+      if (e.kind === "annotation" && e.active) {
+        const t = e.time_ms;
+        return [e, { kind: "down", time_ms: t + 1_000, x: 200, y: 200, button: 1 }, { kind: "move", time_ms: t + 1_500, x: 260, y: 240 }, { kind: "up", time_ms: t + 2_000, x: 300, y: 260, button: 1 }];
+      }
+      return [e];
+    }) as LocalMomentInput["interactions"];
+    const bounded = boundInteractions(events);
+    expect(bounded.length).toBeLessThanOrEqual(MAX_PLANNER_INTERACTIONS);
+    const kept = new Set(bounded);
+    const buttons = pressesWithReleases(events).filter(([down]) => down.kind === "down");
+    expect(buttons).toHaveLength(40);
+    for (const [down, up] of buttons) expect(kept.has(down) && kept.has(up)).toBe(true);
+    // Typing is what gives way: some plain key pairs are dropped.
+    const plainKeys = events.filter((e) => e.kind === "key_down" && e.key_code !== 59);
+    expect(plainKeys.some((e) => !kept.has(e))).toBe(true);
+    // So the gesture rules see the same pen strokes as with every event.
+    const strokes = (list: LocalMomentInput["interactions"]) =>
+      detectPenStrokes(asCursor(list), detectAnnotationSpans(asCursor(list), 1_200_000), detectFlareSpans(asCursor(list)), (x, y) => ({ x, y })).map(
+        (s) => [s.start_ms, s.end_ms],
+      );
+    expect(strokes(events)).toHaveLength(20);
+    expect(strokes(bounded)).toEqual(strokes(events));
+    // And the planner still frames the clicks.
+    const { plan } = await planMoments({
+      schemaVersion: 2,
+      durationMs: 1_200_000,
+      transcript: [],
+      interactions: events,
+      clickElements: [],
+      interactionSelection: "bounded sample; full stream retained locally",
+    });
+    expect(v2(plan).some((m) => m.source === "click")).toBe(true);
+  });
+});
+
+it("keeps an auto-repeated plain key and its release together when thinning", () => {
+  const events: LocalMomentInput["interactions"] = [
+    { kind: "key_down", time_ms: 0, key_code: 40 },
+    { kind: "key_down", time_ms: 1, key_code: 40 }, // auto-repeat, not a second press
+    { kind: "key_up", time_ms: 2, key_code: 40 },
+    { kind: "key_down", time_ms: 3, key_code: 40 }, // a later press of the same key
+    { kind: "key_up", time_ms: 4, key_code: 40 },
+  ];
+
+  expect(boundInteractions(events, 3)).toEqual(events.slice(0, 3));
+  for (let limit = 1; limit < events.length; limit++) {
+    const kept = new Set(boundInteractions(events, limit));
+    expect(kept.has(events[0])).toBe(kept.has(events[1]));
+    expect(kept.has(events[1])).toBe(kept.has(events[2]));
+    expect(kept.has(events[3])).toBe(kept.has(events[4]));
+  }
 });
 
 describe("Control chords when the edges are thinned", () => {
@@ -577,6 +713,31 @@ describe("Control chords when the edges are thinned", () => {
     // The Control hold and the whole chord fill four of the five places; the
     // click pair does not fit in the last one and goes as a pair.
     expect(boundInteractions(events, 5)).toEqual(events.slice(2));
+  });
+  it("keeps chords while either Control key remains held", () => {
+    type Event = LocalMomentInput["interactions"][number];
+
+    const events: Event[] = [
+      { kind: "key_down", time_ms: 0, key_code: 59 },
+      { kind: "key_down", time_ms: 1, key_code: 62 },
+      { kind: "key_up", time_ms: 2, key_code: 59 },
+
+      // Two ordinary clicks compete for the interaction budget.
+      { kind: "down", time_ms: 3, button: 1, x: 10, y: 10 },
+      { kind: "up", time_ms: 4, button: 1, x: 10, y: 10 },
+      { kind: "down", time_ms: 5, button: 2, x: 20, y: 20 },
+      { kind: "up", time_ms: 6, button: 2, x: 20, y: 20 },
+
+      // Right Control is still held: this must remain a chord.
+      { kind: "key_down", time_ms: 7, key_code: 40 },
+      { kind: "key_up", time_ms: 8, key_code: 40 },
+      { kind: "key_up", time_ms: 9, key_code: 62 },
+    ];
+
+    const bounded = boundInteractions(events, 8);
+
+    expect(bounded).toContain(events[7]);
+    expect(bounded).toContain(events[8]);
   });
 
   it("drops a later plain press as a whole pair after an auto-repeated chord", () => {

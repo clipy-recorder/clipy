@@ -31,7 +31,8 @@ pub use gemini::{GEMINI_BASE_URL, GEMINI_DEFAULT_MODEL};
 pub use http::MAX_RESPONSE_BYTES;
 pub use openai::{
     GROQ_BASE_URL, GROQ_DEFAULT_MODEL, OPENAI_BASE_URL, OPENAI_DEFAULT_MODEL,
-    OPENAI_MAX_UPLOAD_BYTES,
+    OPENAI_MAX_UPLOAD_BYTES, OPENROUTER_BASE_URL, OPENROUTER_DEFAULT_MODEL,
+    OPENROUTER_MAX_UPLOAD_BYTES,
 };
 
 /// Where the transcript comes from: the Rust form of the TS
@@ -149,7 +150,13 @@ pub fn transcribe_with_provider(
             base_url,
             api_key,
             model,
-        } => openai::transcribe(&input, base_url, api_key, model, None),
+        } => openai::transcribe(
+            &input,
+            base_url,
+            api_key,
+            model,
+            openai::max_upload_bytes_for(base_url),
+        ),
         ProviderConfig::Deepgram {
             api_key,
             model,

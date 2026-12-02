@@ -229,13 +229,21 @@ Everything, unless you choose otherwise in Settings:
 | No model provider, on-device transcription | Nothing. |
 | A model provider for spoken moments (OpenRouter, OpenAI, Gemini, Groq or a custom URL) | The transcript text, the labels of what you clicked and a bounded sample of pointer and key events go to that provider. Video and screenshots do not. With OpenRouter, requests also name the app (`HTTP-Referer: https://clipy.online`, `X-Title: Clipy`). |
 | Ollama or LM Studio | Nothing: the model runs on your machine. |
-| A transcription key (OpenAI, Groq, Deepgram, AssemblyAI, ElevenLabs or Gemini) | The audio goes to that provider. |
+| A transcription key (OpenRouter, OpenAI, Groq, Deepgram, AssemblyAI, ElevenLabs or Gemini) | The audio goes to that provider. With OpenRouter it goes to openrouter.ai, which passes it to the transcription model you name (Whisper large v3 turbo unless you pick another). |
 
-macOS transcribes with Apple's on-device speech recognition; on macOS 26 and
-later, macOS may download Apple's speech model for your language the first
-time (no audio is sent). On Windows you
-download a speech model once ("English, fast" or "All languages") or use your
-own transcription key. Clipy Local has no telemetry.
+macOS transcribes with Apple's on-device speech recognition unless you choose
+a provider with your own key in Settings, Preferences, AI and transcription;
+on macOS 26 and later, macOS may download Apple's speech model for your
+language the first time (no audio is sent). On Windows Clipy Local downloads its speech model by
+itself, once, a few seconds after it first starts: "English, fast" (about
+104 MB, from GitHub) on a PC set to English, "All languages" (about 161 MB,
+from Hugging Face) on a PC set to another language. The download fetches the
+model files only; no audio or recording is sent. A take that ends before the
+download finishes waits for it, so the first recording has a transcript too.
+Cancel the download or remove the model in Settings and it stops downloading
+by itself. Instead of a model you can choose a provider with your own key,
+OpenRouter included, in Settings, Preferences, AI and transcription. Clipy Local
+has no telemetry.
 
 ## Contributing
 
