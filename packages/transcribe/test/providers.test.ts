@@ -342,6 +342,43 @@ describe("gemini", () => {
     server = await fakeServer((_req, res) => json(res, { error: { message: SECRET_TEXT } }, 400));
     await expectSafeError(transcribeGemini(await audioInput(1), { apiKey: KEY, baseUrl: server.url }), "gemini", 400);
   });
+
+  it("ignores thought parts when parsing JSON transcript", async () => {
+    server = await fakeServer((_req, res) =>
+      json(res, {
+        candidates: [
+          {
+            content: {
+              parts: [
+                { text: "Listening carefully to the audio before transcribing...", thought: true },
+                { text: JSON.stringify({ language: "en", segments: [{ start: 0.2, end: 1.5, text: "Hello world." }] }) },
+              ],
+            },
+          },
+        ],
+      }),
+    );
+    const r = await transcribeGemini(await audioInput(3), { apiKey: KEY, baseUrl: server.url });
+    expect(r.language).toBe("en");
+    expect(r.segments).toEqual([{ startMs: 200, endMs: 1500, text: "Hello world." }]);
+  });
+
+  it("rejects a response that only contains thought parts", async () => {
+    server = await fakeServer((_req, res) =>
+      json(res, {
+        candidates: [
+          {
+            content: {
+              parts: [{ text: JSON.stringify({ language: "en", segments: [{ start: 0.2, end: 1.5, text: "Internal." }] }), thought: true }],
+            },
+          },
+        ],
+      }),
+    );
+    const err = await transcribeGemini(await audioInput(3), { apiKey: KEY, baseUrl: server.url }).catch((e: Error) => e);
+    expect(err).toBeInstanceOf(ProviderError);
+    expect((err as Error).message).toMatch(/the answer had no transcript/);
+  });
 });
 
 describe("network failures", () => {
