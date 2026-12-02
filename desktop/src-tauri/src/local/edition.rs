@@ -145,14 +145,18 @@ pub(super) async fn moments<R: Runtime>(
 }
 
 /// Windows: wait for the seal, then transcribe with the chosen model or key.
-/// A setting the user can fix (no model downloaded, no key, nothing chosen)
-/// ends the transcript with a gap that says so, and Retry transcribes again
-/// once it is fixed. An engine or provider error fails the take with Retry.
+/// A model that is not downloaded yet is waited for (it downloads by itself,
+/// `settings::spawn_model_setup`), so the first take after installing gets
+/// its transcript. A setting the user can fix (the download failed or was
+/// turned off, no key, nothing chosen) ends the transcript with a gap that
+/// says so, and Retry transcribes again once it is fixed. An engine or
+/// provider error fails the take with Retry.
 #[cfg(target_os = "windows")]
 pub(super) fn transcribe<R: Runtime>(
     app: &AppHandle<R>,
     dir: &Path,
     cancel: &std::sync::atomic::AtomicBool,
+    handle: &tauri::async_runtime::RuntimeHandle,
     video: &Path,
     transcript: &mut Transcript,
     transcript_path: &Path,
@@ -200,7 +204,9 @@ pub(super) fn transcribe<R: Runtime>(
             return finish(transcript, gaps::NOT_SET_UP_GAP, duration_ms);
         }
         TranscriptionPlan::Local(model) => {
-            if !clipy_local_stt::model_status(model.to_stt(), None).installed {
+            if !clipy_local_stt::model_status(model.to_stt(), None).installed
+                && !wait_for_model(app, dir, *model, cancel, handle)?
+            {
                 return finish(transcript, &gaps::model_missing_gap(*model), duration_ms);
             }
             None
@@ -341,5 +347,72 @@ pub(super) fn transcribe<R: Runtime>(
             "{}. Your recording remains on this {DEVICE}; Retry to transcribe again.",
             error.to_string().trim_end_matches('.')
         ),
+    }
+}
+
+/// Windows: the chosen model is not downloaded yet. Join the download that
+/// is running (or start one, unless the user turned the automatic download
+/// off) and wait for it, showing its progress on the take. `Ok(true)` once
+/// the model is installed, `Ok(false)` when it is not coming (offline, a
+/// failed or cancelled download): the take then ends with the gap that says
+/// so. Cancelling the take leaves the download running.
+#[cfg(target_os = "windows")]
+fn wait_for_model<R: Runtime>(
+    app: &AppHandle<R>,
+    dir: &Path,
+    model: clipy_local_edition::settings::LocalModelId,
+    cancel: &std::sync::atomic::AtomicBool,
+    handle: &tauri::async_runtime::RuntimeHandle,
+) -> Result<bool> {
+    use std::sync::atomic::Ordering;
+    use std::time::Duration;
+
+    use super::settings as local_settings;
+
+    if local_settings::auto_declined(app) && !local_settings::model_download_running(model) {
+        return Ok(false);
+    }
+    let label = model.label();
+    status(
+        app,
+        dir,
+        "transcribing",
+        &format!("Downloading the {label} speech model, once, for this recording"),
+    )?;
+    let outcome = handle.block_on(async {
+        let download = local_settings::download_model(app.clone(), model);
+        tokio::pin!(download);
+        let mut tick = tokio::time::interval(Duration::from_secs(1));
+        let mut shown = None;
+        loop {
+            tokio::select! {
+                result = &mut download => return Ok(result),
+                _ = tick.tick() => {
+                    if cancel.load(Ordering::SeqCst) {
+                        anyhow::bail!("Local processing cancelled. Saved files remain on this {DEVICE}.");
+                    }
+                    let percent = local_settings::model_download_percent(model);
+                    if percent.is_some() && percent != shown {
+                        shown = percent;
+                        status(
+                            app,
+                            dir,
+                            "transcribing",
+                            &format!(
+                                "Downloading the {label} speech model, once, for this recording: {}%",
+                                percent.unwrap_or(0)
+                            ),
+                        )?;
+                    }
+                }
+            }
+        }
+    })?;
+    match outcome {
+        Ok(()) => Ok(true),
+        Err(message) => {
+            tracing::warn!(model = model.id(), "model not ready for this take: {message}");
+            Ok(false)
+        }
     }
 }

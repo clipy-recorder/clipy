@@ -1,15 +1,20 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { useLanguageChoice, type Locale } from "../lib/i18n";
+import { formatBytes } from "../vendor/i18n/format";
 import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-shell";
 import { Icon, InlineSelect, Notice, SectionTitle, SettingRow } from "../components/recorder/ui";
+import { MeetingSettings } from "../components/recorder/MeetingSettings";
 import { LOCAL_PROJECT_URL } from "../lib/edition";
-import { useDesktopT } from "../lib/messages";
+import { useDesktopT, type DesktopT } from "../lib/messages";
 import { deviceName, isWindows } from "../lib/platform";
 import {
+  cancelLocalModelDownload,
   downloadLocalModel,
   getLocalSettings,
   localModelStatus,
   onLocalModelProgress,
+  removeLocalModel,
   saveLocalSettings,
   type KeyUpdate,
   type LocalModelId,
@@ -74,6 +79,7 @@ const MAC_TRANSCRIPTION: TranscriptionOption[] = [
 const WINDOWS_TRANSCRIPTION: TranscriptionOption[] = [
   { value: "local:english-fast", label: "English, fast (download, about 104 MB)", provider: "" },
   { value: "local:multilingual", label: "All languages (download, about 161 MB)", provider: "" },
+  { value: "openrouter", label: "OpenRouter (your key)", provider: "OpenRouter" },
   { value: "openai", label: "OpenAI (your key)", provider: "OpenAI" },
   { value: "groq", label: "Groq (your key)", provider: "Groq" },
   { value: "deepgram", label: "Deepgram (your key)", provider: "Deepgram" },
@@ -100,16 +106,25 @@ function keyUpdate(draft: string, replacing: boolean): KeyUpdate {
   return replacing ? { action: "clear" } : { action: "keep" };
 }
 
-function formatMegabytes(bytes: number): string {
-  return `${Math.max(1, Math.round(bytes / 1e6))} MB`;
+function providerLabel(provider: ProviderPreset, t: DesktopT): string {
+  if (provider.value === "none") return t("local.preferences.providers.none");
+  if (provider.value === "custom") return t("local.preferences.providers.custom");
+  return provider.label;
+}
+
+function transcriptionLabel(option: TranscriptionOption, t: DesktopT): string {
+  if (option.value === "apple") return t("local.preferences.transcription.apple");
+  if (option.value === "local:english-fast") return t("local.preferences.transcription.englishFast");
+  if (option.value === "local:multilingual") return t("local.preferences.transcription.multilingual");
+  return t("local.preferences.transcription.withKey", { provider: option.provider });
 }
 
 const FIELD =
-  "w-full rounded-xl bg-row px-3 py-2 text-[14px] text-ink-text placeholder:text-ink-muted focus:outline-none focus:ring-2 focus:ring-flash-500/50";
+  "w-full rounded-xl bg-row px-3 py-2 text-[14px] text-ink-text placeholder:text-ink-muted";
 const SMALL_BUTTON =
   "rounded-lg bg-row px-2.5 py-1 text-[12px] font-medium text-ink-text hover:bg-row-hover disabled:opacity-50";
 const SAVE_BUTTON =
-  "rounded-lg bg-flash-500 px-3 py-1.5 text-[13px] font-semibold text-white transition-colors hover:bg-flash-600 disabled:opacity-50";
+  "rounded-lg bg-flash-500 px-3 py-1.5 text-[13px] font-semibold text-white transition-colors hover:bg-flash-600 aria-disabled:opacity-50 disabled:opacity-50";
 
 /** A key field that never shows a stored key: "Saved" plus Replace and Remove. */
 function KeyField({
@@ -120,6 +135,7 @@ function KeyField({
   onDraft,
   onReplace,
   optional,
+  t,
 }: {
   label: string;
   hasKey: boolean;
@@ -128,16 +144,34 @@ function KeyField({
   onDraft: (value: string) => void;
   onReplace: (replacing: boolean) => void;
   optional?: boolean;
+  t: DesktopT;
 }) {
+  const hintId = useId();
+  const inputLabel = optional ? t("local.preferences.key.optional", { label }) : label;
+  const input = useRef<HTMLInputElement>(null);
+  const replaceButton = useRef<HTMLButtonElement>(null);
+  const moveFocus = useRef(false);
+  useLayoutEffect(() => {
+    if (!moveFocus.current) return;
+    moveFocus.current = false;
+    (replacing ? input.current : replaceButton.current)?.focus();
+  }, [replacing]);
+
+  const editKey = (edit: boolean) => {
+    moveFocus.current = true;
+    if (!edit) onDraft("");
+    onReplace(edit);
+  };
+
   if (hasKey && !replacing) {
     return (
       <div className="flex items-center gap-2">
         <span className="flex min-w-0 flex-1 items-center gap-1.5 text-[13px] text-ink-secondary">
           <Icon name="check" size={14} className="shrink-0 text-status-ok" />
-          {`${label} saved`}
+          {t("local.preferences.key.saved", { label })}
         </span>
-        <button type="button" className={SMALL_BUTTON} onClick={() => onReplace(true)}>
-          Replace
+        <button ref={replaceButton} type="button" aria-label={t("local.preferences.key.replaceLabel", { label })} className={SMALL_BUTTON} onClick={() => editKey(true)}>
+          {t("local.preferences.key.replace")}
         </button>
       </div>
     );
@@ -145,28 +179,70 @@ function KeyField({
   return (
     <div className="space-y-1.5">
       <input
+        ref={input}
         type="password"
         autoComplete="off"
         spellCheck={false}
-        aria-label={label}
-        placeholder={optional ? `${label} (optional)` : label}
+        aria-label={inputLabel}
+        aria-describedby={hasKey ? hintId : undefined}
+        placeholder={inputLabel}
         value={draft}
         onChange={(event) => onDraft(event.target.value)}
         className={FIELD}
       />
       {hasKey && (
         <div className="flex items-center gap-3 text-[12px]">
-          <button type="button" className="font-medium text-sheet-link hover:underline" onClick={() => { onDraft(""); onReplace(false); }}>
-            Keep the saved key
+          <button type="button" aria-label={t("local.preferences.key.keepLabel", { label })} className="font-medium text-sheet-link hover:underline" onClick={() => editKey(false)}>
+            {t("local.preferences.key.keep")}
           </button>
-          <span className="text-ink-secondary">Leave empty and save to remove it.</span>
+          <span id={hintId} className="text-ink-secondary">{t("local.preferences.key.removeHint")}</span>
         </div>
       )}
     </div>
   );
 }
 
-function ModelProviderSection({ settings, onSaved }: { settings: LocalSettingsDto; onSaved: (next: LocalSettingsDto) => void }) {
+type SaveMessage = { tone: "ok" | "error"; text: string };
+
+function SaveRow({ section, message, saving, dirty = true, onSave, t }: {
+  section: "model" | "transcription";
+  message: SaveMessage | null;
+  saving: boolean;
+  dirty?: boolean;
+  onSave: () => Promise<void>;
+  t: DesktopT;
+}) {
+  const action = saving ? t("local.preferences.saving") : t("local.preferences.save");
+  return (
+    <div className="flex items-center justify-end gap-3">
+      <div className="min-w-0 flex-1 text-[12px] leading-snug">
+        <span role="status" className="text-status-ok">{message?.tone === "ok" && message.text}</span>
+        <span role="alert" className="text-status-error">{message?.tone === "error" && message.text}</span>
+      </div>
+      <button
+        type="button"
+        className={SAVE_BUTTON}
+        aria-label={t(`local.preferences.${section}.saveLabel`, { action })}
+        aria-disabled={saving || !dirty}
+        aria-busy={saving || undefined}
+        tabIndex={dirty ? undefined : -1}
+        onClick={() => { if (!saving && dirty) void onSave(); }}
+      >
+        {action}
+      </button>
+    </div>
+  );
+}
+
+function ModelProviderSection({
+  settings,
+  onSaved,
+  t,
+}: {
+  settings: LocalSettingsDto;
+  onSaved: (next: LocalSettingsDto) => void;
+  t: DesktopT;
+}) {
   const stored = settings.model;
   const [preset, setPreset] = useState<ModelPreset>(stored.preset);
   const [model, setModel] = useState(stored.model ?? "");
@@ -174,7 +250,7 @@ function ModelProviderSection({ settings, onSaved }: { settings: LocalSettingsDt
   const [keyDraft, setKeyDraft] = useState("");
   const [replacingKey, setReplacingKey] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [message, setMessage] = useState<{ tone: "ok" | "error"; text: string } | null>(null);
+  const [message, setMessage] = useState<SaveMessage | null>(null);
   const info = PROVIDERS.find((p) => p.value === preset) ?? PROVIDERS[0];
   // A stored key belongs to the stored provider; a newly picked one starts empty.
   const hasKey = stored.hasApiKey && preset === stored.preset;
@@ -212,7 +288,13 @@ function ModelProviderSection({ settings, onSaved }: { settings: LocalSettingsDt
       setKeyDraft("");
       setReplacingKey(false);
       onSaved(next);
-      setMessage({ tone: "ok", text: preset === "none" ? "Saved. Moments come from rules only." : `Saved. ${info.label} picks spoken cues from the next recording.` });
+      setMessage({
+        tone: "ok",
+        text:
+          preset === "none"
+            ? t("local.preferences.model.savedRulesOnly")
+            : t("local.preferences.model.savedProvider", { provider: providerLabel(info, t) }),
+      });
     } catch (err) {
       setMessage({ tone: "error", text: String(err) });
     } finally {
@@ -222,35 +304,40 @@ function ModelProviderSection({ settings, onSaved }: { settings: LocalSettingsDt
 
   return (
     <SettingRow
-      title="Moment selection"
-      subtitle="Rules pick moments from your clicks, Flare and drawing. A model can also pick the moments you point out while talking."
+      title={t("local.preferences.model.title")}
+      subtitle={t("local.preferences.model.subtitle")}
       trailing={
         <InlineSelect<ModelPreset>
-          ariaLabel="Moment selection"
+          ariaLabel={t("local.preferences.model.title")}
           value={preset}
           onChange={choose}
-          items={PROVIDERS.map((p) => ({ value: p.value, label: p.label }))}
+          items={PROVIDERS.map((p) => ({ value: p.value, label: providerLabel(p, t) }))}
         />
       }
     >
       <div className="space-y-2">
         {preset !== "none" && info.key !== "none" && (
           <KeyField
-            label="API key"
+            label={t("local.preferences.model.apiKey")}
             hasKey={hasKey}
             draft={keyDraft}
             replacing={replacingKey}
             onDraft={setKeyDraft}
             onReplace={setReplacingKey}
             optional={info.key === "optional"}
+            t={t}
           />
         )}
         {preset !== "none" && (
           <input
             type="text"
             spellCheck={false}
-            aria-label="Model"
-            placeholder={info.defaultModel ? `Model (default ${info.defaultModel})` : "Model name"}
+            aria-label={t("local.preferences.model.modelLabel")}
+            placeholder={
+              info.defaultModel
+                ? t("local.preferences.model.modelDefaultPlaceholder", { model: info.defaultModel })
+                : t("local.preferences.model.modelPlaceholder")
+            }
             value={model}
             onChange={(event) => setModel(event.target.value)}
             className={FIELD}
@@ -260,23 +347,18 @@ function ModelProviderSection({ settings, onSaved }: { settings: LocalSettingsDt
           <input
             type="url"
             spellCheck={false}
-            aria-label="Base URL"
-            placeholder={info.defaultUrl ? `Base URL (default ${info.defaultUrl})` : "Base URL, for example http://127.0.0.1:8080/v1"}
+            aria-label={t("local.preferences.model.baseUrlLabel")}
+            placeholder={
+              info.defaultUrl
+                ? t("local.preferences.model.baseUrlDefaultPlaceholder", { url: info.defaultUrl })
+                : t("local.preferences.model.baseUrlPlaceholder")
+            }
             value={baseUrl}
             onChange={(event) => setBaseUrl(event.target.value)}
             className={FIELD}
           />
         )}
-        <div className="flex items-center justify-end gap-3">
-          {message && (
-            <span role={message.tone === "error" ? "alert" : "status"} className={`min-w-0 flex-1 text-[12px] leading-snug ${message.tone === "error" ? "text-status-error" : "text-status-ok"}`}>
-              {message.text}
-            </span>
-          )}
-          <button type="button" className={SAVE_BUTTON} disabled={saving} onClick={() => void save()}>
-            {saving ? "Saving…" : "Save"}
-          </button>
-        </div>
+        <SaveRow section="model" message={message} saving={saving} onSave={save} t={t} />
       </div>
     </SettingRow>
   );
@@ -285,60 +367,154 @@ function ModelProviderSection({ settings, onSaved }: { settings: LocalSettingsDt
 function ModelDownload({
   status,
   progress,
+  cancelling,
   onDownload,
+  onCancel,
+  locale,
+  t,
+  removing,
+  onRemove,
 }: {
   status: LocalModelStatusDto | undefined;
   progress: LocalModelProgressDto | null;
+  /** Cancel was pressed and the download has not stopped yet. */
+  cancelling: boolean;
   onDownload: () => void;
+  onCancel: () => void;
+  locale: Locale;
+  t: DesktopT;
+  /** Remove was pressed and the files are being deleted. */
+  removing: boolean;
+  onRemove: () => void;
 }) {
+  const group = useRef<HTMLDivElement>(null);
+  const description = useId();
   if (!status) return null;
-  if (status.installed) {
-    return (
-      <p className="flex items-center gap-1.5 text-[13px] text-ink-secondary">
-        <Icon name="check" size={14} className="shrink-0 text-status-ok" />
-        {`Downloaded. Transcribes on this ${deviceName}.`}
-      </p>
-    );
-  }
-  const running = status.downloading || progress?.stage === "downloading" || progress?.stage === "verifying";
-  if (running) {
-    const total = progress?.totalBytes || status.sizeBytes;
-    const received = progress?.receivedBytes ?? 0;
-    const ratio = total > 0 ? Math.min(1, received / total) : 0;
-    return (
-      <div className="space-y-1.5" role="status">
-        <div className="h-1.5 overflow-hidden rounded-full bg-row">
-          <div className="h-full rounded-full bg-flash-500 transition-[width]" style={{ width: `${Math.round(ratio * 100)}%` }} />
-        </div>
-        <p className="text-[12px] text-ink-secondary">
-          {progress?.stage === "verifying" ? "Checking the download…" : `Downloading ${formatMegabytes(received)} of ${formatMegabytes(total)}`}
-        </p>
-      </div>
-    );
-  }
+  const running =
+    !status.installed && (cancelling || status.downloading || progress?.stage === "downloading" || progress?.stage === "verifying");
+  const verifying = progress?.stage === "verifying";
+  const total = progress?.totalBytes || status.sizeBytes;
+  const received = progress?.receivedBytes ?? 0;
+  const percent = total > 0 ? Math.min(100, received * 100 / total) : undefined;
+  const label = t(`local.preferences.download.models.${status.id}`);
+  const progressText = cancelling
+    ? t("local.preferences.download.cancelling")
+    : verifying
+    ? t("local.preferences.download.verifying")
+    : t("local.preferences.download.downloading", {
+        received: formatBytes(locale, received),
+        total: formatBytes(locale, total),
+      });
+  // Announce ten-percent steps. The bar exposes the current download size on demand.
+  const milestone = percent === undefined
+    ? t("local.preferences.download.started", { label })
+    : t("local.preferences.download.milestone", { label, percent: Math.floor(percent / 10) / 10 });
+  const failure = progress?.stage === "failed" ? progress.error : null;
+
   return (
-    <div className="flex items-center gap-2">
-      <span className="min-w-0 flex-1 text-[13px] text-ink-secondary">
-        {progress?.stage === "failed" && progress.error ? progress.error : `Not downloaded yet (${formatMegabytes(status.sizeBytes)}).`}
-      </span>
-      <button type="button" className={SAVE_BUTTON} onClick={onDownload}>
-        Download
-      </button>
+    <div ref={group} role="group" aria-label={label} tabIndex={-1}>
+      <div role="status" aria-atomic="true">
+        {status.installed && (
+          <p className="flex items-center gap-1.5 text-[13px] text-ink-secondary">
+            <Icon name="check" size={14} className="shrink-0 text-status-ok" />
+            {t("local.preferences.download.installed", { device: deviceName })}
+          </p>
+        )}
+        {running && <span className="sr-only">{cancelling || verifying ? progressText : milestone}</span>}
+      </div>
+      {status.installed && (
+        <div className="mt-1.5">
+          <button
+            type="button"
+            className={SMALL_BUTTON}
+            aria-label={t("local.preferences.download.removeLabel", { label, size: formatBytes(locale, status.sizeBytes) })}
+            disabled={removing}
+            onClick={() => { group.current?.focus(); onRemove(); }}
+          >
+            {removing
+              ? t("local.preferences.download.removing")
+              : t("local.preferences.download.remove", { size: formatBytes(locale, status.sizeBytes) })}
+          </button>
+        </div>
+      )}
+      {running && (
+        <div className="space-y-1.5">
+          <div
+            role="progressbar"
+            aria-label={label}
+            aria-valuenow={verifying || percent === undefined ? undefined : Math.round(percent)}
+            aria-valuetext={progressText}
+            className="h-1.5 overflow-hidden rounded-full bg-row"
+          >
+            <div className="h-full rounded-full bg-flash-500 transition-[width]" style={{ width: `${Math.round(percent ?? 0)}%` }} />
+          </div>
+          <div className="flex items-center gap-2">
+            <p aria-hidden="true" className="min-w-0 flex-1 text-[12px] text-ink-secondary">{progressText}</p>
+            {/* Only while bytes arrive: once the files are being checked and
+                unpacked the download is all but done. */}
+            {!verifying && (
+              <button
+                type="button"
+                className={SMALL_BUTTON}
+                aria-label={t("local.preferences.download.cancelLabel", { label })}
+                disabled={cancelling}
+                onClick={() => { group.current?.focus(); onCancel(); }}
+              >
+                {t("local.preferences.download.cancel")}
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+      {!status.installed && !running && (
+        <div className="flex items-center gap-2">
+          <span id={description} role={failure ? "alert" : undefined} className="min-w-0 flex-1 text-[13px] text-ink-secondary">
+            {failure || t("local.preferences.download.notDownloaded", { size: formatBytes(locale, status.sizeBytes) })}
+          </span>
+          <button
+            type="button"
+            className={SAVE_BUTTON}
+            aria-label={t("local.preferences.download.buttonLabel", { label })}
+            aria-describedby={description}
+            onClick={() => { group.current?.focus(); onDownload(); }}
+          >
+            {t("local.preferences.download.button")}
+          </button>
+        </div>
+      )}
     </div>
   );
 }
 
-function TranscriptionSection({ settings, onSaved }: { settings: LocalSettingsDto; onSaved: (next: LocalSettingsDto) => void }) {
+function TranscriptionSection({
+  settings,
+  onSaved,
+  t,
+}: {
+  settings: LocalSettingsDto;
+  onSaved: (next: LocalSettingsDto) => void;
+  t: DesktopT;
+}) {
+  const { locale } = useLanguageChoice();
   const stored = settings.transcription;
   const [choice, setChoice] = useState<TranscriptionChoice>(choiceOf(stored));
   const [model, setModel] = useState(stored.model ?? "");
   const [keyDraft, setKeyDraft] = useState("");
   const [replacingKey, setReplacingKey] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [message, setMessage] = useState<{ tone: "ok" | "error"; text: string } | null>(null);
+  const [message, setMessage] = useState<SaveMessage | null>(null);
+  const [removing, setRemoving] = useState<LocalModelId | null>(null);
   const [models, setModels] = useState<LocalModelStatusDto[]>([]);
   const [progress, setProgress] = useState<LocalModelProgressDto | null>(null);
+  // Models whose download the user cancelled. A cancel reaches the screen as a
+  // failure twice, the rejected download call and a `failed` progress event,
+  // both saying "The download was cancelled."; for these models neither is an
+  // error, the row just goes back to not downloaded. Cleared when a download
+  // of the model starts again.
+  const cancelRequested = useRef(new Set<LocalModelId>());
+  const [cancelling, setCancelling] = useState<LocalModelId | null>(null);
   const option = TRANSCRIPTION_OPTIONS.find((o) => o.value === choice) ?? TRANSCRIPTION_OPTIONS[0];
+  const optionLabel = transcriptionLabel(option, t);
   const { kind, localModel } = splitChoice(choice);
   const keyed = option.provider !== "";
   const hasKey = stored.hasApiKey && choiceOf(stored) === choice;
@@ -355,8 +531,16 @@ function TranscriptionSection({ settings, onSaved }: { settings: LocalSettingsDt
     let disposed = false;
     let off: (() => void) | undefined;
     onLocalModelProgress((next) => {
+      if (next.stage === "installed" || next.stage === "failed") {
+        // The download has stopped, so Download may start a fresh one.
+        setCancelling((current) => (current === next.model ? null : current));
+        refreshModels();
+      }
+      if (next.stage === "failed" && cancelRequested.current.has(next.model)) {
+        setProgress((current) => (current?.model === next.model ? null : current));
+        return;
+      }
       setProgress(next);
-      if (next.stage === "installed" || next.stage === "failed") refreshModels();
     })
       .then((fn) => {
         if (disposed) fn();
@@ -392,7 +576,7 @@ function TranscriptionSection({ settings, onSaved }: { settings: LocalSettingsDt
       setKeyDraft("");
       setReplacingKey(false);
       onSaved(next);
-      setMessage({ tone: "ok", text: "Saved. Used from the next recording." });
+      setMessage({ tone: "ok", text: t("local.preferences.transcription.saved") });
     } catch (err) {
       setMessage({ tone: "error", text: String(err) });
     } finally {
@@ -400,90 +584,121 @@ function TranscriptionSection({ settings, onSaved }: { settings: LocalSettingsDt
     }
   };
 
+  const remove = (id: LocalModelId) => {
+    setMessage(null);
+    setRemoving(id);
+    removeLocalModel(id)
+      .then(() => {
+        // The last download's outcome no longer describes the row.
+        setProgress((current) => (current?.model === id ? null : current));
+      })
+      .catch((err) => setMessage({ tone: "error", text: String(err) }))
+      .finally(() => {
+        setRemoving((current) => (current === id ? null : current));
+        refreshModels();
+      });
+  };
+
   const download = (id: LocalModelId) => {
     setMessage(null);
+    cancelRequested.current.delete(id);
     setProgress({ model: id, stage: "downloading", receivedBytes: 0, totalBytes: models.find((m) => m.id === id)?.sizeBytes ?? 0, error: null });
     downloadLocalModel(id)
       .then(refreshModels)
       .catch((err) => {
-        setProgress({ model: id, stage: "failed", receivedBytes: 0, totalBytes: 0, error: String(err) });
+        if (cancelRequested.current.has(id)) {
+          setProgress((current) => (current?.model === id ? null : current));
+        } else {
+          setProgress({ model: id, stage: "failed", receivedBytes: 0, totalBytes: 0, error: String(err) });
+        }
+        setCancelling((current) => (current === id ? null : current));
         refreshModels();
       });
+  };
+
+  const cancel = (id: LocalModelId) => {
+    cancelRequested.current.add(id);
+    // Download stays unavailable until the download has stopped: a new one
+    // started before that would join the cancelled one and fail with it.
+    setCancelling(id);
+    cancelLocalModelDownload(id).catch(() => {
+      cancelRequested.current.delete(id);
+      setCancelling((current) => (current === id ? null : current));
+    });
   };
 
   if (!isWindows) {
     return (
       <SettingRow
-        title="Transcription"
-        subtitle="On this Mac with Apple Speech, while you record. The audio never leaves this Mac."
+        title={t("local.preferences.transcription.title")}
+        subtitle={t("local.preferences.transcription.macSubtitle")}
       />
     );
   }
 
   return (
     <SettingRow
-      title="Transcription"
-      subtitle="A downloaded model transcribes on this PC. A provider key sends the audio to that provider instead."
+      title={t("local.preferences.transcription.title")}
+      subtitle={t("local.preferences.transcription.windowsSubtitle")}
       trailing={
         <InlineSelect<TranscriptionChoice>
-          ariaLabel="Transcription"
+          ariaLabel={t("local.preferences.transcription.title")}
           value={choice}
           onChange={choose}
-          items={TRANSCRIPTION_OPTIONS.map((o) => ({ value: o.value, label: o.label }))}
+          items={TRANSCRIPTION_OPTIONS.map((o) => ({ value: o.value, label: transcriptionLabel(o, t) }))}
         />
       }
     >
       <div className="space-y-2">
-        <p className="text-[13px] font-medium text-ink-text">{option.label}</p>
+        <p className="text-[13px] font-medium text-ink-text">{optionLabel}</p>
         {kind === "local" && localModel && (
           <ModelDownload
             status={models.find((m) => m.id === localModel)}
             progress={progress?.model === localModel ? progress : null}
+            cancelling={cancelling === localModel}
             onDownload={() => download(localModel)}
+            onCancel={() => cancel(localModel)}
+            locale={locale}
+            t={t}
+            removing={removing === localModel}
+            onRemove={() => remove(localModel)}
           />
         )}
         {keyed && (
           <KeyField
-            label={`${option.provider} API key`}
+            label={t("local.preferences.transcription.providerApiKey", { provider: option.provider })}
             hasKey={hasKey}
             draft={keyDraft}
             replacing={replacingKey}
             onDraft={setKeyDraft}
             onReplace={setReplacingKey}
+            t={t}
           />
         )}
         {keyed && (
           <input
             type="text"
             spellCheck={false}
-            aria-label="Transcription model"
-            placeholder="Model (optional, the provider's default otherwise)"
+            aria-label={t("local.preferences.transcription.modelLabel")}
+            placeholder={t("local.preferences.transcription.modelPlaceholder")}
             value={model}
             onChange={(event) => setModel(event.target.value)}
             className={FIELD}
           />
         )}
-        <div className="flex items-center justify-end gap-3">
-          {message && (
-            <span role={message.tone === "error" ? "alert" : "status"} className={`min-w-0 flex-1 text-[12px] leading-snug ${message.tone === "error" ? "text-status-error" : "text-status-ok"}`}>
-              {message.text}
-            </span>
-          )}
-          <button type="button" className={SAVE_BUTTON} disabled={saving || !dirty} onClick={() => void save()}>
-            {saving ? "Saving…" : "Save"}
-          </button>
-        </div>
+        <SaveRow section="transcription" message={message} saving={saving} dirty={dirty} onSave={save} t={t} />
       </div>
     </SettingRow>
   );
 }
 
 function LinkRow({ label, hint, onClick }: { label: string; hint: string; onClick: () => void }) {
+  const id = useId();
   return (
-    <button type="button" onClick={onClick} className="flex w-full items-center gap-3 border-b border-subtle px-5 py-3 text-left hover:bg-row">
+    <button type="button" aria-labelledby={id} aria-describedby={`${id}-hint`} onClick={onClick} className="flex w-full items-center gap-3 border-b border-subtle px-5 py-3 text-left hover:bg-row">
       <span className="min-w-0 flex-1">
-        <span className="block text-[15px] font-semibold text-ink-text">{label}</span>
-        <span className="block text-[12px] text-ink-secondary">{hint}</span>
+        <span id={id} className="block text-[15px] font-semibold text-ink-text">{label}</span>
+        <span id={`${id}-hint`} className="block text-[12px] text-ink-secondary">{hint}</span>
       </span>
       <Icon name="external" size={18} className="text-ink-secondary" />
     </button>
@@ -513,25 +728,34 @@ export function LocalPreferences({ version, onWhatsNew }: { version: string | nu
 
   return (
     <>
-      <SectionTitle>AI and transcription</SectionTitle>
+      <SectionTitle>{t("local.preferences.sections.aiAndTranscription")}</SectionTitle>
       {settings ? (
         <>
-          <ModelProviderSection settings={settings} onSaved={setSettings} />
-          <TranscriptionSection settings={settings} onSaved={setSettings} />
+          <ModelProviderSection settings={settings} onSaved={setSettings} t={t} />
+          <TranscriptionSection settings={settings} onSaved={setSettings} t={t} />
+          <MeetingSettings />
         </>
       ) : (
-        <p className="px-5 py-3 text-[12px] text-ink-secondary">{loadError ?? "Loading settings…"}</p>
+        <p role={loadError ? "alert" : "status"} className="px-5 py-3 text-[12px] text-ink-secondary">{loadError ?? t("local.preferences.loading")}</p>
       )}
       <div className="px-5 pt-3">
         <Notice tone="info">
-          {`With no model provider and ${isWindows ? "a downloaded transcription model" : "Apple Speech"}, nothing leaves this ${deviceName}. A model provider receives the transcript text, click labels and a bounded sample of pointer and key events. A transcription key sends the audio to that provider.`}
+          {t(isWindows ? "local.preferences.privacyNoticeWindows" : "local.preferences.privacyNoticeMac", { device: deviceName })}
         </Notice>
       </div>
 
-      <SectionTitle>About</SectionTitle>
-      <LinkRow label="Clipy Local" hint={appVersion ? `Version ${appVersion} · source and setup notes` : "Source and setup notes"} onClick={() => openUrl(LOCAL_PROJECT_URL)} />
-      <LinkRow label="What's new" hint="New features, and a place to try each one" onClick={onWhatsNew} />
-      <LinkRow label="Releases" hint="New versions of Clipy Local" onClick={() => openUrl(`${LOCAL_PROJECT_URL}/releases`)} />
+      <SectionTitle>{t("local.preferences.sections.about")}</SectionTitle>
+      <LinkRow
+        label="Clipy Local"
+        hint={
+          appVersion
+            ? t("local.preferences.about.versionHint", { version: appVersion })
+            : t("local.preferences.about.sourceHint")
+        }
+        onClick={() => openUrl(LOCAL_PROJECT_URL)}
+      />
+      <LinkRow label={t("settings.links.whatsNew")} hint={t("settings.links.whatsNewHint")} onClick={onWhatsNew} />
+      <LinkRow label={t("local.preferences.about.releases")} hint={t("local.preferences.about.releasesHint")} onClick={() => openUrl(`${LOCAL_PROJECT_URL}/releases`)} />
       <p className="px-5 pt-3 text-[12px] leading-snug text-ink-secondary">
         {/* The full app's name is a value, so the local edition's brand swap leaves it as Clipy. */}
         {t("local.fullApp.pitch", { fullApp: "Clipy" })}{" "}

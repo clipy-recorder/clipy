@@ -664,19 +664,26 @@ export function keptRanges(
   return kept;
 }
 
+/** The kept ranges, or the whole axis when the cuts would remove all of it. */
+function keptOrWhole(ranges: { from: number; to: number }[], length: number): { from: number; to: number }[] {
+  const kept = ranges.reduce((sum, r) => sum + r.to - r.from, 0);
+  return kept >= 1 ? ranges : [{ from: 0, to: length }];
+}
+
 /**
  * Removes the cut strips and joins what is left. Rows and columns are cut
  * independently; a cut that would remove the whole image is ignored.
  */
-function applyCuts(source: HTMLCanvasElement, cuts: Cut[], crop: Rect | null): HTMLCanvasElement {
+export function applyCuts(source: HTMLCanvasElement, cuts: Cut[], crop: Rect | null): HTMLCanvasElement {
   if (cuts.length === 0) return source;
   const offsetX = crop ? Math.max(0, Math.round(crop.x)) : 0;
   const offsetY = crop ? Math.max(0, Math.round(crop.y)) : 0;
-  const rows = keptRanges(cuts, 'rows', offsetY, source.height);
-  const columns = keptRanges(cuts, 'columns', offsetX, source.width);
+  // A cut that would remove a whole axis is ignored on that axis; cuts on the
+  // other axis still apply, so a full-row removal never discards a column cut.
+  const rows = keptOrWhole(keptRanges(cuts, 'rows', offsetY, source.height), source.height);
+  const columns = keptOrWhole(keptRanges(cuts, 'columns', offsetX, source.width), source.width);
   const height = rows.reduce((sum, r) => sum + r.to - r.from, 0);
   const width = columns.reduce((sum, c) => sum + c.to - c.from, 0);
-  if (width < 1 || height < 1) return source;
   if (width === source.width && height === source.height) return source;
 
   const out = document.createElement('canvas');

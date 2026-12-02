@@ -2,7 +2,7 @@
  * Local edition settings: the model provider that picks spoken cues, how a
  * recording is transcribed, and the downloadable transcription models.
  *
- * The Rust side implements these five commands and one event in the local
+ * The Rust side implements these six commands and one event in the local
  * edition only (`#[cfg(not(feature = "cloud"))]`). This header is the
  * contract; keep the two in step.
  *
@@ -59,6 +59,14 @@
  *    `download_local_model` call rejects with "The download was cancelled."
  *    A no-op when nothing is downloading (and always on macOS).
  *
+ * 6. `remove_local_model` with `{ model: LocalModelId }` -> `void`
+ *
+ *    Deletes a downloaded model's files; afterwards `local_model_status`
+ *    reports it as not installed and `download_local_model` works again.
+ *    Rejects with a message the UI shows while the model is downloading or a
+ *    transcription is using it (and always on macOS). Removing a model that
+ *    is not installed resolves.
+ *
  * The model key is stored together with the preset and URL it was saved for
  * and is only used for that pair: a save that changes either with `keep`
  * drops it, so `hasApiKey` reads false until a key is set again.
@@ -103,6 +111,7 @@ export type LocalModelId = "english-fast" | "multilingual";
 export type TranscriptionKind =
   | "apple"
   | "local"
+  | "openrouter"
   | "openai"
   | "groq"
   | "deepgram"
@@ -205,6 +214,10 @@ export function downloadLocalModel(model: LocalModelId): Promise<void> {
 
 export function cancelLocalModelDownload(model: LocalModelId): Promise<void> {
   return invoke<void>("cancel_local_model_download", { model });
+}
+
+export function removeLocalModel(model: LocalModelId): Promise<void> {
+  return invoke<void>("remove_local_model", { model });
 }
 
 export function onLocalModelProgress(handler: (progress: LocalModelProgressDto) => void): Promise<UnlistenFn> {

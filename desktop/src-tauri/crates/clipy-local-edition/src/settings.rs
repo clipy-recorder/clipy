@@ -112,13 +112,18 @@ pub enum TranscriptionKind {
     ElevenLabs,
     #[serde(rename = "gemini")]
     Gemini,
+    /// OpenRouter's speech-to-text endpoint, which routes to Whisper,
+    /// Deepgram, ElevenLabs and other transcription models.
+    #[serde(rename = "openrouter")]
+    OpenRouter,
     /// No transcript.
     #[serde(rename = "none")]
     None,
 }
 
 impl TranscriptionKind {
-    pub const PROVIDERS: [TranscriptionKind; 6] = [
+    pub const PROVIDERS: [TranscriptionKind; 7] = [
+        TranscriptionKind::OpenRouter,
         TranscriptionKind::OpenAi,
         TranscriptionKind::Groq,
         TranscriptionKind::Deepgram,
@@ -138,6 +143,7 @@ impl TranscriptionKind {
             TranscriptionKind::AssemblyAi => "assemblyai",
             TranscriptionKind::ElevenLabs => "elevenlabs",
             TranscriptionKind::Gemini => "gemini",
+            TranscriptionKind::OpenRouter => "openrouter",
             TranscriptionKind::None => "none",
         }
     }
@@ -156,6 +162,7 @@ impl TranscriptionKind {
             TranscriptionKind::AssemblyAi => "AssemblyAI",
             TranscriptionKind::ElevenLabs => "ElevenLabs",
             TranscriptionKind::Gemini => "Gemini",
+            TranscriptionKind::OpenRouter => "OpenRouter",
             _ => return None,
         })
     }
@@ -170,6 +177,7 @@ impl TranscriptionKind {
             TranscriptionKind::AssemblyAi => "api.assemblyai.com",
             TranscriptionKind::ElevenLabs => "api.elevenlabs.io",
             TranscriptionKind::Gemini => "generativelanguage.googleapis.com",
+            TranscriptionKind::OpenRouter => "openrouter.ai",
             _ => return None,
         })
     }
@@ -237,6 +245,21 @@ impl LocalModelId {
             LocalModelId::EnglishFast => clipy_local_stt::LocalModelId::EnglishFast,
             LocalModelId::Multilingual => clipy_local_stt::LocalModelId::Multilingual,
         }
+    }
+}
+
+/// The model a fresh Windows install downloads by itself, from the user's
+/// locale (`en-US`): English, fast on an English PC or when the locale cannot
+/// be read, All languages on any other. An English-only model on, say, a
+/// Spanish PC would garble every take.
+pub fn first_run_model(locale: Option<&str>) -> LocalModelId {
+    let language = locale
+        .and_then(|l| l.split(['-', '_']).next())
+        .map(str::trim)
+        .filter(|l| !l.is_empty());
+    match language {
+        Some(l) if !l.eq_ignore_ascii_case("en") => LocalModelId::Multilingual,
+        _ => LocalModelId::EnglishFast,
     }
 }
 
@@ -900,6 +923,7 @@ pub fn stt_config(
 ) -> Result<clipy_local_stt::ProviderConfig, String> {
     use clipy_local_stt::providers::{
         GROQ_BASE_URL, GROQ_DEFAULT_MODEL, OPENAI_BASE_URL, OPENAI_DEFAULT_MODEL,
+        OPENROUTER_BASE_URL, OPENROUTER_DEFAULT_MODEL,
     };
     use clipy_local_stt::ProviderConfig as Stt;
     let name = kind
@@ -939,6 +963,11 @@ pub fn stt_config(
             model,
             base_url: None,
         },
+        TranscriptionKind::OpenRouter => Stt::OpenAiCompatible {
+            base_url: OPENROUTER_BASE_URL.into(),
+            api_key,
+            model: model.unwrap_or_else(|| OPENROUTER_DEFAULT_MODEL.into()),
+        },
         _ => unreachable!("provider_name is Some only for providers"),
     })
 }
@@ -952,6 +981,36 @@ pub fn url_host(value: &str) -> Option<String> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn first_run_model_follows_the_locale() {
+        assert_eq!(first_run_model(Some("en-US")), LocalModelId::EnglishFast);
+        assert_eq!(first_run_model(Some("en-GB")), LocalModelId::EnglishFast);
+        assert_eq!(first_run_model(Some("EN")), LocalModelId::EnglishFast);
+        assert_eq!(first_run_model(None), LocalModelId::EnglishFast);
+        assert_eq!(first_run_model(Some("")), LocalModelId::EnglishFast);
+        assert_eq!(first_run_model(Some("es-ES")), LocalModelId::Multilingual);
+        assert_eq!(first_run_model(Some("hi-IN")), LocalModelId::Multilingual);
+        assert_eq!(first_run_model(Some("zh_CN")), LocalModelId::Multilingual);
+    }
+
+    // Use the same variants for iteration and the exhaustive match so the
+    // compiler flags any variant missing from the tests.
+    macro_rules! all_variants {
+        ($enum:ident: $($variant:ident),+ $(,)?) => {
+            impl $enum {
+                const ALL: &'static [Self] = &[$(Self::$variant),+];
+            }
+            const _: fn($enum) = |value| match value {
+                $($enum::$variant)|+ => (),
+            };
+        };
+    }
+
+    all_variants!(Platform: Mac, Windows, Other);
+    all_variants!(TranscriptionKind:
+        Apple, Local, OpenAi, Groq, Deepgram, AssemblyAi, ElevenLabs, Gemini, OpenRouter, None,
+    );
 
     fn save(value: Value) -> SaveLocalSettingsRequest {
         serde_json::from_value(value).unwrap()
@@ -1000,17 +1059,7 @@ mod tests {
                 assert_eq!(p.id(), id);
             }
         }
-        for kind in [
-            TranscriptionKind::Apple,
-            TranscriptionKind::Local,
-            TranscriptionKind::OpenAi,
-            TranscriptionKind::Groq,
-            TranscriptionKind::Deepgram,
-            TranscriptionKind::AssemblyAi,
-            TranscriptionKind::ElevenLabs,
-            TranscriptionKind::Gemini,
-            TranscriptionKind::None,
-        ] {
+        for &kind in TranscriptionKind::ALL {
             assert_eq!(serde_json::to_value(kind).unwrap(), json!(kind.id()));
         }
         for model in LocalModelId::ALL {
@@ -1264,6 +1313,37 @@ mod tests {
         assert_eq!(round, win);
     }
 
+    fn settings_with_kind(kind: TranscriptionKind) -> StoredSettings {
+        StoredSettings {
+            model: StoredModel {
+                preset: ModelPreset::Custom,
+                model: Some("cue-model".into()),
+                base_url: Some("https://cues.test/v1".into()),
+            },
+            transcription: StoredTranscription {
+                kind,
+                local_model: (kind == TranscriptionKind::Local)
+                    .then_some(LocalModelId::Multilingual),
+                model: kind.is_provider().then(|| "speech-model".into()),
+            },
+        }
+    }
+
+    #[test]
+    fn stored_settings_round_trip_for_every_kind_and_platform() {
+        for &platform in Platform::ALL {
+            for &kind in TranscriptionKind::ALL {
+                let settings = settings_with_kind(kind);
+                let loaded = StoredSettings::from_value(Some(&settings.to_value()), platform);
+                let mut expected = settings;
+                if !kind.allowed_on(platform) {
+                    expected.transcription = StoredTranscription::default_for(platform);
+                }
+                assert_eq!(loaded, expected, "{kind:?} on {platform:?}");
+            }
+        }
+    }
+
     #[test]
     fn moment_provider_needs_what_the_preset_needs() {
         let mut s = windows();
@@ -1409,6 +1489,10 @@ mod tests {
             host(ELEVENLABS_BASE_URL)
         );
         assert_eq!(
+            TranscriptionKind::OpenRouter.provider_host().unwrap(),
+            host(OPENROUTER_BASE_URL)
+        );
+        assert_eq!(
             TranscriptionKind::Gemini.provider_host().unwrap(),
             host(GEMINI_BASE_URL)
         );
@@ -1444,6 +1528,36 @@ mod tests {
             Stt::OpenAiCompatible { model, .. } => assert_eq!(model, "gpt-4o-transcribe"),
             other => panic!("{other:?}"),
         }
+        // OpenRouter: its own endpoint, Whisper large v3 turbo unless the
+        // user names another of its transcription models.
+        match stt_config(TranscriptionKind::OpenRouter, None, Some("SECRET")).unwrap() {
+            Stt::OpenAiCompatible {
+                base_url, model, ..
+            } => {
+                assert_eq!(base_url, "https://openrouter.ai/api/v1");
+                assert_eq!(model, "openai/whisper-large-v3-turbo");
+            }
+            other => panic!("{other:?}"),
+        }
+        match stt_config(
+            TranscriptionKind::OpenRouter,
+            Some("deepgram/nova-3"),
+            Some("k"),
+        )
+        .unwrap()
+        {
+            Stt::OpenAiCompatible { model, .. } => assert_eq!(model, "deepgram/nova-3"),
+            other => panic!("{other:?}"),
+        }
+        assert!(!format!(
+            "{:?}",
+            stt_config(TranscriptionKind::OpenRouter, None, Some("SECRET")).unwrap()
+        )
+        .contains("SECRET"));
+        assert_eq!(
+            stt_config(TranscriptionKind::OpenRouter, None, None).unwrap_err(),
+            "OpenRouter needs an API key. Add it in Settings, then Retry."
+        );
         for kind in [
             TranscriptionKind::Deepgram,
             TranscriptionKind::AssemblyAi,

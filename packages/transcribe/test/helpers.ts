@@ -4,7 +4,7 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AddressInfo } from "node:net";
-import { readWavInfo, wavFromPcm } from "../src/audio.js";
+import { ffmpegPath, readWavInfo, wavFromPcm } from "../src/audio.js";
 import type { SilenceSpan } from "../src/chunking.js";
 import type { AudioInput } from "../src/providers/common.js";
 
@@ -82,11 +82,15 @@ export function wavSeconds(buf: Buffer): number {
   return buf.readUInt32LE(40) / 32000;
 }
 
-export function hasCommand(cmd: string): boolean {
+export function hasCommand(cmd: string, args: string[] = ["--version"]): boolean {
   try {
-    execFileSync(cmd, ["--version"], { stdio: "ignore" });
+    execFileSync(cmd, args, { stdio: "ignore" });
     return true;
   } catch {
     return false;
   }
 }
+
+/** Use the same executable for fixture generation and the availability check. */
+export const ffmpeg = ffmpegPath();
+export const hasFfmpeg = hasCommand(ffmpeg, ["-version"]);
