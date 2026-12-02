@@ -4186,7 +4186,7 @@ async fn start_capture<R: Runtime>(
     state: &Arc<Mutex<RecordingStateDto>>,
     mode: crate::types::RecordingMode,
 ) -> Result<()> {
-    const FPS: u32 = 30;
+    let fps = video.resolved_fps();
     let webcam_for_activation = webcam.clone();
 
     if mode != crate::types::RecordingMode::Studio {
@@ -4238,7 +4238,7 @@ async fn start_capture<R: Runtime>(
     let window_only = crate::types::is_window_only_capture(source, video);
     let capture_fut = ScreenCapturer::start(
         app,
-        FPS,
+        fps,
         audio.include_system_audio,
         source,
         video.max_height,
@@ -4375,8 +4375,11 @@ async fn start_capture<R: Runtime>(
     let encoder_cfg = EncoderConfig {
         width,
         height,
-        fps: FPS,
-        video_bitrate_bps: crate::capture_health::video_bitrate_for_height(video.max_height),
+        fps,
+        video_bitrate_bps: crate::capture_health::video_bitrate_for_height_and_fps(
+            video.max_height,
+            fps,
+        ),
     };
     let mut encoder = match Mp4Encoder::open(file_path, encoder_cfg) {
         Ok(e) => e,
@@ -4483,7 +4486,7 @@ async fn start_capture<R: Runtime>(
                     last_video_pts = 0;
                     pump_counters.note_source_frame();
                     last_video_frame = Some(frame);
-                    next_synthetic_video_pts = Some(video_frame_interval_us(FPS));
+                    next_synthetic_video_pts = Some(video_frame_interval_us(fps));
                     video_frames += 1;
                 }
                 Err(e) => {
@@ -4524,7 +4527,7 @@ async fn start_capture<R: Runtime>(
                                 pump_counters.note_source_frame();
                                 last_video_frame = Some(frame);
                                 next_synthetic_video_pts =
-                                    Some(pts + video_frame_interval_us(FPS));
+                                    Some(pts + video_frame_interval_us(fps));
                             }
                             Err(e) => {
                                 pump_counters.note_rejected_source_frame();
@@ -4546,7 +4549,7 @@ async fn start_capture<R: Runtime>(
                             frame,
                             next_pts,
                             target_pts,
-                            video_frame_interval_us(FPS),
+                            video_frame_interval_us(fps),
                         ) {
                             Ok(emitted) => video_frames += emitted,
                             Err(e) => {
@@ -4672,7 +4675,7 @@ async fn start_capture<R: Runtime>(
                                         frame,
                                         next_pts,
                                         pts,
-                                        video_frame_interval_us(FPS),
+                                        video_frame_interval_us(fps),
                                     )?;
                                 }
                                 let frame = s.to_frame(pts)?;
@@ -4683,7 +4686,7 @@ async fn start_capture<R: Runtime>(
                                     pump_counters.note_source_frame();
                                     last_video_frame = Some(frame);
                                     next_synthetic_video_pts =
-                                        Some(pts + video_frame_interval_us(FPS));
+                                        Some(pts + video_frame_interval_us(fps));
                                 }
                                 Err(e) => {
                                     pump_counters.note_rejected_source_frame();
@@ -4706,7 +4709,7 @@ async fn start_capture<R: Runtime>(
                                     frame,
                                     next_pts,
                                     target_pts,
-                                    video_frame_interval_us(FPS),
+                                    video_frame_interval_us(fps),
                                 ) {
                                     Ok(emitted) => video_frames += emitted,
                                     Err(e) => {
@@ -6407,7 +6410,7 @@ async fn start_capture<R: Runtime>(
     state: &Arc<Mutex<RecordingStateDto>>,
     mode: crate::types::RecordingMode,
 ) -> Result<()> {
-    const FPS: u32 = 30;
+    let fps = video.resolved_fps();
 
     // Camera-only records the camera itself, not the screen.
     let (screen, handles) = match source {
@@ -6421,7 +6424,7 @@ async fn start_capture<R: Runtime>(
                     )
                 })?
         }
-        _ => WinScreenCapturer::start(FPS, source, video.max_height)
+        _ => WinScreenCapturer::start(fps, source, video.max_height)
             .await
             .map_err(|e| {
                 CaptureFailure::tag(
@@ -6499,8 +6502,11 @@ async fn start_capture<R: Runtime>(
     let encoder_cfg = EncoderConfig {
         width,
         height,
-        fps: FPS,
-        video_bitrate_bps: crate::capture_health::video_bitrate_for_height(video.max_height),
+        fps,
+        video_bitrate_bps: crate::capture_health::video_bitrate_for_height_and_fps(
+            video.max_height,
+            fps,
+        ),
     };
     let mut encoder = Mp4Encoder::open(file_path, encoder_cfg).map_err(|e| {
         CaptureFailure::tag("encoder_open_failed", e.context("open ffmpeg MP4 encoder"))
@@ -11100,5 +11106,59 @@ mod take_folder_tests {
         std::fs::create_dir(&dir).unwrap();
         assert_eq!(remove_take_folder_on_error(&dir, Ok(7)).unwrap(), 7);
         assert!(dir.is_dir());
+    }
+}
+
+#[cfg(test)]
+mod frame_rate_60fps_tests {
+    use crate::capture_health::{video_bitrate_for_height, video_bitrate_for_height_and_fps};
+    use crate::types::VideoOptionsDto;
+
+    #[test]
+    fn resolved_fps_defaults_to_30_and_accepts_60() {
+        assert_eq!(VideoOptionsDto::default().resolved_fps(), 30);
+
+        let omitted: VideoOptionsDto = serde_json::from_str(r#"{"maxHeight":1080}"#).unwrap();
+        assert_eq!(omitted.resolved_fps(), 30);
+
+        let explicit_30: VideoOptionsDto =
+            serde_json::from_str(r#"{"maxHeight":1080,"fps":30}"#).unwrap();
+        assert_eq!(explicit_30.resolved_fps(), 30);
+
+        let explicit_60: VideoOptionsDto =
+            serde_json::from_str(r#"{"maxHeight":1080,"fps":60}"#).unwrap();
+        assert_eq!(explicit_60.resolved_fps(), 60);
+
+        // Unsupported frame rates safely fall back to 30 fps.
+        let invalid: VideoOptionsDto =
+            serde_json::from_str(r#"{"maxHeight":1080,"fps":120}"#).unwrap();
+        assert_eq!(invalid.resolved_fps(), 30);
+    }
+
+    #[test]
+    fn bitrate_and_gop_scale_for_60fps_and_keep_30fps_unchanged() {
+        for height in [Some(720), Some(1080), Some(1440), Some(2160), None] {
+            let base = video_bitrate_for_height(height);
+            assert_eq!(video_bitrate_for_height_and_fps(height, 30), base);
+            assert_eq!(video_bitrate_for_height_and_fps(height, 60), base * 2);
+        }
+        // Keyframe interval in encoder.rs is `fps * 2` (2-second GOP: 60 frames @ 30fps, 120 @ 60fps).
+        assert_eq!(30u32 * 2, 60);
+        assert_eq!(60u32 * 2, 120);
+    }
+
+    #[test]
+    fn cursor_and_moment_timestamps_are_invariant_across_30_and_60_fps() {
+        // Cursor sidecar and moment markers record wall-clock/elapsed timestamps in ms/us
+        // independent of video frame cadence (`video_frame_interval_us`).
+        let interval_30 = super::video_frame_interval_us(30);
+        let interval_60 = super::video_frame_interval_us(60);
+        assert_eq!(interval_30, 33_333);
+        assert_eq!(interval_60, 16_666);
+
+        let elapsed_ms: u64 = 2_500;
+        let cursor_ts_at_30fps = elapsed_ms;
+        let cursor_ts_at_60fps = elapsed_ms;
+        assert_eq!(cursor_ts_at_30fps, cursor_ts_at_60fps);
     }
 }

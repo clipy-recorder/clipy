@@ -15,6 +15,7 @@ import {
   type DesktopUser,
   type LoginItemStatus,
   type RecorderShortcutDto,
+  type VideoFpsDto,
   type VideoOptionsDto,
   type WebcamDeviceDto,
   type WebcamLayoutDto,
@@ -100,6 +101,8 @@ export interface SettingsSheetProps {
   resolutionOptions: Array<{ value: number; label: string; pro: boolean }>;
   isPro: boolean;
   onResolution: (maxHeight: number | null) => void;
+  fps: VideoFpsDto;
+  onFps: (fps: VideoFpsDto) => void;
   onUpgrade: () => void;
   /** The account's real plan; `isPro` above is the resolution gate, which
    *  local recordings also lift. */
@@ -349,6 +352,21 @@ export function SettingsSheet(p: SettingsSheetProps) {
                     p.onResolution(option.value === 0 ? null : option.value);
                   }}
                   items={p.resolutionOptions.map((o) => ({ value: String(o.value), label: o.pro && !p.isPro ? t("resolution.proSuffix", { label: o.label }) : o.label }))}
+                />
+              }
+            />
+            <SettingRow
+              title={t("frameRate.title")}
+              subtitle={t("frameRate.subtitle")}
+              trailing={
+                <InlineSelect<string>
+                  ariaLabel={t("frameRate.title")}
+                  value={String(p.fps ?? 30)}
+                  onChange={(v) => p.onFps(v === "60" ? 60 : 30)}
+                  items={[
+                    { value: "30", label: t("frameRate.fps", { fps: 30 }) },
+                    { value: "60", label: t("frameRate.fps", { fps: 60 }) },
+                  ]}
                 />
               }
             />

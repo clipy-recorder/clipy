@@ -29,6 +29,7 @@ import type { SettingsSheetProps } from "./SettingsSheet";
 export const SETTINGS_HANDLERS = [
   "onCameraLook",
   "onResolution",
+  "onFps",
   "onUpgrade",
   "onUpgradePlan",
   "onCountdown",
@@ -81,6 +82,7 @@ void everyHandlerIsListed;
  */
 export const RECORDING_SETTING_HANDLERS: ReadonlySet<string> = new Set<HandlerName>([
   "onResolution",
+  "onFps",
   "onWindowCapture",
   "onCountdown",
   "onAudioOptions",

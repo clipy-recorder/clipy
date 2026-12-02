@@ -288,6 +288,20 @@ pub struct VideoOptionsDto {
     /// before this existed read as the default, `Window`.
     #[serde(default)]
     pub window_capture: WindowCaptureModeDto,
+    /// Target capture and output frame rate (`30` or `60`, defaulting to `30`).
+    #[serde(default)]
+    pub fps: Option<u32>,
+}
+
+impl VideoOptionsDto {
+    /// Returns `60` only when explicitly requested; defaults to `30` for
+    /// omitted, `None`, `30`, or unsupported values so the 30 fps path is unchanged.
+    pub fn resolved_fps(&self) -> u32 {
+        match self.fps {
+            Some(60) => 60,
+            _ => 30,
+        }
+    }
 }
 
 impl Default for VideoOptionsDto {
@@ -297,6 +311,7 @@ impl Default for VideoOptionsDto {
         Self {
             max_height: None,
             window_capture: WindowCaptureModeDto::default(),
+            fps: Some(30),
         }
     }
 }
@@ -667,6 +682,7 @@ fn default_recording_video_options() -> VideoOptionsDto {
         // it in Settings.
         max_height: Some(720),
         window_capture: WindowCaptureModeDto::default(),
+        fps: Some(30),
     }
 }
 
@@ -895,6 +911,7 @@ mod tests {
             video: VideoOptionsDto {
                 max_height: Some(720),
                 window_capture: WindowCaptureModeDto::Area,
+                fps: Some(30),
             },
             webcam: WebcamCaptureDto {
                 enabled: true,

@@ -326,6 +326,11 @@
       "free": "1440p, 4K and Native need Pro",
       "proSuffix": "{label} · Pro"
     },
+    "frameRate": {
+      "title": "Frame rate",
+      "subtitle": "Higher frame rates record smoother motion with larger files",
+      "fps": "{fps} fps"
+    },
     "windowRecording": {
       "title": "Window recording",
       "subtitle": "What a Specific window recording captures"

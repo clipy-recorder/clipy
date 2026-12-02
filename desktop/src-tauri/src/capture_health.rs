@@ -32,6 +32,17 @@ pub(crate) fn video_bitrate_for_height(max_height: Option<u32>) -> usize {
     }
 }
 
+/// Scales the base 30 fps bitrate proportionally for 60 fps (`2x`), while
+/// keeping 30 fps (and any non-60 value) identical to `video_bitrate_for_height`.
+pub(crate) fn video_bitrate_for_height_and_fps(max_height: Option<u32>, fps: u32) -> usize {
+    let base = video_bitrate_for_height(max_height);
+    if fps == 60 {
+        base * 2
+    } else {
+        base
+    }
+}
+
 pub(crate) fn quality_tier_for_height(max_height: Option<u32>) -> &'static str {
     match max_height {
         Some(height) if height > 1440 => "pro_4k",

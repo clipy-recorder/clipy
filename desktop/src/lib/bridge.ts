@@ -218,11 +218,15 @@ export interface MicSignalCheckDto {
   has_input: boolean;
 }
 
+export type VideoFpsDto = 30 | 60;
+
 export interface VideoOptionsDto {
   /** null = native source resolution (no scaling). */
   maxHeight: number | null;
   /** How a "Specific window" source is recorded (macOS). */
   windowCapture: WindowCaptureModeDto;
+  /** Output frame rate (`30` or `60`, defaulting to `30`). */
+  fps?: VideoFpsDto;
 }
 
 /**

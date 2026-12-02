@@ -710,6 +710,7 @@ export default function Home({ user, onCloud, initialLocal = false }: Props) {
   const [videoOptions, setVideoOptions] = useState<VideoOptionsDto>({
     maxHeight: 720,
     windowCapture: "window",
+    fps: 30,
   });
   // A Mac window recorded by itself: the camera bubble and Flare are other
   // windows and cannot be in it, so the picker parks the camera.
@@ -1730,7 +1731,10 @@ export default function Home({ user, onCloud, initialLocal = false }: Props) {
         // only on the monitor setup it was picked on (restoreSourceFromSettings).
         setPendingSelection(settings.source?.type === "window" ? settings.source : null);
         setAudioOptions(settings.audio);
-        setVideoOptions(settings.video);
+        setVideoOptions({
+          ...settings.video,
+          fps: settings.video.fps === 60 ? 60 : 30,
+        });
         setWebcamOn(false);
         // A camera saved as on while a window-only source is restored is
         // parked, not off: it stays the preference and comes back with a
@@ -2813,6 +2817,8 @@ export default function Home({ user, onCloud, initialLocal = false }: Props) {
         resolutionOptions: RESOLUTION_OPTIONS.filter((option) => recordingMode === "local" || isPro || !option.pro || true),
         isPro: isPro || recordingMode === "local",
         onResolution: (maxHeight) => setVideoOptions((prev) => ({ ...prev, maxHeight })),
+        fps: videoOptions.fps === 60 ? 60 : 30,
+        onFps: (fps) => setVideoOptions((prev) => ({ ...prev, fps })),
         onUpgrade: () => openUpgrade("resolution"),
         onUpgradePlan: () => openUpgrade("settings"),
         accountIsPro: isPro,
