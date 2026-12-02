@@ -232,17 +232,33 @@ export interface AvfoundationDevices {
 }
 
 /** `ffmpeg -f avfoundation -list_devices true -i ""` (stderr). */
+
+
 export function parseAvfoundationDevices(text: string): AvfoundationDevices {
   const out: AvfoundationDevices = { video: [], audio: [] };
   let section: "video" | "audio" | null = null;
+
   for (const line of text.split("\n")) {
-    if (/AVFoundation video devices/i.test(line)) section = "video";
-    else if (/AVFoundation audio devices/i.test(line)) section = "audio";
-    else if (section) {
+    if (/AVFoundation video devices/i.test(line)) {
+      section = "video";
+    } else if (/AVFoundation audio devices/i.test(line)) {
+      section = "audio";
+    } else if (section) {
+      // Match the device index after FFmpeg's log prefix
       const m = /\]\s*\[(\d+)\]\s+(.+?)\s*$/.exec(line);
-      if (m) out[section].push({ index: Number(m[1]), name: m[2] });
+
+      if (m) {
+        // Remove FFmpeg 9.1 UID and serial tags
+        const name = m[2].replace(
+          /(?:\s+\[(?:uid|serial):[^\]]*\])+$/,
+          ""
+        );
+
+        out[section].push({ index: Number(m[1]), name });
+      }
     }
   }
+
   return out;
 }
 
