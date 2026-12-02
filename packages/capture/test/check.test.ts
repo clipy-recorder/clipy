@@ -39,7 +39,29 @@ describe("ffmpeg feature detection", () => {
 
 describe("checkCapture", () => {
   const ffmpegEnv = { PATH: process.env.PATH, CLIPY_FFMPEG: FAKE_FFMPEG, CLIPY_FFPROBE: FAKE_FFPROBE };
+it("reports when ffmpeg cannot list encoders", async () => {
+  const run: Runner = async (_cmd, args) => {
+    const flag = args.find((a) => a.startsWith("-") && a !== "-hide_banner");
 
+    if (flag === "-encoders") {
+      return { status: null, stdout: "", stderr: "" };
+    }
+
+    return {
+      status: 0,
+      stdout: flag === "-devices" ? DEVICES : "",
+      stderr: "",
+    };
+  };
+
+  const result = await checkCapture("linux", {
+    env: { ...ffmpegEnv, DISPLAY: ":0" },
+    run,
+  });
+
+  expect(result.ok).toBe(false);
+  expect(result.problems.join(" ")).toMatch(/could not list encoders/);
+});
   it("reports a missing ffmpeg with install steps", async () => {
     const result = await checkCapture("linux", { env: { PATH: "/nonexistent" }, run: runner({}) });
     expect(result.ok).toBe(false);
