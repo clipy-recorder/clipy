@@ -51,6 +51,7 @@ jobs:
           ensure "area: packages"       "c2e0c6" "The TypeScript packages in packages/"
           ensure "area: plugins"        "c2e0c6" "The Claude Code plugins and skills in plugins/"
           ensure "area: docs"           "c2e0c6" "READMEs, guides and examples"
+          ensure "area: ci"             "c2e0c6" "CI workflows and repository scripts"
 
       - name: Add the product label
         if: github.event_name == 'issues'
@@ -93,6 +94,8 @@ jobs:
               area_label="area: packages" ;;
             "plugins/watch (/watch)" | "plugins/record (/record)" | "plugins/clipy-record (Record button)")
               area_label="area: plugins" ;;
+            "CI or scripts")
+              area_label="area: ci" ;;
             "Docs")
               area_label="area: docs" ;;
             *)
