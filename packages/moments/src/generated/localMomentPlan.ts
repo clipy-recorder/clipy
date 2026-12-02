@@ -175,7 +175,10 @@ function projectV1(moments: readonly {
     }) => (m.spoken ? 0 : V1_GESTURE_PRIORITY[m.moment.source]);
     const ranked = [...moments].sort((a, b) => priority(a) - priority(b) || a.moment.frame_at_ms - b.moment.frame_at_ms);
     const seen = new Set<number>();
-    const kept: Array<{ timestamp_ms: number; reason: string }> = [];
+    const kept: Array<{
+        timestamp_ms: number;
+        reason: string;
+    }> = [];
     for (const { moment } of ranked) {
         if (seen.has(moment.frame_at_ms))
             continue;

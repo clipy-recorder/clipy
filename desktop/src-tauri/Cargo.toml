@@ -20,9 +20,9 @@ default = ["local"]
 cloud = []
 # What the local edition runs in place of Clipy's servers: moment selection on
 # this computer (plus an optional model provider of the user's own), local
-# settings and keys, and on Windows own-key transcription (`clipy-local-stt`,
-# the on-device engine, is in both editions on macOS and Windows, so it is not
-# part of this feature). Build
+# settings and keys, and own-key transcription (`clipy-local-stt`, the
+# on-device engine and the providers, is in both editions on macOS and
+# Windows, so it is not part of this feature). Build
 # the local edition with no flags; it is the default here.
 local = [
     "dep:clipy-local-moments",
@@ -129,6 +129,8 @@ tokio-tungstenite = { version = "0.30", default-features = false, features = ["h
 # linked, Metal shaders embedded) for the `whisper-small` model, the one that
 # takes the transcription dictionary as its prompt.
 clipy-local-stt = { path = "crates/clipy-local-stt", default-features = false, features = ["local", "static", "whisper", "metal"] }
+# Own-key transcription providers (OpenRouter, OpenAI, ...) in both editions.
+clipy-local-edition = { path = "crates/clipy-local-edition", optional = true, features = ["stt"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

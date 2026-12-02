@@ -17,6 +17,8 @@
 //! data folder through `keychain.rs`. No key is ever returned, logged or put
 //! in an error.
 
+// The official app uses only the settings and keys (own-key transcription).
+
 use std::path::PathBuf;
 
 use clipy_local_edition::settings::{

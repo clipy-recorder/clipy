@@ -15,8 +15,13 @@ pub mod live_stt;
 #[cfg(any(target_os = "windows", target_os = "macos", test))]
 #[cfg_attr(all(target_os = "macos", not(test)), allow(dead_code))]
 mod media;
-/// Local edition: the settings commands of `settings-api.ts`.
+/// Local edition settings and keys, the commands of `settings-api.ts`. The
+/// official app reads them too, for "Your own key" transcription (`own_key`).
 pub mod settings;
+/// Transcription with a provider and the user's own key.
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[cfg_attr(target_os = "windows", allow(dead_code))]
+mod own_key;
 pub mod viewer;
 /// Saving a recording out of its folder: the video, or the whole take as a ZIP.
 mod export;
@@ -758,6 +763,11 @@ pub async fn preflight<R: Runtime>(app: &AppHandle<R>) -> Result<()> {
     if crate::transcription_models::chosen_model(app).is_some() {
         return Ok(());
     }
+    // A provider with the user's own key transcribes instead of Apple Speech.
+    #[cfg(target_os = "macos")]
+    if own_key::provider_chosen(app) {
+        return Ok(());
+    }
     let _ = app;
     tauri::async_runtime::spawn_blocking(|| -> Result<()> {
         native(json!({"op":"check", "authorize":true}))?;
@@ -795,9 +805,12 @@ pub fn start<R: Runtime>(app: &AppHandle<R>, dir: PathBuf, new_take: bool) -> Re
     // Start consuming the microphone now, so recognition runs while the take
     // does and only the tail is left at Stop. A failure here is not fatal: the
     // processing thread falls back to transcribing the recording file.
+    // Not when a provider with the user's own key transcribes the take.
     #[cfg(target_os = "macos")]
-    if let Err(error) = live_stt::begin() {
-        tracing::warn!("live transcription unavailable, using the recording file: {error:#}");
+    if !own_key::provider_chosen(app) {
+        if let Err(error) = live_stt::begin() {
+            tracing::warn!("live transcription unavailable, using the recording file: {error:#}");
+        }
     }
     let app = app.clone();
     let handle = tauri::async_runtime::handle();
@@ -1120,6 +1133,18 @@ fn narration_moments(notes: &[NarrationNote], planned: &[Moment], duration_ms: u
     out
 }
 
+/// Records where a take's audio is going with the user's own key, before it
+/// is sent, and updates the AREC already on disk: the local edition's
+/// disclosure record. (Clipy Local on Windows records it in
+/// `edition::transcribe`.)
+#[cfg(target_os = "macos")]
+fn record_own_key_recipient(
+    dir: &Path,
+    recipient: &clipy_local_edition::disclosure::Recipient,
+) -> Result<()> {
+    edition::update_disclosure(dir, |d| d.add_audio(recipient.clone()))
+}
+
 fn process<R: Runtime>(
     app: &AppHandle<R>,
     dir: &Path,
@@ -1135,38 +1160,57 @@ fn process<R: Runtime>(
     } else {
         Transcript::default()
     };
+    // A provider with the user's own key replaces the built-in engine for
+    // recordings (`own_key`). Clipy Local on Windows runs it inside
+    // `edition::transcribe` instead.
+    #[cfg(target_os = "macos")]
+    let own = own_key::chosen(app);
+    #[cfg(target_os = "macos")]
+    let own_used = !matches!(own, own_key::OwnKey::Off);
     status(app, dir, "transcribing", &edition::transcribing_message(app))?;
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     let video = dir.join("recording.mp4");
     #[cfg(target_os = "macos")]
-    let model = crate::transcription_models::chosen_model(app);
-    #[cfg(target_os = "windows")]
-    local_edition_transcribe(app, dir, cancel, handle, &video, &mut transcript, &transcript_path)?;
-    #[cfg(target_os = "macos")]
-    let apple_failed = resolve_apple_outcome(
-        model.is_some(),
-        cancel.load(Ordering::SeqCst),
-        transcribe_on_device(app, dir, cancel, &video, &mut transcript, &transcript_path),
-    )?;
-    // Apple Speech transcribes in the system language (SFSpeech uses the
-    // current locale, SpeechAnalyzer its supported equivalent). A downloaded
-    // model below replaces this with the language it reports.
-    #[cfg(target_os = "macos")]
-    if !apple_failed && transcript.language.is_none() {
-        transcript.language = apple_speech_locale();
-    }
-    #[cfg(target_os = "macos")]
-    if let Some(model) = model {
-        transcribe_with_model(
+    if own_used {
+        own_key::transcribe(
             app,
             dir,
             cancel,
             &video,
             &mut transcript,
             &transcript_path,
-            model,
-            apple_failed,
+            own,
+            |recipient| record_own_key_recipient(dir, recipient),
         )?;
+    }
+    #[cfg(target_os = "windows")]
+    local_edition_transcribe(app, dir, cancel, handle, &video, &mut transcript, &transcript_path)?;
+    #[cfg(target_os = "macos")]
+    if !own_used {
+        let model = crate::transcription_models::chosen_model(app);
+        let apple_failed = resolve_apple_outcome(
+            model.is_some(),
+            cancel.load(Ordering::SeqCst),
+            transcribe_on_device(app, dir, cancel, &video, &mut transcript, &transcript_path),
+        )?;
+        // Apple Speech transcribes in the system language (SFSpeech uses the
+        // current locale, SpeechAnalyzer its supported equivalent). A
+        // downloaded model below replaces this with the language it reports.
+        if !apple_failed && transcript.language.is_none() {
+            transcript.language = apple_speech_locale();
+        }
+        if let Some(model) = model {
+            transcribe_with_model(
+                app,
+                dir,
+                cancel,
+                &video,
+                &mut transcript,
+                &transcript_path,
+                model,
+                apple_failed,
+            )?;
+        }
     }
     // Cleanup, then the dictionary's spelling pass, before the status leaves
     // "transcribing" (a talk take pastes the words as soon as it does). Agent

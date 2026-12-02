@@ -182,12 +182,12 @@ impl TranscriptionKind {
         })
     }
 
-    /// Kinds this platform can run. The Mac transcribes with Apple Speech
-    /// only (the transcription crate is not in the Mac build); Windows has no
-    /// Apple Speech.
+    /// Kinds this platform can run. The Mac transcribes with Apple Speech or
+    /// a provider with the user's key (Clipy Local's Mac build has no
+    /// downloaded models); Windows has no Apple Speech.
     pub fn allowed_on(self, platform: Platform) -> bool {
         match platform {
-            Platform::Mac => self == TranscriptionKind::Apple,
+            Platform::Mac => self == TranscriptionKind::Apple || self.is_provider(),
             Platform::Windows => self != TranscriptionKind::Apple,
             Platform::Other => true,
         }
@@ -382,7 +382,8 @@ impl StoredTranscription {
                 TranscriptionKind::Local => {
                     "Downloaded transcription models are only available on Windows.".into()
                 }
-                _ => "This Mac transcribes on the device with Apple Speech.".into(),
+                _ => "This Mac transcribes with Apple Speech, or with a provider and your own key."
+                    .into(),
             });
         }
         if self.kind == TranscriptionKind::Local && self.local_model.is_none() {
@@ -1111,8 +1112,23 @@ mod tests {
         )
         .unwrap_err()
         .contains("Windows"));
-        assert!(apply_save(&mac, &keys, &req("deepgram", Value::Null), Platform::Mac).is_err());
+        assert!(apply_save(&mac, &keys, &req("none", Value::Null), Platform::Mac).is_err());
         assert!(apply_save(&mac, &keys, &req("apple", Value::Null), Platform::Mac).is_ok());
+        // A provider with the user's key works on the Mac too.
+        for kind in [
+            "openrouter",
+            "openai",
+            "groq",
+            "deepgram",
+            "assemblyai",
+            "elevenlabs",
+            "gemini",
+        ] {
+            assert!(
+                apply_save(&mac, &keys, &req(kind, Value::Null), Platform::Mac).is_ok(),
+                "{kind}"
+            );
+        }
         let win = windows();
         assert!(
             apply_save(&win, &keys, &req("apple", Value::Null), Platform::Windows)

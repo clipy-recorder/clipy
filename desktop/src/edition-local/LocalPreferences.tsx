@@ -8,6 +8,7 @@ import { MeetingSettings } from "../components/recorder/MeetingSettings";
 import { LOCAL_PROJECT_URL } from "../lib/edition";
 import { useDesktopT, type DesktopT } from "../lib/messages";
 import { deviceName, isWindows } from "../lib/platform";
+import { TRANSCRIPTION_PROVIDERS } from "./transcriptionProviders";
 import {
   cancelLocalModelDownload,
   downloadLocalModel,
@@ -72,20 +73,22 @@ interface TranscriptionOption {
   provider: string;
 }
 
+/** A provider with the user's own key: the audio goes to it. */
+const PROVIDER_TRANSCRIPTION: TranscriptionOption[] = TRANSCRIPTION_PROVIDERS.map((p) => ({
+  value: p.kind as TranscriptionChoice,
+  label: `${p.name} (your key)`,
+  provider: p.name,
+}));
+
 const MAC_TRANSCRIPTION: TranscriptionOption[] = [
   { value: "apple", label: "On this Mac (Apple Speech)", provider: "" },
+  ...PROVIDER_TRANSCRIPTION,
 ];
 
 const WINDOWS_TRANSCRIPTION: TranscriptionOption[] = [
   { value: "local:english-fast", label: "English, fast (download, about 104 MB)", provider: "" },
   { value: "local:multilingual", label: "All languages (download, about 161 MB)", provider: "" },
-  { value: "openrouter", label: "OpenRouter (your key)", provider: "OpenRouter" },
-  { value: "openai", label: "OpenAI (your key)", provider: "OpenAI" },
-  { value: "groq", label: "Groq (your key)", provider: "Groq" },
-  { value: "deepgram", label: "Deepgram (your key)", provider: "Deepgram" },
-  { value: "assemblyai", label: "AssemblyAI (your key)", provider: "AssemblyAI" },
-  { value: "elevenlabs", label: "ElevenLabs (your key)", provider: "ElevenLabs" },
-  { value: "gemini", label: "Gemini (your key)", provider: "Gemini" },
+  ...PROVIDER_TRANSCRIPTION,
 ];
 
 const TRANSCRIPTION_OPTIONS = isWindows ? WINDOWS_TRANSCRIPTION : MAC_TRANSCRIPTION;
@@ -627,19 +630,10 @@ function TranscriptionSection({
     });
   };
 
-  if (!isWindows) {
-    return (
-      <SettingRow
-        title={t("local.preferences.transcription.title")}
-        subtitle={t("local.preferences.transcription.macSubtitle")}
-      />
-    );
-  }
-
   return (
     <SettingRow
       title={t("local.preferences.transcription.title")}
-      subtitle={t("local.preferences.transcription.windowsSubtitle")}
+      subtitle={t(isWindows ? "local.preferences.transcription.windowsSubtitle" : "local.preferences.transcription.macKeySubtitle")}
       trailing={
         <InlineSelect<TranscriptionChoice>
           ariaLabel={t("local.preferences.transcription.title")}

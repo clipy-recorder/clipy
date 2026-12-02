@@ -13,9 +13,9 @@ publish = false
 
 [features]
 default = []
-# Provider configs for clipy-local-stt (Windows transcription) built from the
-# saved settings. The app turns it on for Windows only, where it links
-# clipy-local-stt; the Mac never does.
+# Provider configs for clipy-local-stt built from the saved settings: the
+# own-key transcription providers. The app turns it on for macOS and Windows,
+# where it links clipy-local-stt.
 stt = ["dep:clipy-local-stt"]
 
 [dependencies]
