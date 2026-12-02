@@ -114,6 +114,180 @@ struct VideoLane {
     height: u32,
 }
 
+/// H.264 encoders are tried in preference order. `find_by_name` only says
+/// that FFmpeg was built with an encoder; `open_with` is the runtime probe
+/// that determines whether this machine's driver and GPU can actually use it.
+const WINDOWS_UNKNOWN_GPU_ENCODERS: &[&str] =
+    &["h264_nvenc", "h264_qsv", "h264_amf", "h264_mf", "libx264"];
+// Keep the detected adapter first, then probe other vendors as well. On
+// hybrid-GPU systems the display adapter and the best available encoder may
+// be different devices; opening the encoder is the authoritative capability
+// check. Media Foundation and CPU encoding remain the final fallbacks.
+const WINDOWS_NVIDIA_ENCODERS: &[&str] =
+    &["h264_nvenc", "h264_qsv", "h264_amf", "h264_mf", "libx264"];
+const WINDOWS_INTEL_ENCODERS: &[&str] =
+    &["h264_qsv", "h264_nvenc", "h264_amf", "h264_mf", "libx264"];
+const WINDOWS_AMD_ENCODERS: &[&str] = &["h264_amf", "h264_nvenc", "h264_qsv", "h264_mf", "libx264"];
+const MACOS_ENCODERS: &[&str] = &["h264_videotoolbox", "libx264"];
+const SOFTWARE_ENCODER: &[&str] = &["libx264"];
+
+fn windows_video_encoder_candidates(vendor_id: Option<&str>) -> &'static [&'static str] {
+    match vendor_id {
+        Some(vendor) if vendor.eq_ignore_ascii_case("10DE") => WINDOWS_NVIDIA_ENCODERS,
+        Some(vendor) if vendor.eq_ignore_ascii_case("8086") => WINDOWS_INTEL_ENCODERS,
+        Some(vendor) if vendor.eq_ignore_ascii_case("1002") => WINDOWS_AMD_ENCODERS,
+        _ => WINDOWS_UNKNOWN_GPU_ENCODERS,
+    }
+}
+
+fn video_encoder_candidates_for(
+    target_os: &str,
+    windows_vendor_id: Option<&str>,
+) -> &'static [&'static str] {
+    match target_os {
+        "windows" => windows_video_encoder_candidates(windows_vendor_id),
+        "macos" => MACOS_ENCODERS,
+        _ => SOFTWARE_ENCODER,
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn primary_windows_display_gpu_vendor_id() -> Option<String> {
+    use windows::core::PCWSTR;
+    use windows::Win32::Graphics::Gdi::{
+        EnumDisplayDevicesW, DISPLAY_DEVICEW, DISPLAY_DEVICE_ATTACHED_TO_DESKTOP,
+        DISPLAY_DEVICE_PRIMARY_DEVICE,
+    };
+
+    let mut first_attached_vendor = None;
+    for index in 0u32.. {
+        let mut device = DISPLAY_DEVICEW {
+            cb: std::mem::size_of::<DISPLAY_DEVICEW>() as u32,
+            ..Default::default()
+        };
+        // SAFETY: `cb` is initialized as required by EnumDisplayDevicesW;
+        // enumeration ends when Windows returns FALSE.
+        if !unsafe { EnumDisplayDevicesW(PCWSTR::null(), index, &mut device, 0) }.as_bool() {
+            break;
+        }
+        if device.StateFlags & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP == 0 {
+            continue;
+        }
+        let end = device
+            .DeviceID
+            .iter()
+            .position(|unit| *unit == 0)
+            .unwrap_or(device.DeviceID.len());
+        let id = String::from_utf16_lossy(&device.DeviceID[..end]);
+        if let Some(vendor) = id
+            .to_ascii_uppercase()
+            .split("VEN_")
+            .nth(1)
+            .and_then(|tail| tail.get(..4))
+        {
+            let vendor = vendor.to_string();
+            if device.StateFlags & DISPLAY_DEVICE_PRIMARY_DEVICE != 0 {
+                return Some(vendor);
+            }
+            first_attached_vendor.get_or_insert(vendor);
+        }
+    }
+    first_attached_vendor
+}
+
+#[cfg(not(target_os = "windows"))]
+fn primary_windows_display_gpu_vendor_id() -> Option<String> {
+    None
+}
+
+fn video_encoder_options(name: &str, cfg: &Config) -> Dictionary<'static> {
+    let mut options = Dictionary::new();
+    match name {
+        "h264_videotoolbox" => {
+            options.set("realtime", "true");
+            options.set("constant_bit_rate", "false");
+        }
+        "h264_nvenc" => {
+            // p4 keeps the default medium-quality preset while `ll` keeps
+            // the live recorder's encode latency low.
+            options.set("preset", "p4");
+            options.set("tune", "ll");
+        }
+        "h264_qsv" => {
+            options.set("preset", "veryfast");
+            options.set("async_depth", "1");
+        }
+        "h264_amf" => {
+            options.set("usage", "lowlatency");
+        }
+        "h264_mf" => {
+            options.set("rate_control", "ld_vbr");
+            options.set("hw_encoding", "true");
+        }
+        "libx264" => {
+            let keyint = (cfg.fps * 2).to_string();
+            options.set("preset", "ultrafast");
+            options.set("tune", "zerolatency");
+            options.set("g", &keyint);
+            options.set("keyint_min", &keyint);
+        }
+        _ => {}
+    }
+    options
+}
+
+fn open_video_encoder(
+    codec: Codec,
+    name: &str,
+    cfg: &Config,
+    global_header: bool,
+) -> Result<encoder::Video> {
+    let mut encoder_ctx = codec::context::Context::new_with_codec(codec);
+    encoder_ctx.set_threading(codec::threading::Config::count(2));
+
+    let mut video_encoder = encoder_ctx.encoder().video()?;
+    if global_header {
+        video_encoder.set_flags(codec::Flags::GLOBAL_HEADER);
+    }
+    video_encoder.set_width(cfg.width);
+    video_encoder.set_height(cfg.height);
+    video_encoder.set_format(Pixel::NV12);
+    video_encoder.set_time_base(Rational::new(1, VIDEO_TIME_BASE));
+    video_encoder.set_frame_rate(Some(Rational::new(cfg.fps as i32, 1)));
+    video_encoder.set_bit_rate(cfg.video_bitrate_bps);
+    video_encoder.set_max_bit_rate(constrained_vbr_max_bitrate(cfg.video_bitrate_bps));
+    video_encoder.set_gop(cfg.fps * 2);
+
+    video_encoder
+        .open_with(video_encoder_options(name, cfg))
+        .map_err(|e| anyhow!("{name} open: {e:?}"))
+}
+
+/// Exercise the selected encoder with a real frame before creating the MP4
+/// stream. Some hardware drivers defer device/session initialization until the
+/// first frame is submitted. The probe encoder is discarded afterward; the
+/// active encoder is opened fresh so the test packet can never enter the take.
+fn probe_video_encoder(mut probe: encoder::Video, name: &str, cfg: &Config) -> Result<()> {
+    let mut frame = frame::Video::new(Pixel::NV12, cfg.width, cfg.height);
+    // Valid limited-range black NV12 (neutral chroma).
+    frame.data_mut(0).fill(16);
+    frame.data_mut(1).fill(128);
+    frame.set_pts(Some(0));
+
+    probe
+        .send_frame(&frame)
+        .map_err(|e| anyhow!("{name} probe frame submission: {e:?}"))?;
+    probe
+        .send_eof()
+        .map_err(|e| anyhow!("{name} probe flush: {e:?}"))?;
+
+    let mut packet = ffmpeg::Packet::empty();
+    probe
+        .receive_packet(&mut packet)
+        .map_err(|e| anyhow!("{name} probe encode: {e:?}"))?;
+    Ok(())
+}
+
 /// Scales a frame of one size into the encoder's size, keeping its aspect
 /// ratio, with black bars filling the rest (as Cap does for a display whose
 /// size changed mid-take).
@@ -293,8 +467,7 @@ impl Mp4Encoder {
         if !self.silence_prefill || target_us <= 0 {
             return;
         }
-        let target_samples =
-            target_us.saturating_mul(SAMPLE_RATE as i64) / VIDEO_TIME_BASE as i64;
+        let target_samples = target_us.saturating_mul(SAMPLE_RATE as i64) / VIDEO_TIME_BASE as i64;
         if let Err(err) = self.audio.pad_silence_to(&mut self.output, target_samples) {
             // Never let the prefill cost a video frame: give up on it and
             // leave the audio track to real audio, as before.
@@ -401,33 +574,14 @@ impl VideoLane {
         cfg: &Config,
         global_header: bool,
     ) -> Result<Self> {
-        // Prefer hardware: VideoToolbox H.264. Falls back to libx264 if VT
-        // isn't available (shouldn't happen on macOS but worth being safe).
-        let (codec, encoder_options) = pick_video_codec(cfg);
+        // Do not add the stream until a candidate has opened successfully:
+        // a failed hardware attempt must not leave a partial stream behind.
+        let (codec, video_encoder) = pick_video_codec(cfg, global_header)?;
 
-        // VideoToolbox wants NV12 input on macOS. SCK delivers BGRA, so
-        // we always plumb a converter on this path. (The converter is
-        // cheap and runs in CPU since SCK frames are CPU-side already.)
+        // NV12 is accepted by VideoToolbox and is the safest common input
+        // format across the Windows hardware encoders. The capture side
+        // normally gives us BGRA, so convert at this boundary.
         let encoder_format = Pixel::NV12;
-        let mut encoder_ctx = codec::context::Context::new_with_codec(codec);
-        encoder_ctx.set_threading(codec::threading::Config::count(2));
-
-        let mut video_encoder = encoder_ctx.encoder().video()?;
-        if global_header {
-            video_encoder.set_flags(codec::Flags::GLOBAL_HEADER);
-        }
-        video_encoder.set_width(cfg.width);
-        video_encoder.set_height(cfg.height);
-        video_encoder.set_format(encoder_format);
-        video_encoder.set_time_base(Rational::new(1, VIDEO_TIME_BASE));
-        video_encoder.set_frame_rate(Some(Rational::new(cfg.fps as i32, 1)));
-        video_encoder.set_bit_rate(cfg.video_bitrate_bps);
-        video_encoder.set_max_bit_rate(constrained_vbr_max_bitrate(cfg.video_bitrate_bps));
-        video_encoder.set_gop(cfg.fps * 2);
-
-        let video_encoder = video_encoder
-            .open_with(encoder_options)
-            .map_err(|e| anyhow!("video encoder open: {e:?}"))?;
 
         let mut stream = output.add_stream(codec)?;
         let stream_index = stream.index();
@@ -570,32 +724,51 @@ impl VideoLane {
     }
 }
 
-fn pick_video_codec(cfg: &Config) -> (Codec, Dictionary<'static>) {
-    let mut options = Dictionary::new();
+fn pick_video_codec(cfg: &Config, global_header: bool) -> Result<(Codec, encoder::Video)> {
+    let windows_vendor_id = primary_windows_display_gpu_vendor_id();
+    let (codec, video_encoder) = select_video_encoder(
+        video_encoder_candidates_for(std::env::consts::OS, windows_vendor_id.as_deref()),
+        |name| {
+            let codec = encoder::find_by_name(name)
+                .ok_or_else(|| anyhow!("not present in this FFmpeg build"))?;
+            let probe = open_video_encoder(codec, name, cfg, global_header)?;
+            probe_video_encoder(probe, name, cfg)?;
+            // Reopen a clean context after the probe flushed its encoder.
+            let video_encoder = open_video_encoder(codec, name, cfg, global_header)?;
+            Ok((codec, video_encoder))
+        },
+    )?;
+    Ok((codec, video_encoder))
+}
 
-    if let Some(codec) = encoder::find_by_name("h264_videotoolbox") {
-        // Real-time mode = encoder picks lower latency over absolute
-        // best quality. Right tradeoff for live screen recording.
-        options.set("realtime", "true");
-        options.set("constant_bit_rate", "false");
-        // Long-term reference frames help quality at the same bitrate
-        // but cost the encoder a bit; safe to leave default.
-        return (codec, options);
+fn select_video_encoder<T>(
+    candidates: &'static [&'static str],
+    mut open: impl FnMut(&'static str) -> Result<T>,
+) -> Result<(T, &'static str)> {
+    let mut failures = Vec::new();
+    for &name in candidates {
+        match open(name) {
+            Ok(encoder) => {
+                tracing::info!(encoder = name, "selected H.264 encoder");
+                return Ok((encoder, name));
+            }
+            Err(err) => {
+                // Codec registration is not proof that a usable GPU/driver is
+                // installed. Preserve the reason and try the next candidate.
+                tracing::warn!(
+                    encoder = name,
+                    error = %err,
+                    "H.264 encoder could not initialize; trying next candidate"
+                );
+                failures.push(format!("{name}: {err:#}"));
+            }
+        }
     }
 
-    if let Some(codec) = encoder::find_by_name("libx264") {
-        let keyint = (cfg.fps * 2).to_string();
-        options.set("preset", "ultrafast");
-        options.set("tune", "zerolatency");
-        options.set("g", &keyint);
-        options.set("keyint_min", &keyint);
-        return (codec, options);
-    }
-
-    panic!(
-        "no H.264 encoder available (looked for h264_videotoolbox, libx264). \
-         Reinstall ffmpeg with --enable-videotoolbox or --enable-libx264."
-    );
+    Err(anyhow!(
+        "no usable H.264 encoder; tried {}",
+        failures.join("; ")
+    ))
 }
 
 fn constrained_vbr_max_bitrate(average_bps: usize) -> usize {
@@ -666,7 +839,9 @@ impl AudioLane {
                 return Ok(());
             }
             let chunk = usize::try_from((target_pts - next).min(SILENCE_PAD_CHUNK_SAMPLES))
-                .map_err(|_| anyhow!("silence gap is out of range: target={target_pts} next={next}"))?;
+                .map_err(|_| {
+                    anyhow!("silence gap is out of range: target={target_pts} next={next}")
+                })?;
             self.buffer.append_silence(chunk);
             self.drain_buffered(output)?;
         }
@@ -1139,6 +1314,78 @@ fn read_f32_sample(bytes: &[u8], sample_idx: usize) -> Result<f32> {
     Ok(f32::from_ne_bytes(bytes[start..end].try_into().unwrap()))
 }
 
+#[cfg(test)]
+mod video_encoder_selection_tests {
+    use super::*;
+
+    #[test]
+    fn windows_prefers_hardware_then_software_fallback() {
+        assert_eq!(
+            video_encoder_candidates_for("windows", None),
+            ["h264_nvenc", "h264_qsv", "h264_amf", "h264_mf", "libx264"]
+        );
+    }
+
+    #[test]
+    fn windows_prioritizes_the_detected_gpu_vendor() {
+        assert_eq!(
+            video_encoder_candidates_for("windows", Some("1002")),
+            ["h264_amf", "h264_nvenc", "h264_qsv", "h264_mf", "libx264"]
+        );
+        assert_eq!(
+            video_encoder_candidates_for("windows", Some("8086")),
+            ["h264_qsv", "h264_nvenc", "h264_amf", "h264_mf", "libx264"]
+        );
+        assert_eq!(
+            video_encoder_candidates_for("windows", Some("10de")),
+            ["h264_nvenc", "h264_qsv", "h264_amf", "h264_mf", "libx264"]
+        );
+    }
+
+    #[test]
+    fn windows_tries_all_vendors_when_adapter_is_unknown() {
+        assert_eq!(
+            video_encoder_candidates_for("windows", None),
+            ["h264_nvenc", "h264_qsv", "h264_amf", "h264_mf", "libx264"]
+        );
+    }
+
+    #[test]
+    fn unsupported_platforms_keep_the_software_encoder() {
+        assert_eq!(video_encoder_candidates_for("linux", None), &["libx264"]);
+    }
+
+    #[test]
+    fn selection_skips_unavailable_encoders_and_stops_at_first_success() {
+        let candidates: &'static [&'static str] = &["hardware-a", "hardware-b", "software"];
+        let mut tried = Vec::new();
+        let (selected, name) = select_video_encoder(candidates, |candidate| {
+            tried.push(candidate);
+            if candidate == "software" {
+                Ok(7)
+            } else {
+                Err(anyhow!("device unavailable"))
+            }
+        })
+        .unwrap();
+
+        assert_eq!(tried, candidates.to_vec());
+        assert_eq!((selected, name), (7, "software"));
+    }
+
+    #[test]
+    fn selection_reports_all_failures_when_no_encoder_opens() {
+        let error = select_video_encoder(&["hardware", "software"], |_| {
+            Err(anyhow!("driver rejected encoder"))
+        })
+        .unwrap_err()
+        .to_string();
+
+        assert!(error.contains("hardware: driver rejected encoder"));
+        assert!(error.contains("software: driver rejected encoder"));
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Smoke test (macOS only — uses a hardcoded brew ffprobe path for verification)
 // ---------------------------------------------------------------------------
@@ -1313,7 +1560,11 @@ mod tests {
         // Hand the file to ffprobe — if it can demux video + audio
         // streams cleanly, we're confident the muxer output is sound.
         let pinned = std::path::Path::new("/opt/homebrew/opt/ffmpeg@7/bin/ffprobe");
-        let ffprobe_bin = if pinned.exists() { pinned.as_os_str() } else { std::ffi::OsStr::new("ffprobe") };
+        let ffprobe_bin = if pinned.exists() {
+            pinned.as_os_str()
+        } else {
+            std::ffi::OsStr::new("ffprobe")
+        };
         let ffprobe = std::process::Command::new(ffprobe_bin)
             .args([
                 "-v",
@@ -1497,7 +1748,8 @@ mod tests {
 
         let mut enc = Mp4Encoder::open(&dir.path().join("real.mp4"), cfg).expect("open");
         enc.enable_silence_prefill();
-        enc.queue_audio(silent_audio_frame(1024, 0)).expect("queue_audio");
+        enc.queue_audio(silent_audio_frame(1024, 0))
+            .expect("queue_audio");
         for i in 0..90i64 {
             enc.queue_video(black_nv12_frame(cfg.width, cfg.height, i * frame_us))
                 .expect("queue_video");
@@ -1511,7 +1763,8 @@ mod tests {
         );
         // Real audio inside the lag window still lands where it belongs.
         let at = enc.audio.buffer.next_sample_pts.unwrap();
-        enc.queue_audio(silent_audio_frame(1024, at)).expect("queue_audio");
+        enc.queue_audio(silent_audio_frame(1024, at))
+            .expect("queue_audio");
         assert_eq!(enc.audio.buffer.next_sample_pts, Some(at + 1024));
         enc.finish().expect("finish");
         assert_eq!(

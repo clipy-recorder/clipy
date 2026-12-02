@@ -51,9 +51,9 @@ mod types;
 
 // Phase 2 — capture, encoding, recording state machine.
 // Encoding goes through `encoder` (ffmpeg-next + h264_videotoolbox on macOS,
-// libx264 on Windows + AAC on both). The previous AVAssetWriter-based
-// `av_writer.rs` was retired after the ffmpeg path proved out; see commits
-// `9dc8c9c` and `7811b1b` for history.
+// Windows hardware H.264 encoders with libx264 fallback + AAC on both). The
+// previous AVAssetWriter-based `av_writer.rs` was retired after the FFmpeg
+// path proved out; see commits `9dc8c9c` and `7811b1b` for history.
 //
 // On Windows, capture uses the Windows Graphics Capture API (WGC) via
 // `windows-capture`; system audio loopback runs through cpal's WASAPI

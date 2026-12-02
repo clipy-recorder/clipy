@@ -49,8 +49,10 @@ The recorder encodes through FFmpeg 7.
   `ffmpeg@7` works for compiling (`src-tauri/.cargo/config.toml`).
 - Windows: download a shared FFmpeg 7 build, set `FFMPEG_DIR` to its folder
   (the one with `bin`, `include` and `lib`), and the build copies its DLLs next
-  to the app. The recorder encodes H.264 with libx264 on Windows, so the build
-  needs FFmpeg with x264.
+  to the app. The recorder tries the detected GPU vendor's H.264 encoder,
+  then other available hardware encoders, Media Foundation, and finally
+  libx264. Include libx264 for the software fallback; hardware encoding also
+  requires a compatible GPU and driver at runtime.
 
 ### macOS permissions
 

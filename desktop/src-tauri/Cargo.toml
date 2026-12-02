@@ -89,8 +89,9 @@ device_query = "4.0.1"
 #
 # Encoder: ffmpeg-next pinned to Cap.so's fork (rev 49db1fede112) because
 # mainline ffmpeg-next doesn't yet track the ffmpeg 7/8 ABI. macOS encodes
-# via `h264_videotoolbox`; Windows falls back to `libx264` (the probe order
-# lives in `encoder.rs`). Both mux fragmented MP4 via libavformat.
+# via `h264_videotoolbox`; Windows probes vendor H.264 hardware encoders
+# before falling back to `libx264` (the probe order lives in `encoder.rs`).
+# Both mux fragmented MP4 via libavformat.
 uuid = { version = "1", features = ["v4", "serde"] }
 bytes = "1"
 futures = "0.3"
