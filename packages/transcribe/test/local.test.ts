@@ -20,6 +20,18 @@ function fakeParakeetDir(): string {
   return root;
 }
 
+/** A Whisper model folder that reads as installed, holding empty files. */
+function fakeWhisperDir(): string {
+  const root = tempDir();
+  const dir = join(root, "multilingual");
+  mkdirSync(dir);
+  writeFileSync(join(dir, "encoder.int8.onnx"), "");
+  writeFileSync(join(dir, "decoder.int8.onnx"), "");
+  writeFileSync(join(dir, "tokens.txt"), "");
+  writeFileSync(join(dir, ".installed.json"), JSON.stringify({ version: "whisper-base-int8-1" }));
+  return root;
+}
+
 /** A speech engine that answers every piece with these tokens and start times (seconds into the piece). */
 function fakeEngine(tokens: string[], timestamps: number[]): string {
   const path = join(tempDir(), "engine.cjs");
@@ -27,6 +39,16 @@ function fakeEngine(tokens: string[], timestamps: number[]): string {
   writeFileSync(
     path,
     `exports.OfflineRecognizer = { createAsync: async () => ({ createStream: () => ({ acceptWaveform() {} }), decodeAsync: async () => (${answer}) }) };`,
+  );
+  return path;
+}
+
+/** A speech engine that answers successive pieces with plain text and optional language tags (like Whisper). */
+function fakeWhisperEngine(answers: Array<{ text: string; lang?: string }>): string {
+  const path = join(tempDir(), "whisper-engine.cjs");
+  writeFileSync(
+    path,
+    `const answers = ${JSON.stringify(answers)}; let i = 0; exports.OfflineRecognizer = { createAsync: async () => ({ createStream: () => ({ acceptWaveform() {} }), decodeAsync: async () => answers[Math.min(i++, answers.length - 1)] }) };`,
   );
   return path;
 }
@@ -447,5 +469,36 @@ describe.runIf(process.features.typescript)("transcribeLocal timeline", () => {
       { startMs: 500, endMs: 1400, text: "open settings" },
       { startMs: 2300, endMs: 3000, text: "click save" },
     ]);
+  });
+
+  it.each([
+    ["jw", "jv"],
+    ["EN", "en"],
+    ["en-US", "en"],
+    ["eng", "en"],
+    ["und", undefined],
+    ["unknown", undefined],
+  ] as const)("normalizes detected language %j to %j", async (reported, expected) => {
+    const engine = fakeWhisperEngine([{ text: "Halo", lang: reported }]);
+    const r = await transcribeLocal(await audioInput(3), "multilingual", fakeWhisperDir(), engine);
+    expect(r.language).toBe(expected);
+  });
+
+  it("combines differently formatted tags for the same language into one vote", async () => {
+    const engine = fakeWhisperEngine([
+      { text: "one", lang: "fr" },
+      { text: "two", lang: "fr" },
+      { text: "three", lang: "EN" },
+      { text: "four", lang: "en-US" },
+      { text: "five", lang: "eng" },
+    ]);
+    const silences = [
+      { startSec: 24, endSec: 25 },
+      { startSec: 48, endSec: 49 },
+      { startSec: 72, endSec: 73 },
+      { startSec: 96, endSec: 97 },
+    ];
+    const r = await transcribeLocal(await audioInput(120, silences), "multilingual", fakeWhisperDir(), engine);
+    expect(r.language).toBe("en");
   });
 });

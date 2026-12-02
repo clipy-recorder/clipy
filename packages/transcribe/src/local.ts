@@ -20,7 +20,7 @@ import {
   type SilenceSpan,
 } from "./chunking.js";
 import { formatBytes, LOCAL_MODELS, modelFilePaths, modelStatus } from "./models.js";
-import { NO_SPEECH_GAP_REASON, pieceGap, piecesWithoutSpeech, type AudioInput, type EngineOutput } from "./providers/common.js";
+import { languageCode, NO_SPEECH_GAP_REASON, pieceGap, piecesWithoutSpeech, type AudioInput, type EngineOutput } from "./providers/common.js";
 import type { LocalModelId, TranscriptGap } from "./types.js";
 
 /**
@@ -312,7 +312,8 @@ export async function transcribeLocal(
       continue;
     }
     succeeded++;
-    if (a.lang) langs.set(a.lang, (langs.get(a.lang) ?? 0) + 1);
+    const lang = languageCode(a.lang);
+    if (lang) langs.set(lang, (langs.get(lang) ?? 0) + 1);
     if (a.tokens.length > 0 && a.timestamps.length === a.tokens.length) {
       timed.push(...tokensInCore(audio, a.tokens, a.timestamps));
     } else {
