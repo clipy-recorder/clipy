@@ -611,10 +611,17 @@ export function onRecordingAudioWarning(
   );
 }
 
+export interface CountdownTickDto {
+  recordingId: string;
+  value: number;
+}
+
 export function onCountdownTick(
-  handler: (n: number) => void
+  handler: (n: number, recordingId: string) => void
 ): Promise<UnlistenFn> {
-  return listenIfAvailable<number>("countdown-tick", (event) => handler(event.payload));
+  return listenIfAvailable<CountdownTickDto>("countdown-tick", (event) =>
+    handler(event.payload.value, event.payload.recordingId),
+  );
 }
 
 // Mirrors `local::Status` in Rust — the same shape `status.json` holds on disk.

@@ -21,7 +21,8 @@ use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
 use crate::types::{
-    new_recording_id, AudioOptionsDto, CaptureSourceDto, CaptureSourceMetadataDto, RecordingId,
+    new_recording_id, AudioOptionsDto, CaptureSourceDto, CaptureSourceMetadataDto, CountdownTickDto,
+    RecordingId,
     RecordingMetadata, RecordingPhase, RecordingStateDto, RecoverableRecordingDto, ShareLinkDto,
     SourceHighlightRectDto, StudioRecordingDto, VideoOptionsDto, WebcamCaptureDto,
     EVENT_COUNTDOWN_TICK, EVENT_RECORDING_AUDIO_WARNING, EVENT_RECORDING_STATE_CHANGED,
@@ -593,6 +594,10 @@ pub struct RecordingController {
     /// to interrupt never-terminal upload retries (dead network after
     /// Stop would otherwise pin "Uploading…" forever).
     upload_cancel: Arc<Mutex<Option<std::sync::Arc<dyn Fn() + Send + Sync>>>>,
+    /// The countdown task and its overlay are owned by a recording id. The
+    /// lock also serializes overlay show/hide with cancellation so an older
+    /// task cannot hide a newer take's countdown.
+    countdown: Mutex<CountdownControl>,
     /// Makes restart-to-update and recording start mutually exclusive.
     /// `start()` holds it through the Idle→Countdown transition;
     /// `restart_to_apply_update` holds it across its gate checks, the
@@ -601,6 +606,87 @@ pub struct RecordingController {
     /// never begin once a start is past its phase check.
     start_restart_gate: Arc<tokio::sync::Mutex<()>>,
 }
+
+#[derive(Default)]
+struct CountdownControl {
+    next_generation: u64,
+    active: Option<ActiveCountdown>,
+}
+
+struct ActiveCountdown {
+    recording_id: RecordingId,
+    generation: u64,
+    cancel: oneshot::Sender<()>,
+}
+
+struct CountdownTask {
+    recording_id: RecordingId,
+    generation: u64,
+    cancel: oneshot::Receiver<()>,
+}
+
+impl CountdownControl {
+    fn begin(&mut self, recording_id: RecordingId) -> CountdownTask {
+        if let Some(previous) = self.active.take() {
+            let _ = previous.cancel.send(());
+        }
+        self.next_generation = self.next_generation.wrapping_add(1);
+        let generation = self.next_generation;
+        let (cancel, receiver) = oneshot::channel();
+        self.active = Some(ActiveCountdown {
+            recording_id: recording_id.clone(),
+            generation,
+            cancel,
+        });
+        CountdownTask {
+            recording_id,
+            generation,
+            cancel: receiver,
+        }
+    }
+
+    fn take_cancel(&mut self, recording_id: &str) -> Option<oneshot::Sender<()>> {
+        if self
+            .active
+            .as_ref()
+            .is_some_and(|active| active.recording_id == recording_id)
+        {
+            self.active.take().map(|active| active.cancel)
+        } else {
+            None
+        }
+    }
+
+    fn is_current(&self, task: &CountdownTask) -> bool {
+        self.is_current_generation(&task.recording_id, task.generation)
+    }
+
+    fn is_current_generation(&self, recording_id: &str, generation: u64) -> bool {
+        self.active.as_ref().is_some_and(|active| {
+            active.recording_id == recording_id && active.generation == generation
+        })
+    }
+
+    fn finish(&mut self, task: &CountdownTask) -> bool {
+        if self.is_current(task) {
+            self.active = None;
+            true
+        } else {
+            false
+        }
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct RecordingCountdownCancelled;
+
+impl std::fmt::Display for RecordingCountdownCancelled {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("Recording countdown cancelled")
+    }
+}
+
+impl std::error::Error for RecordingCountdownCancelled {}
 
 /// `stop()` called with nothing recording: a double Stop (tray, hotkey and
 /// HUD racing each other), not a failure. Typed so callers can tell it
@@ -636,6 +722,7 @@ impl RecordingController {
             last_upload_outcome: Arc::new(Mutex::new(None)),
             last_studio_recording: Arc::new(Mutex::new(None)),
             upload_cancel: Arc::new(Mutex::new(None)),
+            countdown: Mutex::new(CountdownControl::default()),
             start_restart_gate: Arc::new(tokio::sync::Mutex::new(())),
         }
     }
@@ -909,18 +996,36 @@ impl RecordingController {
         };
 
         self.set_phase(app, RecordingPhase::Countdown, Some(recording_id.clone()));
+        let countdown_task = if crate::types::normalize_countdown_seconds(countdown_seconds) == 0 {
+            None
+        } else {
+            let mut countdown = self.countdown.lock();
+            let state = self.state.lock();
+            if state.phase == RecordingPhase::Countdown
+                && state.recording_id.as_deref() == Some(recording_id.as_str())
+            {
+                let task = countdown.begin(recording_id.clone());
+                if let Some(window) = app.get_webview_window("countdown") {
+                    let _ = window.show();
+                }
+                Some(task)
+            } else {
+                None
+            }
+        };
         // Phase is now non-idle, which restart_to_apply_update checks under
         // this same gate — safe to release before the long countdown/capture.
         drop(start_gate);
-        run_countdown(app, countdown_seconds).await;
+        if let Some(task) = countdown_task {
+            run_countdown(app, countdown_seconds, task, &self.countdown).await;
+        }
 
-        let cancelled = {
-            let state = self.state.lock();
-            state.recording_id.as_deref() != Some(recording_id.as_str()) || state.phase != RecordingPhase::Countdown
-        };
+        let cancelled = !countdown_is_active(&self.state.lock(), &recording_id);
         if cancelled {
             if mode == crate::types::RecordingMode::Local {
-                crate::local::discard(app, dir).await?;
+                if let Err(err) = crate::local::discard(app, dir).await {
+                    tracing::warn!("failed to discard cancelled local take: {err:#}");
+                }
             } else {
                 crate::telemetry::send(
                     app,
@@ -930,7 +1035,7 @@ impl RecordingController {
                         .reason("user_cancelled"),
                 );
             }
-            bail!("Recording countdown cancelled");
+            return Err(RecordingCountdownCancelled.into());
         }
 
         let capture_result = start_capture(
@@ -1625,6 +1730,30 @@ impl RecordingController {
         // user walked away from, and `active` is about to be emptied.
         let cancelled_at = self.state.lock().clone();
 
+        // Remove ownership and hide while holding the same lock used by a
+        // countdown's tick/final-hide path. The oneshot wakes its timer
+        // immediately; the id check keeps cancellation scoped to this take.
+        let mut countdown_cancelled = false;
+        if cancelled_at.phase == RecordingPhase::Countdown {
+            if let Some(recording_id) = cancelled_at.recording_id.as_deref() {
+                let mut countdown = self.countdown.lock();
+                let cancel = countdown.take_cancel(recording_id);
+                // Commit Idle before waking start(); otherwise the countdown
+                // future could resume and pass its phase check while this
+                // command was still completing cancellation. This also
+                // covers the 250 ms overlay-settle interval after the timer
+                // has completed and released its cancellation handle.
+                self.set_phase(app, RecordingPhase::Idle, None);
+                if let Some(window) = app.get_webview_window("countdown") {
+                    let _ = window.hide();
+                }
+                if let Some(cancel) = cancel {
+                    let _ = cancel.send(());
+                }
+                countdown_cancelled = true;
+            }
+        }
+
         // Post-Stop cancel: the uploader is inside `finish()` and `active`
         // is already empty. Flip its abort flag so never-terminal retries
         // stop pinning the Uploading phase; the in-flight finish errors
@@ -1732,7 +1861,9 @@ impl RecordingController {
                 }
             }
         }
-        self.set_phase(app, RecordingPhase::Idle, None);
+        if !countdown_cancelled {
+            self.set_phase(app, RecordingPhase::Idle, None);
+        }
         Ok(())
     }
 }
@@ -4090,24 +4221,44 @@ fn format_bytes(bytes: u64) -> String {
     }
 }
 
-async fn run_countdown<R: Runtime>(app: &AppHandle<R>, seconds: u32) {
+async fn run_countdown<R: Runtime>(
+    app: &AppHandle<R>,
+    seconds: u32,
+    mut task: CountdownTask,
+    countdown: &Mutex<CountdownControl>,
+) {
     let seconds = crate::types::normalize_countdown_seconds(seconds);
     if seconds == 0 {
         return;
     }
 
-    let window = app.get_webview_window("countdown");
-    if let Some(w) = &window {
-        let _ = w.show();
+    let task_recording_id = task.recording_id.clone();
+    let task_generation = task.generation;
+    let completed = countdown_ticks(seconds, Duration::from_secs(1), &mut task.cancel, |n| {
+        let countdown = countdown.lock();
+        if !countdown.is_current_generation(&task_recording_id, task_generation) {
+            return false;
+        }
+        let _ = app.emit(
+            EVENT_COUNTDOWN_TICK,
+            CountdownTickDto {
+                recording_id: task_recording_id.clone(),
+                value: n,
+            },
+        );
+        true
+    })
+    .await;
+    if !completed {
+        return;
     }
 
-    for n in (1..=seconds).rev() {
-        let _ = app.emit(EVENT_COUNTDOWN_TICK, n);
-        tokio::time::sleep(Duration::from_secs(1)).await;
-    }
-
-    if let Some(w) = &window {
-        let _ = w.hide();
+    let mut countdown = countdown.lock();
+    if countdown.finish(&task) {
+        if let Some(window) = app.get_webview_window("countdown") {
+            let _ = window.hide();
+        }
+        drop(countdown);
         // `hide()` returns before the compositor has actually dropped the
         // window. Capture starts immediately after this function returns, so
         // without a settle beat WGC's first frames still contain the "1"
@@ -4115,6 +4266,122 @@ async fn run_countdown<R: Runtime>(app: &AppHandle<R>, seconds: u32) {
         // frames are a stale surface the picture (camera included) appears
         // frozen for the same span.
         tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+}
+
+async fn countdown_ticks(
+    seconds: u32,
+    interval: Duration,
+    cancel: &mut oneshot::Receiver<()>,
+    mut emit_tick: impl FnMut(u32) -> bool + Send,
+) -> bool {
+    for n in (1..=seconds).rev() {
+        if !matches!(
+            cancel.try_recv(),
+            Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+        ) {
+            return false;
+        }
+        if !emit_tick(n) {
+            return false;
+        }
+        tokio::select! {
+            // `select!` consumes its branch expressions. Reborrow the
+            // receiver each iteration so the next tick can check it again.
+            _ = &mut *cancel => return false,
+            _ = tokio::time::sleep(interval) => {}
+        }
+    }
+    true
+}
+
+fn countdown_is_active(state: &RecordingStateDto, recording_id: &str) -> bool {
+    state.phase == RecordingPhase::Countdown
+        && state.recording_id.as_deref() == Some(recording_id)
+}
+
+#[cfg(test)]
+mod countdown_tests {
+    use super::{countdown_is_active, countdown_ticks, CountdownControl};
+    use crate::types::{RecordingPhase, RecordingStateDto};
+    use std::time::Duration;
+
+    #[tokio::test]
+    async fn cancelling_interrupts_the_countdown_and_stops_ticks() {
+        let mut control = CountdownControl::default();
+        let mut task = control.begin("take-1".to_string());
+        let (ticks_tx, mut ticks_rx) = tokio::sync::mpsc::unbounded_channel();
+        let countdown = tokio::spawn(async move {
+            countdown_ticks(10, Duration::from_secs(5), &mut task.cancel, |n| {
+                ticks_tx.send(n).is_ok()
+            })
+            .await
+        });
+
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(1), ticks_rx.recv())
+                .await
+                .expect("first tick should be prompt"),
+            Some(10)
+        );
+        let started = std::time::Instant::now();
+        control
+            .take_cancel("take-1")
+            .expect("active countdown should match the recording id")
+            .send(())
+            .expect("countdown task should still be listening");
+        let completed = tokio::time::timeout(Duration::from_secs(1), countdown)
+            .await
+            .expect("cancel should interrupt the one-second sleep")
+            .expect("countdown task should join");
+        assert!(!completed);
+        assert!(started.elapsed() < Duration::from_secs(1));
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert!(ticks_rx.try_recv().is_err(), "no tick may follow cancellation");
+    }
+
+    #[test]
+    fn an_old_countdown_cannot_finish_a_new_countdown() {
+        let mut control = CountdownControl::default();
+        let old = control.begin("take-old".to_string());
+        control
+            .take_cancel("take-old")
+            .expect("old countdown should be active")
+            .send(())
+            .expect("old countdown task should still be listening");
+        let new = control.begin("take-new".to_string());
+
+        assert!(!control.is_current_generation(&old.recording_id, old.generation));
+        assert!(!control.finish(&old));
+        assert!(control.is_current(&new));
+        assert!(control.finish(&new));
+    }
+
+    #[tokio::test]
+    async fn normal_countdown_emits_all_ticks_and_completes() {
+        let (_cancel_tx, mut cancel_rx) = tokio::sync::oneshot::channel();
+        let mut ticks = Vec::new();
+        let completed = countdown_ticks(3, Duration::from_millis(1), &mut cancel_rx, |n| {
+            ticks.push(n);
+            true
+        })
+        .await;
+
+        assert!(completed);
+        assert_eq!(ticks, [3, 2, 1]);
+    }
+
+    #[test]
+    fn cancelled_countdown_does_not_pass_the_capture_start_gate() {
+        let mut state = RecordingStateDto::idle();
+        state.phase = RecordingPhase::Idle;
+        assert!(!countdown_is_active(&state, "take-1"));
+
+        state.phase = RecordingPhase::Countdown;
+        state.recording_id = Some("take-1".to_string());
+        assert!(countdown_is_active(&state, "take-1"));
+        state.recording_id = Some("take-2".to_string());
+        assert!(!countdown_is_active(&state, "take-1"));
     }
 }
 

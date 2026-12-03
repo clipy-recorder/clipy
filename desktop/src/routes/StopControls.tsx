@@ -58,6 +58,7 @@ type HudTip = { text: string; y: number };
 export default function StopControls() {
   const t = useTranslations("desktop.stop");
   const [state, setState] = useState<RecordingStateDto | null>(null);
+  const countdownRecordingIdRef = useRef<string | null>(null);
   const [localMode, setLocalMode] = useState(false);
   useEffect(() => {
     getRecordingSettings().then((settings) => setLocalMode(settings.recordingMode === "local")).catch(() => {});
@@ -186,6 +187,7 @@ export default function StopControls() {
 
   const applyRecordingState = useCallback((next: RecordingStateDto) => {
     setState(next);
+    countdownRecordingIdRef.current = next.phase === "countdown" ? next.recording_id : null;
     if (
       next.phase !== "countdown" &&
       next.phase !== "recording" &&
@@ -233,8 +235,8 @@ export default function StopControls() {
     onRecordingStateChanged(applyRecordingState).then((fn) => {
       unlistenState = fn;
     });
-    onCountdownTick((value) => {
-      setCountdown(value);
+    onCountdownTick((value, recordingId) => {
+      if (recordingId === countdownRecordingIdRef.current) setCountdown(value);
     }).then((fn) => {
       unlistenCountdown = fn;
     });
