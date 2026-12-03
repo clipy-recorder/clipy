@@ -353,15 +353,12 @@ export function SettingsSheet(p: SettingsSheetProps) {
                 />
               }
             />
-            {/* The Windows app always records a window as a fixed area. */}
-            {!isWindows && (
-              <SettingRow
-                title={t("windowRecording.title")}
-                subtitle={t("windowRecording.subtitle")}
-              >
-                <WindowCaptureChoice value={p.videoOptions.windowCapture} onChange={p.onWindowCapture} />
-              </SettingRow>
-            )}
+            <SettingRow
+              title={t("windowRecording.title")}
+              subtitle={t("windowRecording.subtitle")}
+            >
+              <WindowCaptureChoice value={p.videoOptions.windowCapture} onChange={p.onWindowCapture} />
+            </SettingRow>
             <SettingRow
               title={t("countdown.title")}
               subtitle={t("countdown.subtitle")}

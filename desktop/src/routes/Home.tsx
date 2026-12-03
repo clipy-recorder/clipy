@@ -512,7 +512,7 @@ const sourceChoiceItems = (windowCapture: VideoOptionsDto["windowCapture"], t: D
   // a second line, the row grew, the refit removed the scrollbar, the text
   // unwrapped, and the menu bounced up and down. Two lines, always, in both
   // window modes (`windowSourceHint`).
-  { value: "window", label: sourceChoiceLabel("window", t), hint: windowSourceHint(windowCapture, isWindows, t), icon: "window", action: t("home.source.select") },
+  { value: "window", label: sourceChoiceLabel("window", t), hint: windowSourceHint(windowCapture, t), icon: "window", action: t("home.source.select") },
   { value: "area", label: sourceChoiceLabel("area", t), hint: t("home.source.areaHint"), icon: "region", action: t("home.source.select") },
   { value: "camera", label: sourceChoiceLabel("camera", t), icon: "camera", more: true },
 ];
@@ -718,10 +718,9 @@ export default function Home({ user, onCloud, initialLocal = false }: Props) {
     maxHeight: 720,
     windowCapture: "window",
   });
-  // A Mac window recorded by itself: the camera bubble and Flare are other
+  // A window recorded by itself: the camera bubble and Flare are other
   // windows and cannot be in it, so the picker parks the camera.
   const windowOnly = isWindowOnlyCapture({
-    isWindows,
     cameraOnly,
     sourceTab,
     windowCapture: videoOptions.windowCapture,
@@ -1769,7 +1768,6 @@ export default function Home({ user, onCloud, initialLocal = false }: Props) {
         cameraParkedForWindowRef.current =
           settings.webcam.enabled &&
           isWindowOnlyCapture({
-            isWindows,
             cameraOnly: cameraOnlyRef.current,
             sourceTab: settings.sourceTab,
             windowCapture: settings.video.windowCapture,
@@ -3378,7 +3376,7 @@ export default function Home({ user, onCloud, initialLocal = false }: Props) {
                 )}
               </div>
             )}
-            {sourceChoice === "window" && !isWindows && (
+            {sourceChoice === "window" && (
               <div className="flex items-start gap-2 px-1">
                 <Icon name={videoOptions.windowCapture === "window" ? "lock" : "region"} size={14} className="mt-[1px] shrink-0 text-ink-secondary" />
                 <p className="min-w-0 flex-1 text-[12px] leading-snug text-ink-secondary">{windowSourceNote(videoOptions.windowCapture, t)}</p>
