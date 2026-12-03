@@ -161,6 +161,7 @@ describe("buildFfmpegArgs", () => {
 
   it("records Windows with ddagrab, downloading frames from the GPU", () => {
     const args = buildFfmpegArgs({ ...base, video: { backend: "ddagrab", outputIndex: 1 }, audio: { backend: "dshow", device: "Microphone (Realtek(R) Audio)" } });
+    expect(args.slice(0, args.indexOf("-i"))).not.toContain("-thread_queue_size");
     expect(args.join(" ")).toContain("-f lavfi -i ddagrab=output_idx=1:framerate=30:draw_mouse=1");
     expect(after(args, "-vf")).toBe("hwdownload,format=bgra,scale=trunc(iw/2)*2:trunc(ih/2)*2,format=yuv420p");
     // The dshow device name stays one argv element, spaces and all.
@@ -183,11 +184,26 @@ describe("buildFfmpegArgs", () => {
 
   it("falls back to gdigrab, cropped to a display when its bounds are known", () => {
     const whole = buildFfmpegArgs({ ...base, video: { backend: "gdigrab" } });
+    expect(whole).not.toContain("-thread_queue_size");
     expect(whole.join(" ")).toContain("-f gdigrab -draw_mouse 1 -framerate 30 -i desktop");
     const cropped = buildFfmpegArgs({ ...base, video: { backend: "gdigrab", rect: { x: -1920, y: 0, width: 1920, height: 1080 } } });
     expect(after(cropped, "-offset_x")).toBe("-1920");
     expect(after(cropped, "-video_size")).toBe("1920x1080");
     expect(after(cropped, "-vf")).toBe(videoFilter("gdigrab"));
+  });
+
+  it("does not pass thread_queue_size to a DirectShow microphone input", () => {
+    const args = buildFfmpegArgs({
+      ...base,
+      video: { backend: "gdigrab" },
+      audio: { backend: "dshow", device: "Microphone (G435 Wireless Gaming Headset)" },
+    });
+
+    const audioIndex = args.indexOf("audio=Microphone (G435 Wireless Gaming Headset)");
+
+    expect(audioIndex).toBeGreaterThan(-1);
+    expect(args.slice(audioIndex - 3, audioIndex)).toEqual(["-f", "dshow", "-i"]);
+    expect(args).not.toContain("-thread_queue_size");
   });
 
   it("stops by itself after maxSeconds and keeps the keyframe interval at 2 s", () => {
@@ -353,7 +369,7 @@ describe("-thread_queue_size on inputs", () => {
   });
 
   it("is given to each input, before its -f, when the plan asks for it (FFmpeg 6 and older)", () => {
-    for (const plan of plans) {
+    for (const plan of plans.slice(0, 4)) {
       const args = buildFfmpegArgs({ ...plan, inputThreadQueue: true });
       const inputs = args.filter((a) => a === "-f").length - 1; // the last -f is the mp4 output
       const queues = args.flatMap((a, i) => (a === "-thread_queue_size" ? [i] : []));
@@ -362,6 +378,12 @@ describe("-thread_queue_size on inputs", () => {
         expect(args[i + 1]).toBe("1024");
         expect(args[i + 2]).toBe("-f");
       }
+    }
+  });
+  it("does not add thread queue size to Windows inputs", () => {
+    for (const plan of plans.slice(4)) {
+    const args = buildFfmpegArgs({ ...plan, inputThreadQueue: true });
+    expect(args).not.toContain("-thread_queue_size");
     }
   });
 });
