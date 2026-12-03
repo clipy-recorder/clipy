@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type CSSProperties } from "react";
+import { useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
 import { useTranslations } from "use-intl";
 import { LazyStore } from "@tauri-apps/plugin-store";
 import { hideNotesWindow } from "../lib/bridge";
@@ -74,16 +74,18 @@ export default function Notes() {
   };
 }, []);
 
-const changeFont = (delta: number) => {
-  const next = clampFont(fontIndex + delta);
-  if (next === fontIndex) return;
-  userChangedFontRef.current = true;
-  setFontIndex(next);
-  settingsStore
-    .set(FONT_INDEX_KEY, next)
-    .then(() => settingsStore.save())
-    .catch(() => {});
-};
+const changeFont = useCallback((delta: number) => {
+  setFontIndex((prev) => {
+    const next = clampFont(prev + delta);
+    if (next === prev) return prev;
+    userChangedFontRef.current = true;
+    settingsStore
+      .set(FONT_INDEX_KEY, next)
+      .then(() => settingsStore.save())
+      .catch(() => {});
+    return next;
+  });
+}, []);
 
 useEffect(() => {
   const onKeyDown = (e: KeyboardEvent) => {
@@ -98,7 +100,7 @@ useEffect(() => {
   };
   window.addEventListener("keydown", onKeyDown);
   return () => window.removeEventListener("keydown", onKeyDown);
-});
+}, [changeFont]);
   
   const fontSize = FONT_SIZES[fontIndex];
   const pitch = Math.round(fontSize * 1.65);
