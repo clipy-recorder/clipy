@@ -48,7 +48,8 @@ frames (never the video itself) to their private Clipy library.
 
 Useful flags, only when they apply:
 
-- `--language <code>` picks a caption language, for example `--language es`.
+- `--language <code>` picks a YouTube caption language, for example
+  `--language es` (Loom publishes at most one transcript and ignores `--language`).
 - `--transcript <file.vtt|file.srt|transcript.json>` uses captions the user
   already has.
 
@@ -91,10 +92,13 @@ clipy context import '<path to the file>' --local --json
 ```
 
 With `--local` the video, audio and screenshots stay on this machine and
-nothing is uploaded to Clipy. It also picks the key moments and saves a
-screenshot of each. (If the user has set their own model provider or
-transcription key with `clipy local setup`, the transcript or audio goes to
-that provider under its terms; the default uses neither.)
+nothing is uploaded to Clipy. It saves screenshots under `frames/`. For local
+imports, when interaction data or processing capabilities are limited,
+`frames/` may contain overview samples rather than selected key moments. Check
+the frame metadata and `Capture gaps` before describing what the frames
+represent. (If the user has set their own model provider or transcription key
+with `clipy local setup`, the transcript or audio goes to that provider under
+its terms; the default uses neither.)
 
 ## 3. Read the result
 
@@ -108,9 +112,13 @@ With `--json` the command prints one JSON object.
   `remediation` for the failures in the table below. A `--local` failure may
   carry only `error` (and `keptVideo` when the video was saved); read it.
 
-Read `recording.arec` with the Read tool. It is Markdown. When the question is
-about something on screen and the AREC lists key moments with frames, read the
-frame images it names. Check `warnings` in the JSON: a transcript gap or a
+Read `recording.arec` with the Read tool. It is Markdown. Check `Capture gaps`
+and the frame metadata under `Key moments` (such as `"overview": true` or
+`Overview sample`) before describing what the frames represent: do not present
+overview samples as selected key moments. When the question is about something
+on screen and the AREC lists frames, read the frame images it names, and note
+when on-screen events between sampled frames may not be pictured unless
+`recording.mp4` is inspected. Check `warnings` in the JSON: a transcript gap or a
 missing piece is reported there. A `--local` import still succeeds when the
 speech model is missing: `transcript.engine` is `failed`, `warnings` names the
 model, and the AREC has screenshots but no transcript. Tell the user, offer
@@ -143,7 +151,7 @@ Read `code` and `remediation` from the JSON and act on them:
 
 | `code` | What to do |
 |---|---|
-| `no_captions` | The video has no usable captions. If the error lists other languages, re-run with `--language <code>`. Otherwise offer `--transcript <file.vtt>`, or, if the user has the video file, a `--local` import of it. If the error says local files cannot be transcribed, this CLI has no on-device transcription: see the note under "A video file on this machine". |
+| `no_captions` | The video has no usable captions (accessible Loom videos without readable speech or a recorded transcript also return `no_captions`, and `--language` does not apply to Loom). If the error lists other YouTube languages, re-run with `--language <code>`. Otherwise offer `--transcript <file.vtt>`, or, if the user has or exports the video file, a `--local` import of it. If the error says local files cannot be transcribed, this CLI has no on-device transcription: see the note under "A video file on this machine". |
 | `invalid_url` | Only a single video works, not a channel, playlist, folder or search page, and the Loom link must point at a video that exists. Ask for the video's own link. |
 | `source_unreadable` | The path is not a readable file. Paths are relative to the current folder; check it exists and quote it if it has spaces. |
 | `source_private` | The Loom video is private or password protected. Ask for a public share link. |
