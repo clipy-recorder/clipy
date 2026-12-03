@@ -1143,6 +1143,9 @@ test('lsappinfo output gives the host app name', () => {
   expect(nameFromFind('ASN:0x0-0x392d92a-"Claude":\n')).toBe('Claude')
   expect(nameFromFind('')).toBeNull()
   expect(nameFromInfo('"iTerm2" ASN:0x0-0x16e16e0: (in front)\n    bundleID=[ NULL ]')).toBe('iTerm2')
+  expect(nameFromInfo('"LSDisplayName"="Terminal"\n')).toBe('Terminal')
+  expect(nameFromInfo('"LSDisplayName" = "Claude"')).toBe('Claude')
+  expect(nameFromInfo('"LSDisplayName"=""')).toBeNull()
 })
 
 test('Record passes the display of the app running Claude Code', async ($, on) => {

@@ -1,4 +1,5 @@
 import { displayContaining } from "../lib/areaSelectGeometry";
+import { formatRecordingBytes } from "../lib/byteSize";
 import {
   displayLayoutKey,
   fallbackSourceForTab,
@@ -402,19 +403,6 @@ function formatElapsed(ms: number | null): string {
   const s = (total % 60).toString().padStart(2, "0");
   return `${m}:${s}`;
 }
-
-function formatBytes(bytes: number | null): string {
-  if (bytes === null || bytes <= 0) return "0 B";
-  const units = ["B", "KB", "MB", "GB"];
-  let i = 0;
-  let v = bytes;
-  while (v >= 1024 && i < units.length - 1) {
-    v /= 1024;
-    i += 1;
-  }
-  return `${v.toFixed(i === 0 ? 0 : 1)} ${units[i]}`;
-}
-
 
 function formatRecoveryAge(updatedAtMs: number, t: DesktopT): string {
   const minutes = Math.max(1, Math.round((Date.now() - updatedAtMs) / 60_000));
@@ -2669,9 +2657,9 @@ export default function Home({ user, onCloud, initialLocal = false }: Props) {
   const uploadPercent = Math.round(uploadRatio * 100);
   const uploadStatusText = (() => {
     if (!upload) return t("home.upload.preparing");
-    const uploaded = formatBytes(upload.bytes_uploaded);
+    const uploaded = formatRecordingBytes(upload.bytes_uploaded);
     if (uploadTotalBytes > 0) {
-      return t("home.upload.progress", { uploaded, total: formatBytes(uploadTotalBytes) });
+      return t("home.upload.progress", { uploaded, total: formatRecordingBytes(uploadTotalBytes) });
     }
     return uploaded;
   })();
@@ -3154,7 +3142,7 @@ export default function Home({ user, onCloud, initialLocal = false }: Props) {
                         {t("home.recovery.from", { age: formatRecoveryAge(recording.updated_at_ms, t) })}
                       </p>
                       <p className="mt-0.5 text-xs text-ink-secondary">
-                        {t("home.recovery.sizeExpiry", { size: formatBytes(recording.bytes), expiry: formatRecoveryExpiry(recording.expires_at_ms, t) })}
+                        {t("home.recovery.sizeExpiry", { size: formatRecordingBytes(recording.bytes), expiry: formatRecoveryExpiry(recording.expires_at_ms, t) })}
                       </p>
                     </div>
                     <div className="flex shrink-0 items-center gap-2">
@@ -3535,7 +3523,7 @@ export default function Home({ user, onCloud, initialLocal = false }: Props) {
               {formatElapsed(state.elapsed_ms)}
             </p>
             <p className="text-[11px] text-ink-secondary">
-              {t("home.written", { size: formatBytes(state.bytes_written) })}
+              {t("home.written", { size: formatRecordingBytes(state.bytes_written) })}
             </p>
             {state.mic_silence_warning && (
               <p className="w-full rounded-lg border border-flash-500/30 bg-flash-500/10 px-3 py-2 text-left text-[11px] leading-relaxed text-flash-600">

@@ -3,6 +3,7 @@ import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { invoke } from "@tauri-apps/api/core";
 import { useFormatter, useTranslations } from "use-intl";
 import { deviceName, isWindows } from "../lib/platform";
+import { localRecordingSize } from "../lib/byteSize";
 import { LOCAL_EDITION } from "../lib/edition";
 import { onLocalRecordingRenamed, renameLocalRecording } from "../lib/bridge";
 
@@ -33,9 +34,10 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 type LocalT = ReturnType<typeof useTranslations<"desktop.local">>;
 
 export function formatBytes(t: LocalT, bytes: number): string {
-  if (bytes >= 1e9) return t("size.gb", { size: (bytes / 1e9).toFixed(1) });
-  if (bytes >= 1e6) return t("size.mb", { size: Math.round(bytes / 1e6) });
-  return t("size.kb", { size: Math.max(1, Math.round(bytes / 1e3)) });
+  const { unit, size } = localRecordingSize(bytes);
+  if (unit === "GB") return t("size.gb", { size });
+  if (unit === "MB") return t("size.mb", { size });
+  return t("size.kb", { size });
 }
 
 // Days rather than a date: the question a viewer has is "how long have I got",

@@ -375,7 +375,7 @@ export interface TimedWord {
   separatorBefore?: string;
 }
 
-const SENTENCE_END = /[.!?…。！？]["'’”)\]}」』）]?$/;
+const SENTENCE_END = /[.!?…。！？\u0964\u0965\u061F\u06D4\u0589\u1362\u1367\u104B\u17D4]["'’”)\]}」』）]?$/;
 /** Opening punctuation that begins a phrase rather than closing the previous one. */
 const OPENING_PUNCT = /^[(\[{“‘「『（¿¡]/u;
 
@@ -426,7 +426,11 @@ export function joinWordsForLanguage(words: TimedWord[], language?: string | nul
 
 /** In unspaced scripts, use a matching display transcript or the separators carried by the tokens. */
 export function groupWordsForLanguage(words: TimedWord[], language?: string | null, transcript?: string | null): RelativeSegment[] {
-  if (!UNSPACED_LANGUAGE.test(language?.trim() ?? "")) return groupWordsIntoSegments(words);
+  if (!UNSPACED_LANGUAGE.test(language?.trim() ?? "")) {
+    return words.some((word) => word.separatorBefore !== undefined)
+      ? groupWordsIntoSegments(words, (_previous, next) => next.separatorBefore ?? " ")
+      : groupWordsIntoSegments(words);
+  }
   const aligned = transcript ? wordsWithTranscriptSpacing(words, transcript) : undefined;
   return groupWordsIntoSegments(aligned ?? words, unspacedSeparator);
 }
@@ -454,7 +458,7 @@ export function groupWordsIntoSegments(words: TimedWord[], joiner: WordJoiner = 
             // Punctuation sent as its own word ("Yes" ",") joins the word before it.
             // A word that only starts with a dot (".env", ".NET", ".5") keeps its space.
             .replace(/\s+([,.!?;:]+)(?=\s|$)/g, "$1")
-        : cur.map((w, i) => (i ? joiner(cur[i - 1], w) : "") + w.text).join("");
+        : cur.map((w, i) => (i ? joiner(cur[i - 1], w) : "") + w.text.trim()).join("");
     const text = joined.trim();
     if (text) {
       segs.push({
