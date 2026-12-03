@@ -933,6 +933,53 @@ fn gemini_sends_inline_audio_and_validates_the_answer() {
     );
 }
 
+const GEMINI_ANSWER: &str =
+    r#"{"language":"en","segments":[{"start":0.2,"end":1.5,"text":"Hello world."}]}"#;
+
+fn gemini_with_parts(parts: serde_json::Value) -> Result<Transcript, SttError> {
+    let server = TestServer::start(move |_| {
+        Reply::json(
+            200,
+            json!({ "candidates": [{ "content": { "parts": parts.clone() } }] }),
+        )
+    });
+    let pcm = audio(3.0, &[]);
+    let cancel = CancelToken::new();
+    let input = AudioInput::new(&pcm, &cancel);
+    gemini::transcribe(&input, KEY, None, Some(&server.base()), None)
+}
+
+#[test]
+fn gemini_ignores_thought_parts_around_the_answer() {
+    for parts in [
+        json!([{ "text": "Listening carefully before transcribing...", "thought": true }, { "text": GEMINI_ANSWER }]),
+        json!([{ "text": GEMINI_ANSWER }, { "text": "That should do it.", "thought": true }]),
+        json!([{ "text": "Checking the timing.", "thought": true }, { "text": GEMINI_ANSWER, "thought": false }]),
+    ] {
+        let t = gemini_with_parts(parts).unwrap();
+        assert_eq!(t.segments.len(), 1);
+        assert_eq!(t.segments[0].text, "Hello world.");
+        assert_eq!(t.language.as_deref(), Some("en"));
+    }
+}
+
+#[test]
+fn gemini_never_reads_a_thought_part_as_the_transcript() {
+    let decoy = r#"{"segments":[{"start":0,"end":1,"text":"from the reasoning"}]}"#;
+    let t = gemini_with_parts(json!([
+        { "text": decoy, "thought": true },
+        { "text": GEMINI_ANSWER }
+    ]))
+    .unwrap();
+    assert_eq!(t.segments[0].text, "Hello world.");
+
+    let e = gemini_with_parts(json!([{ "text": decoy, "thought": true }])).unwrap_err();
+    assert_eq!(
+        e.to_string(),
+        "gemini transcription failed (HTTP 200): the answer had no transcript"
+    );
+}
+
 #[test]
 fn gemini_keeps_the_other_pieces_when_one_answer_is_unusable() {
     let sent = AtomicUsize::new(0);
