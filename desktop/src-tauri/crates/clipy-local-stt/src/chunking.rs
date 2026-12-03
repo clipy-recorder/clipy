@@ -352,8 +352,10 @@ pub struct TimedWord {
 const SENTENCE_CLOSERS: [char; 10] = [
     '"', '\'', '\u{2019}', '\u{201D}', ')', ']', '}', '\u{300D}', '\u{300F}', '\u{FF09}',
 ];
-const SENTENCE_ENDS: [char; 7] = [
+const SENTENCE_ENDS: [char; 16] = [
     '.', '!', '?', '\u{2026}', '\u{3002}', '\u{FF01}', '\u{FF1F}',
+    '\u{0964}', '\u{0965}', '\u{061F}', '\u{06D4}', '\u{0589}',
+    '\u{1362}', '\u{1367}', '\u{104B}', '\u{17D4}',
 ];
 
 fn ends_sentence(s: &str) -> bool {
@@ -1148,5 +1150,24 @@ mod tests {
             .map(|s| s.text)
             .collect();
         assert_eq!(texts, vec!["まだです。", "次"]);
+    }
+
+    #[test]
+    fn words_break_after_non_latin_sentence_marks() {
+        for mark in [
+            '\u{0964}', '\u{0965}', '\u{061F}', '\u{06D4}', '\u{0589}',
+            '\u{1362}', '\u{1367}', '\u{104B}', '\u{17D4}',
+        ] {
+            for suffix in ["", "”"] {
+                let first = format!("sentence{mark}{suffix}");
+                let words = [
+                    TimedWord { start: 0.0, end: 3.0, text: first.clone() },
+                    TimedWord { start: 3.1, end: 3.5, text: "Next".into() },
+                ];
+                let result = group_words_into_segments(&words, " ");
+                let texts: Vec<_> = result.iter().map(|segment| segment.text.as_str()).collect();
+                assert_eq!(texts, vec![first.as_str(), "Next"], "mark U+{:04X}", mark as u32);
+            }
+        }
     }
 }

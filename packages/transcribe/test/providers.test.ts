@@ -2079,6 +2079,91 @@ describe("revai", () => {
     ]);
   });
 
+  async function transcriptFrom(monologues: unknown[], language: string) {
+    server = await fakeServer((req, res) => {
+      if (req.url === "/speechtotext/v1/jobs" && req.method === "POST") {
+        return json(res, { id: "punct", status: "transcribed", language });
+      }
+      if (req.url === "/speechtotext/v1/jobs/punct/transcript") {
+        return json(res, { monologues });
+      }
+      json(res, {}, 404);
+    });
+    return transcribeRevAI(await audioInput(8), { apiKey: KEY, baseUrl: server.url });
+  }
+
+  it("keeps opening and closing punctuation with the right monologue and word", async () => {
+    const result = await transcriptFrom([
+      { elements: [
+        { type: "punct", value: '"' },
+        { type: "text", value: "Hello", ts: 0, end_ts: 0.5 },
+        { type: "punct", value: '," ' },
+        { type: "text", value: "open", ts: 0.6, end_ts: 1 },
+        { type: "punct", value: " (" },
+        { type: "text", value: "settings", ts: 1.1, end_ts: 1.7 },
+        { type: "punct", value: ") " },
+        { type: "text", value: "for", ts: 1.8, end_ts: 2.2 },
+        { type: "punct", value: " $" },
+        { type: "text", value: "5", ts: 2.3, end_ts: 3.5 },
+        { type: "punct", value: "." },
+      ] },
+      { elements: [
+        { type: "punct", value: '"' },
+        { type: "text", value: "Done", ts: 3.6, end_ts: 4.1 },
+        { type: "punct", value: '."' },
+      ] },
+    ], "en");
+    expect(result.segments.map((s) => s.text)).toEqual(['"Hello," open (settings) for $5.', '"Done."']);
+  });
+
+  it("splits after Japanese punctuation before the next opening bracket", async () => {
+    const result = await transcriptFrom([{ elements: [
+      { type: "text", value: "です", ts: 0, end_ts: 3.1 },
+      { type: "punct", value: "。『" },
+      { type: "text", value: "次", ts: 3.2, end_ts: 3.6 },
+      { type: "punct", value: "』" },
+    ] }], "ja");
+    expect(result.segments.map((s) => s.text)).toEqual(["です。", "『次』"]);
+  });
+
+  it("preserves explicit separators in Thai", async () => {
+    const result = await transcriptFrom([{ elements: [
+      { type: "text", value: "สวัสดีครับ", ts: 0, end_ts: 0.8 },
+      { type: "punct", value: " " },
+      { type: "text", value: "วันนี้อากาศดี", ts: 0.9, end_ts: 1.8 },
+      { type: "punct", value: " " },
+      { type: "text", value: "D", ts: 1.9, end_ts: 2.1 },
+      { type: "punct", value: " " },
+      { type: "text", value: "L", ts: 2.2, end_ts: 2.4 },
+    ] }], "th");
+    expect(result.segments.map((s) => s.text)).toEqual(["สวัสดีครับ วันนี้อากาศดี D L"]);
+  });
+
+  it("preserves explicit spaces in Mandarin abbreviations", async () => {
+    const result = await transcriptFrom([{ elements: [
+      { type: "text", value: "使用", ts: 0, end_ts: 0.5 },
+      { type: "punct", value: " " },
+      { type: "text", value: "D", ts: 0.6, end_ts: 0.8 },
+      { type: "punct", value: " " },
+      { type: "text", value: "L", ts: 0.9, end_ts: 1.1 },
+      { type: "punct", value: "。" },
+    ] }], "cmn");
+    expect(result.segments.map((s) => s.text)).toEqual(["使用 D L。"]);
+  });
+
+  it("keeps Spanish inverted marks before their words", async () => {
+    const result = await transcriptFrom([{ elements: [
+      { type: "punct", value: "¡" },
+      { type: "text", value: "Hola", ts: 0, end_ts: 0.5 },
+      { type: "punct", value: "! ¿" },
+      { type: "text", value: "Qué", ts: 0.6, end_ts: 0.9 },
+      { type: "punct", value: " " },
+      { type: "text", value: "tal", ts: 1, end_ts: 1.3 },
+      { type: "punct", value: "?" },
+    ] }], "es");
+    expect(result.segments.map((s) => s.text)).toEqual(["¡Hola! ¿Qué tal?"]);
+  });
+
   it.each([undefined, "es"])("submits multipart media (language %s), polls the job, and maps monologue elements to ms segments", async (language) => {
     let polls = 0;
     server = await fakeServer((req, res) => {

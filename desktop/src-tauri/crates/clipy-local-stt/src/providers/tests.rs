@@ -967,6 +967,43 @@ fn gemini_keeps_the_other_pieces_when_one_answer_is_unusable() {
 }
 
 #[test]
+fn gemini_ignores_thought_parts_and_rejects_thought_only_answers() {
+    let thought_only = Arc::new(AtomicUsize::new(0));
+    let flag = thought_only.clone();
+    let server = TestServer::start(move |_| {
+        let parts = if flag.load(Ordering::SeqCst) == 0 {
+            json!([
+                { "text": "Listening carefully before transcribing...", "thought": true },
+                { "text": "{\"language\":\"en\",\"segments\":[{\"start\":0.2,\"end\":1.5,\"text\":\"Hello world.\"}]}" }
+            ])
+        } else {
+            json!([{ "text": "{\"segments\":[{\"start\":0,\"end\":1,\"text\":\"wrong\"}]}", "thought": true }])
+        };
+        Reply::json(200, json!({ "candidates": [{ "content": { "parts": parts } }] }))
+    });
+    let pcm = audio(2.0, &[]);
+    let config = ProviderConfig::Gemini {
+        api_key: KEY.into(),
+        model: None,
+        base_url: Some(server.base()),
+    };
+    let transcript = transcribe_with_provider(&pcm, &config, &CancelToken::new()).unwrap();
+    assert_eq!(transcript.language.as_deref(), Some("en"));
+    assert_eq!(transcript.segments, vec![Segment {
+        start_ms: 200,
+        end_ms: 1500,
+        text: "Hello world.".into(),
+    }]);
+
+    thought_only.store(1, Ordering::SeqCst);
+    let error = transcribe_with_provider(&pcm, &config, &CancelToken::new()).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "gemini transcription failed (HTTP 200): the answer had no transcript"
+    );
+}
+
+#[test]
 fn none_is_one_gap_and_cancel_stops_before_sending() {
     let pcm = audio(2.5, &[]);
     let t = transcribe_with_provider(&pcm, &ProviderConfig::None, &CancelToken::new()).unwrap();

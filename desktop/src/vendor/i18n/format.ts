@@ -20,7 +20,7 @@
  *
  * Plain TypeScript, no framework import: the extension and desktop use it too.
  */
-import { DEFAULT_LOCALE, LOCALE_INFO, type Locale } from './locales';
+import { DEFAULT_LOCALE, LOCALE_INFO, type Locale } from './locales.ts';
 
 export function intlLocale(locale: Locale | null | undefined): string {
   return LOCALE_INFO[locale ?? DEFAULT_LOCALE]?.intlLocale ?? LOCALE_INFO[DEFAULT_LOCALE].intlLocale;
@@ -85,6 +85,12 @@ export function formatBytes(locale: Locale, bytes: number): string {
   let value = Math.max(0, bytes);
   let unit = 0;
   while (value >= 1024 && unit < units.length - 1) {
+    value /= 1024;
+    unit += 1;
+  }
+  // Keep the displayed number below the next unit's boundary.
+  const digits = value < 10 && unit > 0 ? 1 : 0;
+  if (unit < units.length - 1 && Math.round(value * 10 ** digits) >= 1024 * 10 ** digits) {
     value /= 1024;
     unit += 1;
   }
