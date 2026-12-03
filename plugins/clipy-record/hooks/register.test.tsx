@@ -37,6 +37,9 @@ type Cli = {
   /** Screens: the host app's bundle id, what `lsappinfo find` prints, and `clipy sources --json`. */
   bundle?: string
   find?: string
+  /** What `lsappinfo front` and `lsappinfo info -only name` print, for a host with no bundle id. */
+  front?: string
+  info?: string
   sources?: unknown
   /** The app refuses any --display, as after that monitor was unplugged. */
   noDisplay?: true
@@ -73,7 +76,10 @@ function host(on: On, cli: Cli, platform: 'macos' | 'linux' = 'macos') {
   on('process.run', (_, e) => {
     calls.push([...e.argv])
     const args = e.argv.join(' ')
-    if (e.argv[0] === 'lsappinfo') return ran({ exitCode: 0, stdout: args.includes('find') ? (cli.find ?? '') : '', stderr: '' })
+    if (e.argv[0] === 'lsappinfo') {
+      const out = e.argv[1] === 'find' ? cli.find : e.argv[1] === 'front' ? cli.front : e.argv[1] === 'info' ? cli.info : ''
+      return ran({ exitCode: 0, stdout: out ?? '', stderr: '' })
+    }
     if (args.includes(' sources ') || args.endsWith('sources --json') || args.includes("'sources'")) {
       return ran({ exitCode: 0, stdout: JSON.stringify(cli.sources ?? { displays: [], windows: [] }), stderr: '' })
     }
@@ -1143,6 +1149,26 @@ test('lsappinfo output gives the host app name', () => {
   expect(nameFromFind('ASN:0x0-0x392d92a-"Claude":\n')).toBe('Claude')
   expect(nameFromFind('')).toBeNull()
   expect(nameFromInfo('"iTerm2" ASN:0x0-0x16e16e0: (in front)\n    bundleID=[ NULL ]')).toBe('iTerm2')
+  // `lsappinfo info -only name` prints the key, then the name.
+  expect(nameFromInfo('"LSDisplayName"="Terminal"\n')).toBe('Terminal')
+  expect(nameFromInfo('"LSDisplayName"="Visual Studio Code"')).toBe('Visual Studio Code')
+  // No name for the app: the key is not a name.
+  expect(nameFromInfo('"LSDisplayName"=[ NULL ]\n')).toBeNull()
+  expect(nameFromInfo('')).toBeNull()
+})
+
+test('Record passes the display of the frontmost app when the host app is unknown', async ($, on) => {
+  const { calls } = host(on, {
+    version: '0.20.0',
+    front: 'ASN:0x0-0x392d92a:',
+    info: '"LSDisplayName"="Claude"\n',
+    sources: SCREENS,
+  })
+  const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  await ui.press({ key: 'record' })
+  const start = calls.find(c => c.join(' ').includes('session start'))!
+  expect(start).toEqual(expect.arrayContaining(['--display', '1']))
+  expect(calls).toContainEqual(['lsappinfo', 'info', '-only', 'name', 'ASN:0x0-0x392d92a:'])
 })
 
 test('Record passes the display of the app running Claude Code', async ($, on) => {
