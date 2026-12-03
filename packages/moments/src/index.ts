@@ -75,11 +75,45 @@ const CONTROL_KEYCODES = new Set([59, 62]);
 /** macOS modifier key codes: pressing one during a Control hold does not make it a chord. */
 const isModifierKeycode = (code: number) => code >= 54 && code <= 63;
 
-interface EdgeEvent {
+interface InteractionEvent {
   kind?: unknown;
   time_ms?: unknown;
   key_code?: unknown;
   button?: unknown;
+  x?: unknown;
+  y?: unknown;
+}
+
+interface TimedIndex {
+  index: number;
+  time: number;
+}
+
+// Keep a short pointer trail around Control releases, plus the last position
+// before the trail for a parked pointer. The planner picks the screenshot time.
+function controlReleaseMoves<T>(events: readonly T[], rest: number[], releases: number[]): number[] {
+  if (!releases.length) return [];
+  const trailMs = 250;
+  const moves: TimedIndex[] = [];
+  for (const index of rest) {
+    const move = events[index] as InteractionEvent | null | undefined;
+    if (move?.kind !== "move" || !Number.isFinite(move.x) || !Number.isFinite(move.y)) continue;
+    const time = move.time_ms;
+    if (typeof time === "number" && Number.isFinite(time)) moves.push({ index, time });
+  }
+  moves.sort((a, b) => a.time - b.time || a.index - b.index);
+  releases.sort((a, b) => a - b);
+  const anchors: number[] = [];
+  let first = 0;
+  let end = 0;
+  let next = 0;
+  for (const release of releases) {
+    while (end < moves.length && moves[end].time <= release) end++;
+    while (first + 1 < end && moves[first + 1].time <= release - trailMs) first++;
+    // Overlapping trails can share a move. Visit each selected index once.
+    for (next = Math.max(next, first); next < end; next++) anchors.push(moves[next].index);
+  }
+  return anchors;
 }
 
 /** Whole units (a press and its release), spread evenly, holding at most `room` events. */
@@ -99,14 +133,16 @@ function sampleUnits(units: number[][], room: number): number[] {
  * Button, key and annotation events thinned to `budget` without changing
  * what the gesture rules see: every Control and annotation event, and every
  * non-modifier key press during a Control hold (it makes a chord) with its
- * release, are kept. Then clicks, which make click and pen-stroke moments,
- * are kept before other key presses, which only feed the typing summary; both
- * are dropped only as whole down/up pairs. This is the order the desktop
- * app's provider thinning uses.
+ * release, are kept. Then clicks, a small reserve of pointer moves near
+ * Control releases, and ordinary keys get the remaining places in that order.
+ * Clicks and ordinary keys are dropped only as whole down/up pairs.
  */
-function thinEdges<T>(events: readonly T[], edges: number[], budget: number): number[] {
-  if (edges.length <= budget) return edges;
-  const at = (i: number) => events[i] as EdgeEvent;
+function thinEdges<T>(events: readonly T[], edges: number[], anchors: number[], budget: number): number[] {
+  const anchorBudget = Math.ceil(budget / 20); // At most 5% of the default cap.
+  if (edges.length + Math.min(anchors.length, anchorBudget) <= budget) {
+    return [...edges, ...evenly(anchors, anchorBudget)];
+  }
+  const at = (i: number) => events[i] as InteractionEvent;
   const time = (i: number) => (typeof at(i).time_ms === "number" ? (at(i).time_ms as number) : 0);
   const ordered = [...edges].sort((a, b) => time(a) - time(b) || a - b);
   const kept: number[] = [];
@@ -188,33 +224,43 @@ function thinEdges<T>(events: readonly T[], edges: number[], budget: number): nu
   }
   if (kept.length >= budget) return evenly(kept, budget);
   const clicks = sampleUnits(clickUnits, budget - kept.length);
-  const keys = sampleUnits(keyUnits, budget - kept.length - clicks.length);
-  return [...kept, ...clicks, ...keys];
+  const room = budget - kept.length - clicks.length;
+  const keptAnchors = evenly(anchors, Math.min(room, anchorBudget));
+  const keys = sampleUnits(keyUnits, room - keptAnchors.length);
+  return [...kept, ...clicks, ...keptAnchors, ...keys];
 }
 
 /**
- * Interactions thinned to `limit`, in their original order: button, key and
- * annotation events first (thinned only when they alone pass the limit, see
- * thinEdges), then scrolls, and pointer moves are thinned evenly into what is
- * left. Within the limit the array comes back unchanged. (A 20 Hz pointer
- * track passes 8000 events in under seven minutes.)
+ * Interactions thinned to `limit`, in their original order. Keep gesture edges,
+ * clicks, Control-release pointer samples and ordinary keys (see thinEdges),
+ * then fill the remaining room with scrolls and an even sample of other events.
+ * Within the limit the array comes back unchanged.
  */
 export function boundInteractions<T>(events: readonly T[], limit = MAX_PLANNER_INTERACTIONS): T[] {
   if (events.length <= limit) return events as T[];
-  const kindOf = (e: T) => (e && typeof e === "object" ? (e as { kind?: unknown }).kind : undefined);
   const edges: number[] = [];
   const scrolls: number[] = [];
   const rest: number[] = [];
+  const releases: number[] = [];
   events.forEach((e, i) => {
-    const kind = kindOf(e);
+    const event = typeof e === "object" ? (e as InteractionEvent | null) : null;
+    const kind = event?.kind;
     if (typeof kind === "string" && EDGE_KINDS.has(kind)) edges.push(i);
     else if (kind === "scroll") scrolls.push(i);
     else rest.push(i);
+
+    if (kind === "key_up" && typeof event?.key_code === "number" && CONTROL_KEYCODES.has(event.key_code)) {
+      const time = event.time_ms;
+      if (typeof time === "number" && Number.isFinite(time)) releases.push(time);
+    }
   });
-  const keptEdges = thinEdges(events, edges, limit);
-  const keptScrolls = evenly(scrolls, limit - keptEdges.length);
-  const keptRest = evenly(rest, limit - keptEdges.length - keptScrolls.length);
-  const keep = new Set([...keptEdges, ...keptScrolls, ...keptRest]);
+  const anchors = controlReleaseMoves(events, rest, releases);
+  const keep = new Set(thinEdges(events, edges, anchors, limit));
+  for (const i of evenly(scrolls, limit - keep.size)) keep.add(i);
+  if (keep.size < limit) {
+    const remaining = anchors.length ? rest.filter((i) => !keep.has(i)) : rest;
+    for (const i of evenly(remaining, limit - keep.size)) keep.add(i);
+  }
   return events.filter((_e, i) => keep.has(i));
 }
 
