@@ -9,6 +9,7 @@ import {
   planChunks,
   speechSecIn,
   toTimeline,
+  mergeChunkTokens,
   tokensInCore,
   trimToSpeech,
   type ChunkPlan,
@@ -561,6 +562,186 @@ describe("grouping", () => {
     const fromB = tokensInCore(b, [" one", " two", " three"], [128 - 127.5, 129.5 - 127.5, 131 - 127.5]);
     expect(fromA).toEqual([{ token: " one", t: 128 }, { token: " two", t: 129.5 }]);
     expect(fromB).toEqual([{ token: " three", t: 131 }]);
+  });
+
+  it("does not drop a word when adjacent chunks disagree across the boundary", () => {
+    const [a, b] = planChunks(
+      [{ startSec: 129, endSec: 131 }],
+      250,
+      LOCAL_CHUNKING["english-fast"],
+    );
+
+    // Both chunks hear "Click Save now", but disagree about Save's timestamp.
+    const merged = mergeChunkTokens([
+      {
+        plan: a,
+        tokens: [" Click", " Save", " now"],
+        timestamps: [129.5, 130.02, 130.5],
+      },
+      {
+        plan: b,
+        tokens: [" Click", " Save", " now"],
+        timestamps: [2, 2.48, 3],
+      },
+    ]);
+
+    expect(merged.map((x) => x.token)).toEqual([" Click", " Save", " now"]);
+  });
+
+  it("does not double a word when adjacent chunks disagree across the boundary", () => {
+    const [a, b] = planChunks(
+      [{ startSec: 129, endSec: 131 }],
+      250,
+      LOCAL_CHUNKING["english-fast"],
+    );
+
+    const merged = mergeChunkTokens([
+      {
+        plan: a,
+        tokens: [" Click", " Save", " now"],
+        timestamps: [129.5, 129.98, 130.5],
+      },
+      {
+        plan: b,
+        tokens: [" Click", " Save", " now"],
+        timestamps: [2, 2.52, 3],
+      },
+    ]);
+
+    expect(merged.map((x) => x.token)).toEqual([" Click", " Save", " now"]);
+  });
+
+  it("preserves genuine repeated words across a chunk boundary", () => {
+    const [a, b] = planChunks(
+      [{ startSec: 129, endSec: 131 }],
+      250,
+      LOCAL_CHUNKING["english-fast"],
+    );
+
+    const merged = mergeChunkTokens([
+      {
+        plan: a,
+        tokens: [" yes", " yes"],
+        timestamps: [129.7, 130.1],
+      },
+      {
+        plan: b,
+        tokens: [" yes", " yes"],
+        timestamps: [2.2, 2.6],
+      },
+    ]);
+
+    expect(merged.map((x) => x.token)).toEqual([" yes", " yes"]);
+  });
+
+  it("matches repeated tokens to the closest timestamp", () => {
+    const [a, b] = planChunks(
+      [{ startSec: 129, endSec: 131 }],
+      250,
+      LOCAL_CHUNKING["english-fast"],
+    );
+
+    const merged = mergeChunkTokens([
+      {
+        plan: a,
+        tokens: [" yes", " yes"],
+        timestamps: [129.9, 130.3],
+      },
+      {
+        plan: b,
+        tokens: [" yes"],
+        timestamps: [2.8],
+      },
+    ]);
+
+    expect(merged.map((x) => x.token)).toEqual([" yes", " yes"]);
+    expect(merged[0].t).toBeCloseTo(129.9);
+    expect(merged[1].t).toBeCloseTo(130.3);
+  });
+
+  it("reconciles tokens across three consecutive chunks", () => {
+    const plans: ChunkPlan[] = [
+      {
+        index: 0,
+        extractStartSec: 0,
+        extractDurSec: 10,
+        keepStartSec: 0,
+        keepEndSec: 5,
+        hardCut: false,
+      },
+      {
+        index: 1,
+        extractStartSec: 4,
+        extractDurSec: 10,
+        keepStartSec: 5,
+        keepEndSec: 9,
+        hardCut: false,
+      },
+      {
+        index: 2,
+        extractStartSec: 8,
+        extractDurSec: 10,
+        keepStartSec: 9,
+        keepEndSec: 18,
+        hardCut: false,
+      },
+    ];
+
+    const merged = mergeChunkTokens([
+      {
+        plan: plans[0],
+        tokens: [" hello", " world"],
+        timestamps: [4.5, 5.02],
+      },
+      {
+        plan: plans[1],
+        tokens: [" hello", " world", " again"],
+        timestamps: [0.5, 1.02, 5.5],
+      },
+      {
+        plan: plans[2],
+        tokens: [" world", " again"],
+        timestamps: [0.98, 1.5],
+      },
+    ]);
+
+    expect(merged.map((x) => x.token)).toEqual([" hello", " world", " again"]);
+  });
+
+  it.each([-0.32, -0.16, 0, 0.16, 0.32])("keeps subword tokens whole and in order when the second piece is %s s off", (drift) => {
+    const [a, b] = planChunks([{ startSec: 129, endSec: 131 }], 250, LOCAL_CHUNKING["english-fast"]);
+    // "We're transcribing the recording." as a CTC model splits it, 80 ms apart, across the cut at 130 s.
+    const tokens = [" We", "'", "re", " trans", "cri", "b", "ing", " the", " re", "cord", "ing", "."];
+    const times = tokens.map((_, i) => 129.6 + i * 0.08);
+    const merged = mergeChunkTokens([
+      { plan: a, tokens, timestamps: times },
+      { plan: b, tokens, timestamps: times.map((t) => t + drift - b.extractStartSec) },
+    ]);
+    expect(merged.map((x) => x.token)).toEqual(tokens);
+    expect(merged.every((x, i) => i === 0 || x.t >= merged[i - 1].t)).toBe(true);
+    expect(groupTokensIntoSegments(merged.map((x) => x.token), merged.map((x) => x.t)).map((s) => s.text)).toEqual([
+      "We're transcribing the recording.",
+    ]);
+  });
+
+  it("keeps each piece's core when the overlap has no matching token", () => {
+    const [a, b] = planChunks([{ startSec: 129, endSec: 131 }], 250, LOCAL_CHUNKING["english-fast"]);
+    const merged = mergeChunkTokens([
+      { plan: a, tokens: [" one", " two"], timestamps: [129, 131] },
+      { plan: b, tokens: [" won", " too"], timestamps: [129 - b.extractStartSec, 131 - b.extractStartSec] },
+    ]);
+    expect(merged.map((x) => x.token)).toEqual([" one", " too"]);
+  });
+
+  it("aligns around the cut when an overlap holds more tokens than the cap", () => {
+    const [a, b] = planChunks([{ startSec: 129, endSec: 131 }], 250, LOCAL_CHUNKING["english-fast"]);
+    const tokens = Array.from({ length: 600 }, (_, i) => `t${i}`);
+    const times = tokens.map((_, i) => 127.6 + i * 0.008);
+    const merged = mergeChunkTokens([
+      { plan: a, tokens, timestamps: times },
+      { plan: b, tokens, timestamps: times.map((t) => t + 0.1 - b.extractStartSec) },
+    ]);
+    expect(merged.map((x) => x.token)).toEqual(tokens);
   });
 
   it("groups words at sentence ends and pauses", () => {
