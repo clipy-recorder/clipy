@@ -126,6 +126,29 @@ node packages/moments/scripts/make-golden.mjs
 cd desktop/src-tauri/crates/clipy-local-moments && cargo test
 ```
 
+The golden files check a dozen chosen inputs. `parity-fuzz.mjs` checks many
+generated ones: seeded synthetic recordings (pointer paths, clicks, drags,
+Control holds with chords and auto-repeat, typing, pen drawings, scrolls,
+labels and transcript words) go through both planners, and the moments are
+compared the way `tests/golden.rs` compares them. With `--model` a local stub
+gives both planners the same generated spoken cues, and the request bodies are
+compared byte for byte as well (except for the surrogate-pair cut below).
+`--chaos` adds equal and out-of-order times, fractional values, and unusual
+whitespace, control and format characters in labels and words.
+
+```sh
+pnpm install
+node packages/moments/scripts/parity-fuzz.mjs --cases 2000
+node packages/moments/scripts/parity-fuzz.mjs --cases 1000 --model --chaos
+```
+
+The same seed generates the same inputs. When the planners differ, the script
+shrinks the input to a small one that still differs (often one to three
+events) and writes it to `parity-failures/` in the golden file shape, with the
+Rust plan beside the TypeScript one, ready to add to `tests/golden/` once the
+port is fixed. It builds the `plan_rules` and `plan_with_model` examples, which
+run the planner on JSON lines from stdin.
+
 JavaScript behaviour the port reproduces on purpose: `toFixed` rounding ties
 away from zero (Rust's `{:.N}` rounds them to even), `Math.round`, number
 printing in JSON, UTF-16 string slicing for every length limit, and the
