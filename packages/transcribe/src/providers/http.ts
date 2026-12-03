@@ -17,6 +17,7 @@ export class ProviderError extends Error {
       else if (status === 404) msg += ": endpoint or model not found, check the base URL and model name";
       else if (status === 413) msg += ": the audio is too large for this provider";
       else if (status === 429) msg += ": rate limited, try again later";
+      else if (status >= 300 && status < 400) msg += ": the endpoint answered with a redirect, which is not followed: check the base URL";
       else if (detail) msg += `: ${detail}`;
     }
     super(msg);
@@ -140,7 +141,9 @@ async function sendOnce(
     // Node's fetch (undici 7.21+, Node 24.14) answers a 401 to a streamed
     // upload with a network error, which would hide the "check the API key"
     // message behind "could not be reached".
-    let finalInit: RequestInit & { duplex?: "half" } = { ...init, credentials: "omit", redirect: "error", signal: combined };
+    // "manual" never follows a redirect either, but unlike "error" it hands
+    // the 3xx back, so it is reported as a redirect, not as unreachable.
+    let finalInit: RequestInit & { duplex?: "half" } = { ...init, credentials: "omit", redirect: "manual", signal: combined };
     if (body) {
       // Streamed in slices so a slow upload that is still moving is not cut
       // off; once it has all gone, the provider gets the longer answer wait.
@@ -197,10 +200,10 @@ async function send(provider: string, url: string, init: RequestInit, signal: Ab
 
 /**
  * fetch that turns network failures and non-2xx answers into a ProviderError.
- * Redirects are refused: requests carry the user's key in headers
- * (xi-api-key, x-goog-api-key, Authorization), and a redirect must not take
- * it to another host. Times out per `options` until the answer starts; the
- * caller owns reading the body.
+ * Redirects are refused, as a ProviderError with the 3xx status: requests
+ * carry the user's key in headers (xi-api-key, x-goog-api-key,
+ * Authorization), and a redirect must not take it to another host. Times
+ * out per `options` until the answer starts; the caller owns reading the body.
  */
 export async function request(provider: string, url: string, init: RequestInit, signal?: AbortSignal, options: RequestOptions = {}): Promise<Response> {
   const sent = await send(provider, url, init, signal, options);
