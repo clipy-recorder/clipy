@@ -174,7 +174,9 @@ node --test scripts/arec-validator.test.mjs
 
 **Windows.** In PowerShell, with `FFMPEG_DIR` set as in the build steps.
 Build the window, stage the FFmpeg DLLs, the segmentation runtime and
-sherpa-onnx, then run the app's Rust tests with the staged DLLs on `PATH`:
+sherpa-onnx, then run the app's Rust tests with the staged DLLs and the
+FFmpeg build's `bin` folder on `PATH` (the encoder smoke test checks its
+output with `ffprobe`):
 
 ```powershell
 pnpm run build
@@ -183,9 +185,14 @@ node scripts/stage-segmentation-assets.mjs
 $line = node scripts/stage-sherpa-onnx.mjs | Where-Object { $_ -like 'SHERPA_ONNX_ARCHIVE_DIR=*' }
 $env:SHERPA_ONNX_ARCHIVE_DIR = $line.Split('=', 2)[1]
 cd src-tauri
-$env:PATH = "$PWD\ffmpeg-bin;$PWD\sherpa-bin;$env:PATH"
+$env:PATH = "$PWD\ffmpeg-bin;$PWD\sherpa-bin;$env:FFMPEG_DIR\bin;$env:PATH"
 cargo test --locked --lib --bins
 ```
+
+Stop `pnpm tauri:dev` first. The running app has the sherpa-onnx DLLs in
+`target\debug` open, so the build cannot replace them ("being used by another
+process"). To keep the app running, set `$env:CARGO_TARGET_DIR` to a folder
+outside `desktop\` before staging; the tests then build there.
 
 Use PowerShell for `stage-sherpa-onnx.mjs`: in Git Bash the first `tar` on
 `PATH` is GNU tar, which cannot unpack the archive from a `C:\` path.
