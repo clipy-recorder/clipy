@@ -93,13 +93,20 @@ function useSelectedId(onExternal: () => void): [string | null, (id: string) => 
     return params.get("id");
   });
   const external = useRef(onExternal);
-  external.current = onExternal;
+  
+  // Update ref in layout effect to ensure it's set before any callbacks fire
+  useEffect(() => {
+    external.current = onExternal;
+  });
+  
   useEffect(() => {
     let active = true;
     let off: (() => void) | undefined;
     void onLocalLibrarySelect((next) => {
-      external.current();
-      setId(next);
+      if (active) {
+        external.current();
+        setId(next);
+      }
     }).then((fn) => {
       if (active) off = fn;
       else fn();
@@ -130,20 +137,31 @@ export function useRows(): { rows: LocalLibraryRowDto[] | null; error: string | 
         if (mine === seq.current) setError(String(err));
       })
       .finally(() => {
+        // Always reset scanning for the latest request to prevent the flag
+        // from staying true when requests are superseded or fail. This ensures
+        // polling continues even after errors or rapid successive refreshes.
         if (mine === seq.current) scanning.current = false;
+        // If this was an older request that got superseded, reset scanning only
+        // if no newer request has started yet (scanning would be true from newer request).
+        else if (mine + 1 === seq.current) scanning.current = false;
       });
   }, []);
   useEffect(() => {
-    refresh();
+    let mounted = true;
+    const safeRefresh = () => {
+      if (mounted) refresh();
+    };
+    safeRefresh();
     const timer = window.setInterval(() => {
       // A slow scan still needs to finish to populate the library. Another poll
       // would supersede it before its response can be applied.
-      if (!scanning.current) refresh();
+      if (!scanning.current && mounted) safeRefresh();
     }, POLL_MS);
-    window.addEventListener("focus", refresh);
+    window.addEventListener("focus", safeRefresh);
     return () => {
+      mounted = false;
       window.clearInterval(timer);
-      window.removeEventListener("focus", refresh);
+      window.removeEventListener("focus", safeRefresh);
     };
   }, [refresh]);
   return { rows, error, refresh };
