@@ -49,6 +49,10 @@ const CAPTURE_VIEWPORT_EPSILON: f64 = 0.5;
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum CursorEvent {
+    /// No continuous pointer observation across a pause or failed poll.
+    PointerGap {
+        time_ms: f64,
+    },
     Move {
         time_ms: f64,
         x: i32,
@@ -106,7 +110,8 @@ pub enum CursorEvent {
 impl CursorEvent {
     pub fn time_ms(&self) -> f64 {
         match self {
-            CursorEvent::Move { time_ms, .. }
+            CursorEvent::PointerGap { time_ms }
+            | CursorEvent::Move { time_ms, .. }
             | CursorEvent::Down { time_ms, .. }
             | CursorEvent::Up { time_ms, .. }
             | CursorEvent::Scroll { time_ms, .. }
@@ -118,6 +123,10 @@ impl CursorEvent {
 }
 
 struct CursorEventBuffer {
+    last_position: Option<(i32, i32)>,
+    // Most recent observed repeat, retained before the next event or at stop.
+    rest_end: Option<CursorEvent>,
+    move_since_gap: bool,
     events: VecDeque<CursorEvent>,
     move_events: usize,
     move_stride: u64,
@@ -131,6 +140,9 @@ impl CursorEventBuffer {
             // Grow into the bound rather than reserving it up front — every
             // recording, however short, would otherwise pay the full ceiling.
             events: VecDeque::with_capacity(4096),
+            last_position: None,
+            rest_end: None,
+            move_since_gap: false,
             move_events: 0,
             move_stride: 1,
             moves_seen: 0,
@@ -138,7 +150,40 @@ impl CursorEventBuffer {
         }
     }
 
+    fn interrupt_position(&mut self, time_ms: f64) {
+        if self.last_position.take().is_some() {
+            self.push(CursorEvent::PointerGap { time_ms });
+        }
+    }
+
+    fn observe_position(&mut self, time_ms: f64, sample: &MouseSample) {
+        let pos = (sample.x, sample.y);
+        let event = CursorEvent::Move {
+            time_ms,
+            x: sample.x,
+            y: sample.y,
+            cursor_type: sample.cursor_type.clone(),
+        };
+        if self.last_position == Some(pos) {
+            self.rest_end = Some(event);
+        } else {
+            self.push(event);
+            self.last_position = Some(pos);
+        }
+    }
+
+    fn flush_rest(&mut self) {
+        if let Some(end) = self.rest_end.take() {
+            self.push_event(end);
+        }
+    }
+
     fn push(&mut self, event: CursorEvent) {
+        self.flush_rest();
+        self.push_event(event);
+    }
+
+    fn push_event(&mut self, event: CursorEvent) {
         let is_move = matches!(event, CursorEvent::Move { .. });
         if is_move {
             self.moves_seen = self.moves_seen.saturating_add(1);
@@ -150,6 +195,11 @@ impl CursorEventBuffer {
         if self.events.len() >= MAX_CURSOR_EVENTS {
             self.compact_moves();
         }
+        // A gap only separates retained positions. Unobserved intervals must
+        // not displace button/key events when motion is thinned.
+        if matches!(event, CursorEvent::PointerGap { .. }) && !self.move_since_gap {
+            return;
+        }
         if self.events.len() >= MAX_CURSOR_EVENTS {
             if is_move {
                 return;
@@ -160,6 +210,9 @@ impl CursorEventBuffer {
         }
         if is_move {
             self.move_events = self.move_events.saturating_add(1);
+            self.move_since_gap = true;
+        } else if matches!(event, CursorEvent::PointerGap { .. }) {
+            self.move_since_gap = false;
         }
         self.events.push_back(event);
     }
@@ -171,17 +224,22 @@ impl CursorEventBuffer {
         let before = self.events.len();
         let mut keep_move = true;
         let mut retained_moves = 0;
+        let mut move_since_gap = false;
         self.events.retain(|event| {
             if matches!(event, CursorEvent::Move { .. }) {
                 keep_move = !keep_move;
                 if keep_move {
                     retained_moves += 1;
+                    move_since_gap = true;
                 }
                 keep_move
+            } else if matches!(event, CursorEvent::PointerGap { .. }) {
+                std::mem::take(&mut move_since_gap)
             } else {
                 true
             }
         });
+        self.move_since_gap = move_since_gap;
         self.move_events = retained_moves;
         self.move_stride = self.move_stride.saturating_mul(2);
         self.compactions = self.compactions.saturating_add(1);
@@ -612,10 +670,9 @@ impl CursorTracker {
                 eprintln!("clipy cursor tracker thread panicked");
             }
         }
-        let events = std::mem::take(&mut *self.events.lock())
-            .events
-            .into_iter()
-            .collect();
+        let mut buffer = std::mem::take(&mut *self.events.lock());
+        buffer.flush_rest();
+        let events = buffer.events.into_iter().collect();
         let capture_timeline = std::mem::take(&mut *self.capture_timeline.lock()).samples;
         let click_elements = std::mem::take(&mut *self.click_elements.lock())
             .into_iter()
@@ -758,7 +815,6 @@ fn poll_loop(
     // the fixed area and never passes a timeline config.
     #[cfg(not(target_os = "macos"))]
     let _ = (&capture_timeline, &capture);
-    let mut last_pos: Option<(i32, i32)> = None;
     // Tracking 5 buttons is enough for left/right/middle + back/forward
     // and matches the typical mouse shape. Index 0 of a sample's `buttons`
     // is the left button, recorded as button 1.
@@ -791,14 +847,23 @@ fn poll_loop(
         (capture, previous, Instant::now())
     });
 
+    let mut seen_pauses = 0;
     while !stop.load(Ordering::Relaxed) {
         // While paused, record nothing (and don't pump scrolls — their
         // stamps would land inside the excluded window). State deltas
         // (buttons/keys) keep being tracked so a press held across the
         // pause doesn't produce a phantom edge on resume.
-        if pause.as_ref().is_some_and(|p| p.is_paused()) {
-            std::thread::sleep(POLL_PERIOD);
-            continue;
+        if let Some(pause) = pause.as_ref() {
+            let (boundary, paused) = pause.cursor_pause(&mut seen_pauses, origin);
+            if let Some(boundary) = boundary {
+                events
+                    .lock()
+                    .interrupt_position(boundary.as_secs_f64() * 1000.0);
+            }
+            if paused {
+                std::thread::sleep(POLL_PERIOD);
+                continue;
+            }
         }
 
         // Everything that touches Cocoa / Accessibility / CoreGraphics runs
@@ -844,19 +909,12 @@ fn poll_loop(
             let sample = current_mouse_sample(&device);
 
             let Some(sample) = sample else {
+                events.lock().interrupt_position(now_ms);
                 return;
             };
             let pos = (sample.x, sample.y);
 
-            if last_pos != Some(pos) {
-                events.lock().push(CursorEvent::Move {
-                    time_ms: now_ms,
-                    x: pos.0,
-                    y: pos.1,
-                    cursor_type: sample.cursor_type.clone(),
-                });
-                last_pos = Some(pos);
-            }
+            events.lock().observe_position(now_ms, &sample);
 
             for (i, slot) in last_buttons.iter_mut().enumerate() {
                 let pressed = sample.buttons[i];
@@ -2797,6 +2855,87 @@ fn current_coord_space() -> CoordSpace {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stationary_polls_keep_the_last_observation_before_an_event_or_stop() {
+        let mut buffer = CursorEventBuffer::new();
+        let mut sample = MouseSample {
+            x: 40,
+            y: 40,
+            buttons: [false; 5],
+            cursor_type: None,
+        };
+        for time in 0..=2200 {
+            buffer.observe_position(time as f64, &sample);
+        }
+        buffer.push(CursorEvent::KeyDown {
+            time_ms: 2210.0,
+            key_code: 59,
+        });
+        sample.x = 140;
+        buffer.observe_position(2250.0, &sample);
+        buffer.observe_position(2300.0, &sample);
+        buffer.flush_rest();
+        let times: Vec<_> = buffer.events.iter().map(CursorEvent::time_ms).collect();
+        assert_eq!(times, [0.0, 2200.0, 2210.0, 2250.0, 2300.0]);
+    }
+
+    #[test]
+    fn interrupted_observations_are_separate_even_at_the_same_position() {
+        let mut buffer = CursorEventBuffer::new();
+        let sample = MouseSample {
+            x: 1,
+            y: 1,
+            buttons: [false; 5],
+            cursor_type: None,
+        };
+        buffer.observe_position(0.0, &sample);
+        buffer.observe_position(500.0, &sample);
+        buffer.interrupt_position(600.0);
+        buffer.interrupt_position(700.0);
+        buffer.observe_position(3000.0, &sample);
+        buffer.flush_rest();
+        let events: Vec<_> = buffer.events.into_iter().collect();
+        assert!(matches!(
+            &events[..],
+            [
+                CursorEvent::Move { time_ms: 0.0, .. },
+                CursorEvent::Move { time_ms: 500.0, .. },
+                CursorEvent::PointerGap { time_ms: 600.0 },
+                CursorEvent::Move {
+                    time_ms: 3000.0,
+                    ..
+                },
+            ]
+        ));
+    }
+
+    #[test]
+    fn compacting_interrupted_motion_preserves_key_events_and_observation_boundaries() {
+        let mut buffer = CursorEventBuffer::new();
+        buffer.push(CursorEvent::KeyDown {
+            time_ms: 0.0,
+            key_code: 59,
+        });
+        let sample = MouseSample {
+            x: 20,
+            y: 30,
+            buttons: [false; 5],
+            cursor_type: None,
+        };
+        for i in 1..=MAX_CURSOR_EVENTS {
+            buffer.observe_position(i as f64 * 2.0, &sample);
+            buffer.interrupt_position(i as f64 * 2.0 + 1.0);
+        }
+        assert!(matches!(
+            buffer.events.front(),
+            Some(CursorEvent::KeyDown { .. })
+        ));
+        assert!(buffer.events.len() <= MAX_CURSOR_EVENTS);
+        for (i, event) in buffer.events.iter().skip(1).enumerate() {
+            assert_eq!(i % 2 == 0, matches!(event, CursorEvent::Move { .. }));
+        }
+    }
 
     #[test]
     fn device_query_buttons_start_at_the_left_button() {

@@ -8,9 +8,9 @@ export interface CaptureSource {
   height?: number;
 }
 
-/** Same shape as the moment planner's interaction schema. */
+/** Recorder events on the video clock. A pointer_gap ends a run of observed positions. */
 export interface InteractionEvent {
-  kind: "move" | "down" | "up" | "scroll" | "key_down" | "key_up";
+  kind: "move" | "pointer_gap" | "down" | "up" | "scroll" | "key_down" | "key_up";
   time_ms: number;
   x?: number;
   y?: number;
