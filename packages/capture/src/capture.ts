@@ -264,14 +264,15 @@ export async function resolveLinuxAudio(
   return { audio, systemAudio, warnings };
 }
 
-interface Resolved {
+export interface Resolved {
   plans: { plan: CapturePlan; label: string }[];
   geometry: Rect | null;
   warnings: string[];
   windowCapture: boolean;
 }
 
-async function resolveLinux(options: CaptureOptions, base: Omit<CapturePlan, "video" | "audio">, devices: string, sampler: PointerSampler, env: NodeJS.ProcessEnv): Promise<Resolved> {
+/** The three resolvers take the command runner so their platform logic can be tested on any OS. */
+export async function resolveLinux(options: CaptureOptions, base: Omit<CapturePlan, "video" | "audio">, devices: string, sampler: PointerSampler, env: NodeJS.ProcessEnv, run: Runner = realRunner): Promise<Resolved> {
   const warnings: string[] = [];
   const xDisplay = options.xDisplay ?? env.DISPLAY;
   if (!xDisplay) {
@@ -287,12 +288,12 @@ async function resolveLinux(options: CaptureOptions, base: Omit<CapturePlan, "vi
   let geometry: Rect | null = null;
   if (source.kind === "window") {
     video = { backend: "x11grab", xDisplay, windowId: source.id };
-    const info = await realRunner("xwininfo", ["-id", `0x${source.id.toString(16)}`], xEnv(env, xDisplay));
+    const info = await run("xwininfo", ["-id", `0x${source.id.toString(16)}`], xEnv(env, xDisplay));
     const g = info.status === 0 ? parseWindowGeometry(info.stdout) : null;
     if (g) geometry = { x: g.x, y: g.y, width: g.width, height: g.height };
     else warnings.push("window geometry is unknown (install x11-utils for xwininfo), so pointer positions cannot be placed on the video");
   } else {
-    const screens = await linuxScreens(xDisplay, realRunner, env);
+    const screens = await linuxScreens(xDisplay, run, env);
     if (source.index >= Math.max(1, screens.length)) {
       throw new Error(`display:${source.index} does not exist on ${xDisplay} (${screens.length || 1} display${screens.length === 1 ? "" : "s"})`);
     }
@@ -307,16 +308,16 @@ async function resolveLinux(options: CaptureOptions, base: Omit<CapturePlan, "vi
       if (s) geometry = { x: 0, y: 0, width: s.width, height: s.height };
     }
   }
-  const { audio, systemAudio, warnings: audioWarnings } = await resolveLinuxAudio(options, devices, realRunner, env);
+  const { audio, systemAudio, warnings: audioWarnings } = await resolveLinuxAudio(options, devices, run, env);
   warnings.push(...audioWarnings);
   return { plans: [{ plan: { ...base, video, audio, systemAudio }, label: "x11grab" }], geometry, warnings, windowCapture: source.kind === "window" };
 }
 
-async function resolveMac(options: CaptureOptions, base: Omit<CapturePlan, "video" | "audio">, sampler: PointerSampler, env: NodeJS.ProcessEnv): Promise<Resolved> {
+export async function resolveMac(options: CaptureOptions, base: Omit<CapturePlan, "video" | "audio">, sampler: PointerSampler, env: NodeJS.ProcessEnv, run: Runner = realRunner): Promise<Resolved> {
   const warnings: string[] = [];
   const source = parseSourceId(options.source);
   if (source.kind === "window") throw new Error("macOS capture records whole displays only; pick a display:N source");
-  const devices = await listAvfoundation(realRunner, env);
+  const devices = await listAvfoundation(run, env);
   const screens = devices ? avfoundationScreens(devices) : [];
   let device: string;
   if (screens.length > 0) {
@@ -369,13 +370,13 @@ export function windowsPlans(
   ];
 }
 
-async function resolveWindows(options: CaptureOptions, base: Omit<CapturePlan, "video" | "audio">, devices: string, sampler: PointerSampler, env: NodeJS.ProcessEnv): Promise<Resolved> {
+export async function resolveWindows(options: CaptureOptions, base: Omit<CapturePlan, "video" | "audio">, devices: string, sampler: PointerSampler, env: NodeJS.ProcessEnv, run: Runner = realRunner): Promise<Resolved> {
   const warnings: string[] = [];
   const source = parseSourceId(options.source);
   if (source.kind === "window") throw new Error("Windows capture records whole displays only; pick a display:N source");
   await sampler.ready;
   let screens: ScreenInfo[] = primaryFirst(sampler.screens());
-  if (screens.length === 0) screens = await windowsScreens(realRunner, env);
+  if (screens.length === 0) screens = await windowsScreens(run, env);
   if (screens.length > 0 && !screens[source.index]) {
     throw new Error(`display:${source.index} does not exist (${screens.length} display${screens.length === 1 ? "" : "s"})`);
   }
@@ -385,7 +386,7 @@ async function resolveWindows(options: CaptureOptions, base: Omit<CapturePlan, "
     if (!hasDevice(devices, "dshow")) {
       warnings.push("this ffmpeg has no dshow input; recording without the microphone");
     } else {
-      const names = await listDshowAudio(realRunner, env);
+      const names = await listDshowAudio(run, env);
       if (typeof options.microphone === "string") {
         const want = options.microphone.toLowerCase();
         const match = names.find((n) => n.toLowerCase() === want) ?? names.find((n) => n.toLowerCase().includes(want));
