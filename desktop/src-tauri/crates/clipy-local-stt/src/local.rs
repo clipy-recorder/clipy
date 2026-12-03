@@ -201,6 +201,9 @@ mod warm {
 
     static SLOT: Mutex<Option<Slot>> = Mutex::new(None);
 
+    #[cfg(test)]
+    pub(super) static TEST_LOCK: Mutex<()> = Mutex::new(());
+
     fn slot() -> MutexGuard<'static, Option<Slot>> {
         SLOT.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
@@ -251,6 +254,8 @@ mod warm {
     /// there is one, and gives back a healthy one when dropped.
     pub(super) struct Lease {
         key: Key,
+        // Only a lease that incremented users may release or refill the slot.
+        registered: bool,
         pub(super) worker: Option<Worker>,
     }
 
@@ -263,7 +268,13 @@ mod warm {
                     s.last_used = Instant::now();
                     s.idle.take()
                 }
-                Some(s) if s.users > 0 => None,
+                Some(s) if s.users > 0 => {
+                    return Lease {
+                        key: key.clone(),
+                        registered: false,
+                        worker: None,
+                    };
+                }
                 _ => {
                     *slot = Some(Slot {
                         key: key.clone(),
@@ -276,6 +287,7 @@ mod warm {
             };
             Lease {
                 key: key.clone(),
+                registered: true,
                 worker,
             }
         }
@@ -283,6 +295,9 @@ mod warm {
 
     impl Drop for Lease {
         fn drop(&mut self) {
+            if !self.registered {
+                return;
+            }
             let mut slot = slot();
             let Some(s) = slot.as_mut().filter(|s| s.key == self.key) else {
                 return;
@@ -294,6 +309,97 @@ mod warm {
             }
             drop(slot);
             start_sweeper();
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use crate::local::{Decoder, PieceAnswer};
+        use std::sync::{atomic::Ordering, Arc};
+
+        fn key(name: &str) -> Key {
+            Key {
+                model: LocalModelId::EnglishWords,
+                dir: PathBuf::from(name),
+                words: Vec::new(),
+            }
+        }
+
+        fn factory() -> Factory {
+            struct Fake;
+            impl Decoder for Fake {
+                fn decode(&mut self, _: &[f32]) -> Result<PieceAnswer, String> {
+                    Ok(PieceAnswer::default())
+                }
+            }
+            Arc::new(|| Ok(Box::new(Fake)))
+        }
+
+        #[test]
+        fn unregistered_lease_cannot_release_a_later_users_slot() {
+            let _serial = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            *slot() = None;
+            let a = Lease::acquire(&key("A"));
+            let b1 = Lease::acquire(&key("B"));
+            drop(a);
+            let b2 = Lease::acquire(&key("B"));
+            drop(b1);
+            assert_eq!(slot().as_ref().unwrap().users, 1, "B2 is still active");
+            let c = Lease::acquire(&key("C"));
+            prewarm(key("C"), factory());
+            assert_eq!(slot().as_ref().unwrap().key, key("B"));
+            drop(c);
+            assert_eq!(slot().as_ref().unwrap().users, 1);
+            drop(b2);
+            assert_eq!(slot().as_ref().unwrap().users, 0);
+            *slot() = None;
+        }
+
+        #[test]
+        fn unregistered_worker_is_stopped_not_cached_in_a_later_slot() {
+            let _serial = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            *slot() = None;
+            let a = Lease::acquire(&key("A"));
+            let mut b1 = Lease::acquire(&key("B"));
+            b1.worker = Some(Worker::spawn(factory()).unwrap());
+            let unregistered_stop = b1.worker.as_ref().unwrap().stop.clone();
+            drop(a);
+            let mut b2 = Lease::acquire(&key("B"));
+            drop(b1);
+            assert!(unregistered_stop.load(Ordering::SeqCst));
+            assert!(slot().as_ref().unwrap().idle.is_none());
+            b2.worker = Some(Worker::spawn(factory()).unwrap());
+            let registered_stop = b2.worker.as_ref().unwrap().stop.clone();
+            drop(b2);
+            let reused = Lease::acquire(&key("B"));
+            assert!(Arc::ptr_eq(
+                &reused.worker.as_ref().unwrap().stop,
+                &registered_stop
+            ));
+            assert!(!registered_stop.load(Ordering::SeqCst));
+            drop(reused);
+            *slot() = None;
+            assert!(registered_stop.load(Ordering::SeqCst));
+        }
+
+        #[test]
+        fn overlapping_registered_leases_release_only_their_own_counts() {
+            let _serial = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            *slot() = None;
+            let first = Lease::acquire(&key("A"));
+            let second = Lease::acquire(&key("A"));
+            assert_eq!(slot().as_ref().unwrap().users, 2);
+            drop(first);
+            assert_eq!(slot().as_ref().unwrap().users, 1);
+            prewarm(key("B"), factory());
+            assert_eq!(slot().as_ref().unwrap().key, key("A"));
+            drop(second);
+            assert_eq!(slot().as_ref().unwrap().users, 0);
+            let next = Lease::acquire(&key("B"));
+            assert_eq!(slot().as_ref().unwrap().key, key("B"));
+            drop(next);
+            *slot() = None;
         }
     }
 }
@@ -718,6 +824,7 @@ mod tests {
 
     #[test]
     fn a_warm_decoder_is_reused_until_its_words_change() {
+        let _serial = warm::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let builds = Arc::new(AtomicUsize::new(0));
         let counting = |builds: Arc<AtomicUsize>| -> Factory {
             let (inner, _) = factory(None, None);
@@ -746,9 +853,53 @@ mod tests {
         let first = key(&["Clipy"]);
         run(&first);
         run(&first);
-        assert_eq!(builds.load(Ordering::SeqCst), 1, "the second call reuses the loaded decoder");
+        assert_eq!(
+            builds.load(Ordering::SeqCst),
+            1,
+            "the second call reuses the loaded decoder"
+        );
         run(&key(&["Clipy", "Parakeet"]));
-        assert_eq!(builds.load(Ordering::SeqCst), 2, "new dictionary words load a new decoder");
+        assert_eq!(
+            builds.load(Ordering::SeqCst),
+            2,
+            "new dictionary words load a new decoder"
+        );
+    }
+
+    #[test]
+    fn cancelled_warm_transcription_releases_only_its_lease() {
+        let _serial = warm::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let key = warm::Key {
+            model: LocalModelId::EnglishWords,
+            dir: std::path::PathBuf::from("warm-cancellation-test"),
+            words: Vec::new(),
+        };
+        let active = warm::Lease::acquire(&key);
+        let cancel = CancelToken::new();
+        let (factory, calls) = factory(None, None);
+        let result = transcribe_pieces_with(
+            &recording(6.0, &[]),
+            key.model,
+            factory,
+            Some(&key),
+            &mut |_| cancel.cancel(),
+            &cancel,
+        );
+        assert!(matches!(result, Err(SttError::Cancelled)));
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        drop(active);
+        // A new key can now own and reuse the cache (neither lease leaked).
+        let next = warm::Key {
+            dir: std::path::PathBuf::from("after-cancellation"),
+            ..key
+        };
+        let mut lease = warm::Lease::acquire(&next);
+        let (factory, _) = self::factory(None, None);
+        lease.worker = Some(Worker::spawn(factory).unwrap());
+        let stop = lease.worker.as_ref().unwrap().stop.clone();
+        drop(lease);
+        let reused = warm::Lease::acquire(&next);
+        assert!(Arc::ptr_eq(&reused.worker.as_ref().unwrap().stop, &stop));
     }
 
     #[test]
