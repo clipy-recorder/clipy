@@ -32,6 +32,7 @@ import { LOCAL_EDITION } from "../../lib/edition";
 import { LocalPreferences } from "../../edition-local/LocalPreferences";
 import { CameraLookRows } from "./CameraLookRows";
 import { CameraViewRows } from "./CameraViewRows";
+import { LocalRecordingsFolder } from "./LocalRecordingsFolder";
 import { ShortcutsEditor } from "./ShortcutsEditor";
 import { TranscriptionDictionary } from "./TranscriptionDictionary";
 import { TranscriptCleanup } from "./TranscriptCleanup";
@@ -619,7 +620,8 @@ export function SettingsSheet(p: SettingsSheetProps) {
 
 
             <SectionTitle>{t("sections.recordingsOnDevice", { device: deviceName })}</SectionTitle>
-            <div className="flex gap-3 px-5 pb-2">
+            <LocalRecordingsFolder />
+            <div className="flex gap-3 px-5 pb-2 pt-3">
               <span className="mt-0.5 shrink-0 text-ink-secondary">
                 <Icon name="info" size={18} />
               </span>

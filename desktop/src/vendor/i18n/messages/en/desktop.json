@@ -75,6 +75,9 @@
       "videoFilter": "MP4 video",
       "zipFilter": "ZIP archive"
     },
+    "localStorage": {
+      "pickFolderTitle": "Choose recordings folder"
+    },
     "agentConsent": {
       "title": "Clipy: allow AI agents to record?",
       "body": "A local AI agent (for example Claude Code) is asking Clipy to record your screen.\n\nThe normal recording indicator will always be visible, recordings auto-stop at their time limit, and only programs running as your user can ask.\n\nAllow agent-triggered recordings?",
@@ -417,6 +420,21 @@
     "openArec": {
       "title": "Open the AREC when it's ready",
       "subtitle": "Local recordings open in the viewer as soon as they finish. Off: no window, but the AREC path is copied either way, ready to paste to your agent."
+    },
+    "recordingsFolder": {
+      "title": "Recordings folder",
+      "subtitle": "Where new local takes, videos, frames, and AREC files are saved. Existing takes stay where they are and still appear in Local library.",
+      "defaultBadge": "Default",
+      "customBadge": "Custom",
+      "freeSpace": "{size} free",
+      "choose": "Choose folder…",
+      "choosing": "Choosing…",
+      "restoreDefault": "Restore default",
+      "restoring": "Restoring…",
+      "saved": "New recordings will be saved here.",
+      "restored": "Restored the default recordings folder.",
+      "loading": "Checking recordings folder…",
+      "unavailable": "Could not check the recordings folder."
     },
     "links": {
       "recordings": "Your recordings",
@@ -880,6 +898,13 @@
       "installUpdate": "Update install failed: {error}",
       "chooseSource": "Choose a source for the selected recording mode before starting.",
       "discard": "Couldn't discard this recording: {error}"
+    },
+    "storageError": {
+      "title": "Cannot start local recording",
+      "chooseFolder": "Choose folder…",
+      "restoreDefault": "Restore default",
+      "dismiss": "Dismiss",
+      "working": "Updating…"
     },
     "start": "Start recording",
     "startLocal": "Start local recording",

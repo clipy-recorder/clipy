@@ -46,6 +46,7 @@ import {
   hideWebcamBubble,
   installUpdateAndRelaunch,
   deniedPermission,
+  isLocalStorageError,
   isPermissionDeniedError,
   listNativeStudioRecordings,
   listRecoverableRecordings,
@@ -57,6 +58,7 @@ import {
   onAreaSelectDone,
   onCountdownTick,
   onLocalRecordingProgress,
+  onLocalRecordingsFolderChanged,
   onMicMonitorLevel,
   onWebcamLayoutChanged,
   onRecordingAudioWarning,
@@ -66,7 +68,9 @@ import {
   onUpdateReady,
   onUpdateRequired,
   onUploadProgress,
+  pickLocalRecordingsFolder,
   requestCameraPermission,
+  resetLocalRecordingsFolder,
   restartToApplyUpdate,
   retryRecoverableRecording,
   setPopoverHeight,
@@ -675,6 +679,8 @@ export default function Home({ user, onCloud, initialLocal = false }: Props) {
   const [localJob, setLocalJob] = useState<LocalRecordingProgressDto | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [storageError, setStorageError] = useState<{ message: string; isCustom: boolean } | null>(null);
+  const [storageBusy, setStorageBusy] = useState(false);
   const [sources, setSources] = useState<CaptureSourcesDto | null>(null);
   const [sourcesError, setSourcesError] = useState<string | null>(null);
   const [loadingSources, setLoadingSources] = useState(false);
@@ -2401,7 +2407,66 @@ export default function Home({ user, onCloud, initialLocal = false }: Props) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [panelVisible, startingRecording, state.phase, captureSetupComplete, pickerOpen, gated]);
 
+  useEffect(() => {
+    let active = true;
+    let off: (() => void) | undefined;
+    void onLocalRecordingsFolderChanged((folder) => {
+      if (!active) return;
+      if (folder.issue) {
+        setStorageError({ message: folder.issue.message, isCustom: folder.isCustom });
+      } else {
+        setStorageError(null);
+      }
+    }).then((fn) => {
+      if (active) off = fn;
+      else fn();
+    });
+    return () => {
+      active = false;
+      off?.();
+    };
+  }, []);
+
+  const chooseStorageFolder = async () => {
+    setStorageBusy(true);
+    try {
+      const next = await pickLocalRecordingsFolder();
+      if (next?.issue) {
+        setStorageError({ message: next.issue.message, isCustom: next.isCustom });
+      } else if (next) {
+        setStorageError(null);
+      }
+    } catch (err) {
+      setStorageError((prev) => ({
+        message: err instanceof Error ? err.message : String(err),
+        isCustom: prev?.isCustom ?? false,
+      }));
+    } finally {
+      setStorageBusy(false);
+    }
+  };
+
+  const restoreDefaultStorageFolder = async () => {
+    setStorageBusy(true);
+    try {
+      const next = await resetLocalRecordingsFolder();
+      if (next.issue) {
+        setStorageError({ message: next.issue.message, isCustom: next.isCustom });
+      } else {
+        setStorageError(null);
+      }
+    } catch (err) {
+      setStorageError((prev) => ({
+        message: err instanceof Error ? err.message : String(err),
+        isCustom: prev?.isCustom ?? true,
+      }));
+    } finally {
+      setStorageBusy(false);
+    }
+  };
+
   const startTakeWithAudio = async (selectedAudio: AudioOptionsDto) => {
+    setStorageError(null);
     activeRecordingModeRef.current = recordingMode;
     // Closes the auto-open race: `setPickerOpen(false)` below lands while
     // the phase is still `idle` and the panel is still visible, so without
@@ -2542,12 +2607,20 @@ export default function Home({ user, onCloud, initialLocal = false }: Props) {
           .catch(() => {});
         return;
       }
+      if (isLocalStorageError(failure)) {
+        setStorageError({
+          message: failure.message,
+          isCustom: Boolean(failure.storageIsCustom),
+        });
+        return;
+      }
       showToast(failure.message, 7000);
     }
   };
 
   const handleConfirmAndStart = async () => {
     setError(null);
+    setStorageError(null);
     setMicCheckError(null);
     if (!cameraOnlyRef.current && !sourceMatchesTab(pendingSelection, sourceTabRef.current)) {
       setError(t("home.errors.chooseSource"));
@@ -3626,6 +3699,46 @@ export default function Home({ user, onCloud, initialLocal = false }: Props) {
           >
             {phase === "uploading" ? t("home.upload.cancelUpload") : t("home.upload.cancel")}
           </button>
+        )}
+
+        {storageError && phase === "idle" && (
+          <div
+            role="alert"
+            className="mx-4 mb-3 space-y-2 rounded-xl border border-status-error-line bg-status-error-soft p-3 text-left text-[12px] text-ink-text"
+          >
+            <div className="flex items-start justify-between gap-2">
+              <p className="font-semibold text-status-error">{t("home.storageError.title")}</p>
+              <button
+                type="button"
+                aria-label={t("home.storageError.dismiss")}
+                onClick={() => setStorageError(null)}
+                className="shrink-0 text-ink-secondary hover:text-ink-text"
+              >
+                <Icon name="close" size={14} />
+              </button>
+            </div>
+            <p className="leading-snug text-ink-secondary [overflow-wrap:anywhere]">{storageError.message}</p>
+            <div className="flex flex-wrap items-center gap-2 pt-0.5">
+              <button
+                type="button"
+                disabled={storageBusy}
+                onClick={() => void chooseStorageFolder()}
+                className="rounded-lg bg-flash-500 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-flash-600 disabled:opacity-50"
+              >
+                {storageBusy ? t("home.storageError.working") : t("home.storageError.chooseFolder")}
+              </button>
+              {storageError.isCustom && (
+                <button
+                  type="button"
+                  disabled={storageBusy}
+                  onClick={() => void restoreDefaultStorageFolder()}
+                  className="rounded-lg bg-row px-2.5 py-1 text-[11px] font-medium text-ink-text hover:bg-row-hover disabled:opacity-50"
+                >
+                  {t("home.storageError.restoreDefault")}
+                </button>
+              )}
+            </div>
+          </div>
         )}
 
         {error && (

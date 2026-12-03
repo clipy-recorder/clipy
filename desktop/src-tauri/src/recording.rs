@@ -29,10 +29,7 @@ use crate::types::{
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 use crate::types::{EVENT_SHARE_LINK_READY, EVENT_STUDIO_RECORDING_UPDATED};
 
-// A 1080p H.264 desktop recording at the current 6 Mbps target plus audio
-// is roughly 3 GiB/hour. Requiring 5 GiB avoids immediate encoder/uploader
-// failures while still allowing short urgent recordings on tight disks.
-const MIN_RECORDING_FREE_BYTES: u64 = 5 * 1024 * 1024 * 1024;
+use crate::local::storage::MIN_RECORDING_FREE_BYTES;
 const LOCAL_RECOVERY_RETENTION: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 const SCREEN_CHARM_COMPAT_FRAME_RATE: f64 = 60.0;
 const SCREEN_CHARM_ZOOM_DURATION_S: f64 = 0.8;
@@ -881,12 +878,16 @@ impl RecordingController {
 
         let recording_id = new_recording_id();
 
-        let mut dir = app.path().app_data_dir().context("resolve app data dir")?;
-        dir.push("recordings");
-        if mode == crate::types::RecordingMode::Local {
-            dir = crate::local::directory(app, &recording_id)?;
-        }
-        std::fs::create_dir_all(&dir).context("create recordings dir")?;
+        let dir = if mode == crate::types::RecordingMode::Local {
+            let dir = crate::local::new_take_directory(app, &recording_id)?;
+            std::fs::create_dir(&dir).with_context(|| format!("create {}", dir.display()))?;
+            dir
+        } else {
+            let mut dir = app.path().app_data_dir().context("resolve app data dir")?;
+            dir.push("recordings");
+            std::fs::create_dir_all(&dir).context("create recordings dir")?;
+            dir
+        };
         let file_path = if mode == crate::types::RecordingMode::Local {
             // The take's folder exists from here on. A start refused below
             // (no disk space, the previous take still processing) must not

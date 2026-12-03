@@ -9,6 +9,7 @@ import {
   exportLocalRecordingZip,
   listLocalLibrary,
   onLocalLibrarySelect,
+  onLocalRecordingsFolderChanged,
   readLocalRecording,
   revealLocalRecordingFile,
   saveLocalRecordingVideo,
@@ -141,9 +142,19 @@ export function useRows(): { rows: LocalLibraryRowDto[] | null; error: string | 
       if (!scanning.current) refresh();
     }, POLL_MS);
     window.addEventListener("focus", refresh);
+    let active = true;
+    let unlistenFolder: (() => void) | undefined;
+    void onLocalRecordingsFolderChanged(() => {
+      if (active) refresh();
+    }).then((fn) => {
+      if (active) unlistenFolder = fn;
+      else fn();
+    }).catch(() => {});
     return () => {
+      active = false;
       window.clearInterval(timer);
       window.removeEventListener("focus", refresh);
+      unlistenFolder?.();
     };
   }, [refresh]);
   return { rows, error, refresh };

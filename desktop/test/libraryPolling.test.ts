@@ -15,7 +15,10 @@ vi.mock("react", async (load) => ({
   useCallback: (fn: unknown) => fn,
 }));
 
-vi.mock("../src/lib/bridge", () => ({ listLocalLibrary: harness.list }));
+vi.mock("../src/lib/bridge", () => ({
+  listLocalLibrary: harness.list,
+  onLocalRecordingsFolderChanged: vi.fn().mockResolvedValue(() => {}),
+}));
 
 afterEach(() => {
   vi.useRealTimers();

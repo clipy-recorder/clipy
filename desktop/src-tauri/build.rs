@@ -36,6 +36,12 @@ fn main() {
             .flag("-Wno-deprecated-declarations")
             .flag("-mmacosx-version-min=12.3")
             .compile("clipy_local");
+        println!("cargo:rerun-if-changed=src/local/bookmark_mac.m");
+        cc::Build::new()
+            .file("src/local/bookmark_mac.m")
+            .flag("-fobjc-arc")
+            .flag("-mmacosx-version-min=12.3")
+            .compile("clipy_local_bookmark");
         // Live transcription (apple_stream.m) is a separate translation unit so
         // the file-based ops in apple.m keep their own small surface.
         println!("cargo:rerun-if-changed=src/local/apple_stream.m");

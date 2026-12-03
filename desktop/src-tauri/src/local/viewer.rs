@@ -63,7 +63,9 @@ pub(super) fn recorded_at_ms(metadata: &Value, updated_at_ms: u64) -> u64 {
 
 pub fn read<R: Runtime>(app: &AppHandle<R>, id: &str) -> Result<LocalRecordingDto> {
     let dir = super::directory(app, id)?;
-    read_in_dir(&dir, id)
+    let dto = read_in_dir(&dir, id)?;
+    super::storage::allow_take_asset_dir(app, &dir);
+    Ok(dto)
 }
 
 pub(crate) fn read_in_dir(dir: &Path, id: &str) -> Result<LocalRecordingDto> {
@@ -168,13 +170,23 @@ fn open_window<R: Runtime>(app: &AppHandle<R>, id: &str, automatic: bool) -> Res
 }
 
 /// A path handed over by Finder: the `.arec` itself, any file in the
-/// recording folder, or the folder. Anything outside the recordings root is
-/// refused, so an arbitrary dropped file can never open a window.
+/// recording folder, or the folder. Anything outside Clipy's known
+/// recordings roots is refused, so an arbitrary dropped file can never open a
+/// window.
 pub fn show_path<R: Runtime>(app: &AppHandle<R>, path: &Path) -> Result<()> {
-    let root = super::root(app)?.canonicalize().context("recordings folder")?;
     let path = path.canonicalize().context("recording path")?;
-    let dir = if path.is_dir() { path.clone() } else { path.parent().context("recording folder")?.to_path_buf() };
-    if dir.parent() != Some(root.as_path()) {
+    let dir = if path.is_dir() {
+        path.clone()
+    } else {
+        path.parent().context("recording folder")?.to_path_buf()
+    };
+    let parent = dir.parent().context("recording parent folder")?;
+    let roots = super::storage::all_scan_roots(app)?;
+    let in_known_root = roots
+        .iter()
+        .filter_map(|root| root.canonicalize().ok())
+        .any(|root| root.as_path() == parent);
+    if !in_known_root {
         bail!("Not a Clipy recording: {}", path.display());
     }
     let id = dir
