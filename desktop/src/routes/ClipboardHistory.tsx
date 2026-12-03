@@ -758,6 +758,9 @@ export default function ClipboardHistory() {
                     onChange={(e) => setEditing({ id: entry.id, draft: e.target.value })}
                     onKeyDown={(e) => {
                       e.stopPropagation();
+                      // Leave candidate dismissal/confirmation to the input method.
+                      // WebKit can clear isComposing before the confirming keydown.
+                      if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
                       if (e.key === "Escape") {
                         e.preventDefault();
                         finishEdit(false);
