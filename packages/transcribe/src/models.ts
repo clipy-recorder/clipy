@@ -159,7 +159,9 @@ function unknownModelError(model: string): Error {
 }
 
 export function modelStatus(model: LocalModelId, modelDir?: string): { installed: boolean; dir: string } {
-  if (!(model in LOCAL_MODELS)) throw unknownModelError(model);
+  if (!Object.hasOwn(LOCAL_MODELS, model)) {
+    throw unknownModelError(model);
+  }
   const dir = join(modelDir ?? defaultModelDir(), model);
   let installed = false;
   try {
@@ -170,7 +172,6 @@ export function modelStatus(model: LocalModelId, modelDir?: string): { installed
   }
   return { installed, dir };
 }
-
 export function formatBytes(n: number): string {
   if (n >= 1_000_000_000) {
     return `${(n / 1_000_000_000).toFixed(1)} GB`;
@@ -585,32 +586,45 @@ export async function downloadModel(
   model: LocalModelId,
   options: { modelDir?: string; signal?: AbortSignal; onProgress?: (fraction: number) => void } = {},
 ): Promise<string> {
+  if (!Object.hasOwn(LOCAL_MODELS, model)) {
+    throw unknownModelError(model);
+  }
   const spec = LOCAL_MODELS[model];
-  if (!spec) throw unknownModelError(model);
   const root = options.modelDir ?? defaultModelDir();
   const status = modelStatus(model, root);
-  const installedFiles = spec.files.flatMap<ModelFileDigest>((file) => file.archive?.members ?? [file]);
-  if (status.installed && (await filesMatch(status.dir, installedFiles, options.signal))) {
-    options.onProgress?.(1);
-    return status.dir;
-  }
-  if (options.signal?.aborted) {
-    try {
-      options.onProgress?.(0);
-    } catch {
-      // Already aborted: match try/catch behavior by surfacing AbortError.
+
+
+  if (status.installed) {
+    const filesValid = await Promise.all(
+      spec.files.map(async (f) => {
+        if (f.archive) {
+          return filesMatch(status.dir, f.archive.members);
+        }
+        return fileMatches(join(status.dir, f.path), f.sha256);
+      }),
+    );
+
+    if (filesValid.every(Boolean)) {
+      options.onProgress?.(1);
+      return status.dir;
     }
-    throw cancelled();
   }
+
+
+
   // Creating the folder is part of installing the model: report a bad, full or read-only
   // destination the same way as a failed write, not as a raw syscall error.
-  let stage: string;
-  try {
-    await mkdir(root, { recursive: true });
-    stage = await claimStage(root, model);
-  } catch (err) {
-    throw new ModelWriteError(spec.label, root, err);
+  if (options.signal?.aborted) {
+    throw cancelled();
   }
+
+let stage: string;
+try {
+  await mkdir(root, { recursive: true });
+  stage = await claimStage(root, model);
+} catch (err) {
+  throw new ModelWriteError(spec.label, root, err);
+}
   activeStages.add(stage);
   const hasArchive = spec.files.some((f) => f.archive);
   const total = spec.files.reduce((n, f) => n + (f.bytes ?? 0), 0) || spec.sizeBytes;
@@ -651,12 +665,18 @@ export async function downloadModel(
     await rename(stage, final);
     options.onProgress?.(1);
     return final;
+
   } catch (err) {
     const aborted = options.signal?.aborted === true;
-    // Keep what was downloaded only when the next attempt can build on it.
-    if (aborted || err instanceof ChecksumError || err instanceof DownloadTooLargeError) {
+
+    if (
+      aborted ||
+      err instanceof ChecksumError ||
+      err instanceof DownloadTooLargeError
+    ) {
       await rm(stage, { recursive: true, force: true }).catch(() => undefined);
     }
+
     if (aborted) throw cancelled();
     throw err;
   } finally {

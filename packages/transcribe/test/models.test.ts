@@ -183,6 +183,23 @@ describe("downloadVerified", () => {
   });
 });
 
+describe("invalid local model names", () => {
+  const invalidNames = ["constructor", "toString", "__proto__"] as const;
+
+  it.each(invalidNames)("rejects %s in modelStatus", (name) => {
+    expect(() => modelStatus(name as never)).toThrow(
+      `Unknown local model "${name}"`,
+    );
+  });
+
+  it.each(invalidNames)("rejects %s in downloadModel", async (name) => {
+    await expect(downloadModel(name as never)).rejects.toThrow(
+      `Unknown local model "${name}"`,
+    );
+  });
+});
+
+
 describe("downloadModel", () => {
   function pointMultilingualAtServer(corrupt = false) {
     const parts = { "encoder.int8.onnx": "enc-bytes", "decoder.int8.onnx": "dec-bytes".repeat(1000), "tokens.txt": "tok" };
