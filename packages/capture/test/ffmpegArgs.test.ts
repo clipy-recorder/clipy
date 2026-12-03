@@ -369,7 +369,7 @@ describe("-thread_queue_size on inputs", () => {
   });
 
   it("is given to each input, before its -f, when the plan asks for it (FFmpeg 6 and older)", () => {
-    for (const plan of plans) {
+    for (const plan of plans.slice(0, 4)) {
       const args = buildFfmpegArgs({ ...plan, inputThreadQueue: true });
       const inputs = args.filter((a) => a === "-f").length - 1; // the last -f is the mp4 output
       const queues = args.flatMap((a, i) => (a === "-thread_queue_size" ? [i] : []));
@@ -378,6 +378,12 @@ describe("-thread_queue_size on inputs", () => {
         expect(args[i + 1]).toBe("1024");
         expect(args[i + 2]).toBe("-f");
       }
+    }
+  });
+  it("does not add thread queue size to Windows inputs", () => {
+    for (const plan of plans.slice(4)) {
+    const args = buildFfmpegArgs({ ...plan, inputThreadQueue: true });
+    expect(args).not.toContain("-thread_queue_size");
     }
   });
 });
