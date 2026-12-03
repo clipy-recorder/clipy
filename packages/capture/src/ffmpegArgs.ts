@@ -162,9 +162,9 @@ function videoInputArgs(v: VideoInput, fps: number, cursor = true, threadQueue =
         String(fps),
       ];
     case "ddagrab":
-      return [...queue(threadQueue), "-f", "lavfi", "-i", `ddagrab=output_idx=${v.outputIndex}:framerate=${fps}:draw_mouse=${drawCursor}`];
+      return ["-f", "lavfi", "-i", `ddagrab=output_idx=${v.outputIndex}:framerate=${fps}:draw_mouse=${drawCursor}`];
     case "gdigrab": {
-      const args = [...queue(threadQueue), "-f", "gdigrab", "-draw_mouse", drawCursor, "-framerate", String(fps)];
+      const args = ["-f", "gdigrab", "-draw_mouse", drawCursor, "-framerate", String(fps)];
       if (v.rect) {
         args.push(
           "-offset_x",
@@ -188,7 +188,7 @@ function audioInputArgs(a: AudioInput, threadQueue = false): string[] {
     case "alsa":
       return [...queue(threadQueue), "-f", "alsa", "-i", a.device];
     case "dshow":
-      return [...queue(threadQueue), "-f", "dshow", "-i", `audio=${a.device}`];
+      return ["-f", "dshow", "-i", `audio=${a.device}`];
     case "avfoundation":
       return [];
   }
