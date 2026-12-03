@@ -64,6 +64,8 @@ export interface CaptureResult {
   durationMs: number;
   interactions: InteractionEvent[];
   geometry: CaptureGeometry | null;
+  /** Changes to the X11 recording viewport in screen pixels, on the pause-excluded interaction clock. */
+  captureTimeline?: (CaptureGeometry & { time_ms: number })[];
   warnings: string[];
 }
 

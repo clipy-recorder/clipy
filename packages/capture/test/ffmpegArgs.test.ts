@@ -59,6 +59,14 @@ describe("buildFfmpegArgs", () => {
     expect(args).not.toContain("-video_size");
   });
 
+  it("reopens an X window with the original drawable size and no root-screen offset", () => {
+    const video = { backend: "x11grab" as const, xDisplay: ":0", windowId: 42, rect: { x: 401, y: 60, width: 201, height: 203 } };
+    const args = buildFfmpegArgs({ ...base, video });
+    expect(after(args, "-video_size")).toBe("201x203");
+    expect(args).not.toContain("-grab_x");
+    expect(args).not.toContain("-grab_y");
+  });
+
   it("adds a PulseAudio or ALSA microphone as a second input", () => {
     const pulse = buildFfmpegArgs({ ...base, video: { backend: "x11grab", xDisplay: ":0" }, audio: { backend: "pulse", device: "default" } });
     expect(pulse.join(" ")).toContain("-f pulse -i default");

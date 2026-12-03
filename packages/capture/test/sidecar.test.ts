@@ -3,7 +3,7 @@ import { delimiter, join } from "node:path";
 import { tmpdir } from "node:os";
 import type { ChildProcess } from "node:child_process";
 import { describe, expect, it, vi } from "vitest";
-import { parseSampleLine, pointerGapWarning, POINTER_GAP_LIMIT_MS, samplesToEvents, samplesToEventsInSegments, startPointerSampler, type PointerSample } from "../src/sidecar.js";
+import { parseSampleLine, pointerGapWarning, POINTER_GAP_LIMIT_MS, samplesToEvents, samplesToEventsInSegments, startPointerSampler, windowGeometryTimeline, type PointerSample } from "../src/sidecar.js";
 import { encodePowerShell, LINUX_POINTER_SCRIPT, MAC_POINTER_SCRIPT, windowsPointerScript } from "../src/scripts.js";
 
 const helper = vi.hoisted(() => ({
@@ -88,6 +88,29 @@ describe("parseSampleLine", () => {
   it("keeps only the three tracked buttons", () => {
     expect(parseSampleLine(`P ${T0} 1 1 15`)?.buttons).toBe(7);
   });
+});
+
+it("puts the last paused origin at the measured segment join and clamps changes within segments", () => {
+  const rect = { x: 0, y: 0, width: 200, height: 200 };
+  const segments = [
+    { startedAt: T0, endedAt: T0 + 200, videoMs: 270 },
+    { startedAt: T0 + 2000, endedAt: T0 + 2200, videoMs: 170 },
+  ];
+  const origins = [[20, 20], [400, 40], [1800, 400], [2050, 420], [2190, 430], [2201, 999]]
+    .map(([dt, x]) => ({ t: T0 + dt, x, y: 0 }));
+  const { captureTimeline } = windowGeometryTimeline(origins, rect, segments, 440);
+  expect(captureTimeline.map(({ time_ms, x }) => [time_ms, x])).toEqual([[20, 20], [270, 400], [320, 420], [440, 430]]);
+  expect(windowGeometryTimeline([], rect, segments, 440, T0 + 400).incompleteFromMs).toBe(270);
+  expect(windowGeometryTimeline([], rect, segments, 440, T0 + 2201).incompleteFromMs).toBeUndefined();
+});
+
+it("uses the latest pre-start origin at zero and retains each in-recording change", () => {
+  const rect = { x: 0, y: 0, width: 200, height: 200 };
+  const origins = [[-100, 40], [-25, -20], [80, 40], [80, 60], [200, 0], [201, 15]]
+    .map(([dt, x]) => ({ t: T0 + dt, x, y: 0 }));
+  expect(windowGeometryTimeline(origins, rect, [{ startedAt: T0, endedAt: T0 + 200 }], 200).captureTimeline).toEqual([
+    { ...rect, time_ms: 0, x: -20 }, { ...rect, time_ms: 80, x: 60 }, { ...rect, time_ms: 200 },
+  ]);
 });
 
 describe("samplesToEvents", () => {
@@ -451,6 +474,7 @@ describe("pointer sampler process lifecycle", () => {
       expect(sampler.screens()).toEqual([{ name: "DISPLAY1", x: 0, y: 0, width: 1920, height: 1080, primary: true, deviceIndex: 0 }]);
       expect(await sampler.stop()).toEqual({
         samples: [],
+        origins: [],
         warnings: ["no pointer positions were recorded (cannot open X display :9)"],
       });
     });

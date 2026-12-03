@@ -25,6 +25,19 @@ d = x.XOpenDisplay(None)
 if not d:
     print("E cannot open X display " + os.environ.get("DISPLAY", "(unset)"), flush=True); sys.exit(2)
 root = x.XDefaultRootWindow(d)
+window = int(sys.argv[2]) if len(sys.argv) > 2 else None
+if window is not None:
+    # XQueryPointer reports BadWindow asynchronously through the Xlib handler.
+    # A window closing is a normal end of this sampler.
+    failed = False
+    @ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p)
+    def on_error(display, event):
+        global failed
+        failed = True
+        return 0
+    x.XSetErrorHandler.argtypes = [type(on_error)]
+    x.XSetErrorHandler(on_error)
+origin = None
 scr = x.XDefaultScreen(d)
 print('S [{"name":"screen","x":0,"y":0,"width":%d,"height":%d,"primary":true}]' % (x.XDisplayWidth(d, scr), x.XDisplayHeight(d, scr)), flush=True)
 iv = float(sys.argv[1]) if len(sys.argv) > 1 else 0.05
@@ -32,10 +45,21 @@ parent = os.getppid()
 rr = ctypes.c_ulong(); cr = ctypes.c_ulong()
 rx = ctypes.c_int(); ry = ctypes.c_int(); wx = ctypes.c_int(); wy = ctypes.c_int(); m = ctypes.c_uint()
 while os.getppid() == parent:
-    x.XQueryPointer(d, root, ctypes.byref(rr), ctypes.byref(cr), ctypes.byref(rx), ctypes.byref(ry),
+    same_screen = x.XQueryPointer(d, window if window is not None else root, ctypes.byref(rr), ctypes.byref(cr), ctypes.byref(rx), ctypes.byref(ry),
         ctypes.byref(wx), ctypes.byref(wy), ctypes.byref(m))
+    if window is not None and failed:
+        break
+    if not same_screen:
+        time.sleep(iv)
+        continue
+    now = int(time.time() * 1000)
+    if window is not None:
+        observed = (rx.value - wx.value, ry.value - wy.value)
+        if observed != origin:
+            origin = observed
+            print("G %d %d %d" % (now, *origin))
     b = (1 if m.value & 256 else 0) | (2 if m.value & 1024 else 0) | (4 if m.value & 512 else 0)
-    sys.stdout.write("P %d %d %d %d\n" % (int(time.time() * 1000), rx.value, ry.value, b))
+    sys.stdout.write("P %d %d %d %d\n" % (now, rx.value, ry.value, b))
     sys.stdout.flush()
     time.sleep(iv)
 `;
