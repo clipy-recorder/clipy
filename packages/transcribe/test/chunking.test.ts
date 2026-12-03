@@ -726,6 +726,15 @@ describe("grouping", () => {
     "「終わり。」",
     "『終わり。』",
     "（終わり。）",
+    "ठीक है।",
+    "नमस्ते॥",
+    "كيف حالك؟",
+    "ٹھیک ہے۔",
+    "Ավարտ։",
+    "ተፈጸመ።",
+    "እንዴት፧",
+    "ပြီးပြီ။",
+    "ចប់។",
   ])("breaks after viewer-supported sentence ending %s", (text) => {
     const words = [
       { start: 0, end: 3, text },
