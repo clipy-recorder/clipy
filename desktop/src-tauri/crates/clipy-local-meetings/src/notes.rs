@@ -424,7 +424,10 @@ pub fn generate<E>(
                 }
             }
             for a in &part.actions {
-                if !carried_actions.iter().any(|c| same_item(c, a)) {
+                if !carried_actions
+                    .iter()
+                    .any(|c| same_action(&parse_action(c), &parse_action(a)))
+                {
                     carried_actions.push(a.clone());
                 }
             }
@@ -530,6 +533,16 @@ fn is_none_line(item: &str) -> bool {
     )
 }
 
+// Similar wording is not enough to identify a commitment: a different owner,
+// deliverable, or deadline must survive. Missing metadata is ambiguous, not a
+// wildcard. Prefer retaining a possible repetition over silently losing work.
+fn same_action(a: &ActionItem, b: &ActionItem) -> bool {
+    let normalise = |s: &str| one_line(s).to_lowercase();
+    a.owner.as_deref().map(&normalise) == b.owner.as_deref().map(&normalise)
+        && normalise(&a.task) == normalise(&b.task)
+        && a.due.as_deref().map(&normalise) == b.due.as_deref().map(&normalise)
+}
+
 fn same_item(a: &str, b: &str) -> bool {
     let wa = text::content_words(a);
     let wb = text::content_words(b);
@@ -594,21 +607,16 @@ fn ensure_items(markdown: &str, section: Section, items: &[String]) -> String {
         return markdown.to_string();
     }
     let parsed = parse(markdown);
-    let present: Vec<String> = match section {
-        Section::Decisions => parsed.decisions.clone(),
-        Section::Actions => parsed
-            .action_items
-            .iter()
-            .map(|a| match &a.owner {
-                Some(owner) => format!("{owner}: {}", a.task),
-                None => a.task.clone(),
-            })
-            .collect(),
-        _ => return markdown.to_string(),
-    };
     let missing: Vec<&String> = items
         .iter()
-        .filter(|item| !present.iter().any(|p| same_item(p, item)))
+        .filter(|item| match section {
+            Section::Decisions => !parsed.decisions.iter().any(|p| same_item(p, item)),
+            Section::Actions => !parsed
+                .action_items
+                .iter()
+                .any(|p| same_action(p, &parse_action(item))),
+            _ => false,
+        })
         .collect();
     if missing.is_empty() {
         return markdown.to_string();
@@ -966,6 +974,104 @@ mod tests {
         let migrate = g.markdown.find("Migrate the billing").unwrap();
         let discussion = g.markdown.find("## Discussion").unwrap();
         assert!(actions < migrate && migrate < discussion, "{}", g.markdown);
+    }
+
+    #[test]
+    fn distinct_carried_actions_survive_generation() {
+        let cases = [
+            (
+                "**Maya**: Send the report (due Monday)",
+                "**Theo**: Send the report (due Monday)",
+            ),
+            (
+                "**Maya**: Send the weekly frontend status report to QA (due Monday)",
+                "**Theo**: Send the weekly backend status report to QA (due Friday)",
+            ),
+            (
+                "**Maya**: Send the weekly frontend status report to QA (due Monday)",
+                "**Maya**: Send the weekly backend status report to QA (due Monday)",
+            ),
+            (
+                "**Maya**: Send the report (due Monday)",
+                "**Maya**: Send the report (due Friday)",
+            ),
+            (
+                "**Maya**: Send the report",
+                "**Unassigned**: Send the report",
+            ),
+            (
+                "**Maya**: Send the report (due Monday)",
+                "**Maya**: Send the report",
+            ),
+        ];
+        for (first, second) in cases {
+            // Mode 2 isolates final restoration: only the second item is carried.
+            for mode in 0..3 {
+                let retain_first = mode != 0;
+                let lines = vec![
+                    (
+                        "you",
+                        "We keep talking about the roadmap and the plan for the quarter."
+                    );
+                    60
+                ];
+                let mut parts = 0;
+                let g = generate(&meeting(&lines), &Context::default(), 2_000, 9, |p: &Prompt| {
+                    Ok::<_, ()>(match p.stage {
+                        Stage::Condense { part, .. } => {
+                            parts += 1;
+                            format!("Notes:\n- Roadmap\nAction items:\n- {}", if part == 1 && mode != 2 { first } else { second })
+                        }
+                        Stage::Notes => format!("## Summary\nRoadmap.\n## Action items\n{}\n## Discussion\nDetails.", if retain_first { format!("- [ ] {first}") } else { "- None recorded.".into() }),
+                    })
+                }).unwrap();
+                assert!(parts >= 2);
+                assert_eq!(g.action_items.len(), 2, "{}", g.markdown);
+                assert!(g.markdown.contains(first), "{}", g.markdown);
+                assert!(g.markdown.contains(second), "{}", g.markdown);
+                assert!(
+                    g.action_items.contains(&parse_action(first)),
+                    "{}",
+                    g.markdown
+                );
+                assert!(
+                    g.action_items.contains(&parse_action(second)),
+                    "{}",
+                    g.markdown
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn equivalent_actions_are_not_restored_twice() {
+        let item = "**Maya**: Send the report (due Monday)";
+        let existing = "## Action items\n- [x] **MAYA**: Send   the report (due monday)\n";
+        assert_eq!(
+            ensure_items(existing, Section::Actions, &[item.into()]),
+            existing
+        );
+        let lines = vec![
+            (
+                "you",
+                "We keep talking about the roadmap and the plan for the quarter."
+            );
+            60
+        ];
+        let g = generate(
+            &meeting(&lines),
+            &Context::default(),
+            2_000,
+            9,
+            |p: &Prompt| {
+                Ok::<_, ()>(match p.stage {
+                    Stage::Condense { .. } => format!("Action items:\n- {item}"),
+                    Stage::Notes => "## Summary\nRoadmap.".into(),
+                })
+            },
+        )
+        .unwrap();
+        assert_eq!(g.action_items, vec![parse_action(item)]);
     }
 
     #[test]
