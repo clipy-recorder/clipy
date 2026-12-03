@@ -475,7 +475,7 @@ fn notes_for<R: Runtime>(app: &AppHandle<R>, dir: &Path) {
             );
             let _lock = FILE_LOCK.lock();
             // Re-read: a rename may have landed while the model was writing.
-            let mut latest = read_meeting(dir).unwrap_or(meeting);
+            let mut latest = read_meeting(dir).unwrap_or_else(|| meeting.clone());
             let parsed = notes::parse(&generated.markdown);
             let links = sources::link(&parsed.lines, &latest.utterances);
             latest.notes = Some(Notes {
@@ -487,6 +487,8 @@ fn notes_for<R: Runtime>(app: &AppHandle<R>, dir: &Path) {
                 written_by,
                 written_at_ms: now_ms(),
             });
+            // The model was given the names from before that rename.
+            latest.rename_in_notes_since(&meeting);
             latest.notes_state = NotesState::Ready;
             if let Err(error) = save_meeting(dir, &latest) {
                 tracing::warn!("meeting notes not saved: {error}");
