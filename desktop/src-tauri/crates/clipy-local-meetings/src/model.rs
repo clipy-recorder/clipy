@@ -235,36 +235,74 @@ impl Meeting {
     /// that spoke at the same times, so a transcript made again (where
     /// "Person 2" may now be someone else) keeps each name on its person.
     pub fn carry_names(&mut self, previous: &Meeting) {
-        for old in previous.speakers.iter().filter(|s| s.name.is_some()) {
-            let target = if old.is_self {
-                Some(YOU.to_string())
-            } else {
-                let mut overlap: Vec<(String, u64)> = Vec::new();
-                for before in previous.utterances.iter().filter(|u| u.speaker == old.id) {
-                    for now in self.utterances.iter().filter(|u| u.speaker != YOU) {
-                        let from = before.start_ms.max(now.start_ms);
-                        let to = before.end_ms.min(now.end_ms);
-                        if to > from {
-                            match overlap.iter_mut().find(|(id, _)| *id == now.speaker) {
-                                Some((_, ms)) => *ms += to - from,
-                                None => overlap.push((now.speaker.clone(), to - from)),
+        if let Some(old) = previous
+            .speakers
+            .iter()
+            .find(|s| s.is_self && s.name.is_some())
+        {
+            if let Some(now) = self
+                .speakers
+                .iter_mut()
+                .find(|s| s.id == YOU && s.name.is_none())
+            {
+                now.name = old.name.clone();
+            }
+        }
+        let old: Vec<_> = previous
+            .speakers
+            .iter()
+            .filter(|s| !s.is_self && s.name.is_some())
+            .collect();
+        // Include already named destinations in the assignment so their evidence
+        // cannot redirect an old name onto a different, weaker voice.
+        let targets: Vec<_> = self
+            .speakers
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| !s.is_self && s.id != YOU)
+            .map(|(i, _)| i)
+            .collect();
+        let weights: Vec<Vec<u64>> = old
+            .iter()
+            .map(|speaker| {
+                targets
+                    .iter()
+                    .map(|&i| {
+                        let mut overlap = 0u64;
+                        for before in previous
+                            .utterances
+                            .iter()
+                            .filter(|u| u.speaker == speaker.id)
+                        {
+                            for now in self
+                                .utterances
+                                .iter()
+                                .filter(|u| u.speaker == self.speakers[i].id)
+                            {
+                                overlap = overlap.saturating_add(
+                                    before
+                                        .end_ms
+                                        .min(now.end_ms)
+                                        .saturating_sub(before.start_ms.max(now.start_ms)),
+                                );
                             }
                         }
-                    }
-                }
-                overlap
-                    .into_iter()
-                    .max_by_key(|(_, ms)| *ms)
-                    .map(|(id, _)| id)
-            };
-            if let Some(id) = target {
-                if let Some(speaker) = self
-                    .speakers
-                    .iter_mut()
-                    .find(|s| s.id == id && s.name.is_none())
-                {
-                    speaker.name = old.name.clone();
-                }
+                        overlap
+                    })
+                    .collect()
+            })
+            .collect();
+        let (best, assignment) = name_assignment(&weights, None);
+        for (i, target) in assignment.into_iter().enumerate() {
+            let Some(j) = target else { continue };
+            // Transfer only edges required by every optimum. An equal-scoring
+            // split/merge provides no evidence for choosing one identity.
+            if name_assignment(&weights, Some((i, j))).0 == best {
+                continue;
+            }
+            let speaker = &mut self.speakers[targets[j]];
+            if speaker.name.is_none() {
+                speaker.name = old[i].name.clone();
             }
         }
     }
@@ -276,6 +314,82 @@ impl Meeting {
     pub fn to_json(&self) -> Vec<u8> {
         serde_json::to_vec_pretty(self).expect("a meeting always serializes")
     }
+}
+
+/// Maximum-weight one-to-one assignment, with an unmatched dummy column per
+/// old speaker. Hungarian shortest augmenting paths: O(n²(m+n)) per solve.
+/// Re-solving without each selected edge detects ambiguity in polynomial time.
+/// Costs/potentials use i128 so u64 overlap weights cannot overflow signed costs.
+fn name_assignment(
+    weights: &[Vec<u64>],
+    excluded: Option<(usize, usize)>,
+) -> (u128, Vec<Option<usize>>) {
+    let n = weights.len();
+    let real = weights.first().map_or(0, Vec::len);
+    let m = real + n;
+    let (mut u, mut v) = (vec![0i128; n + 1], vec![0i128; m + 1]);
+    let (mut matched, mut way) = (vec![0usize; m + 1], vec![0usize; m + 1]);
+    let weight = |i: usize, j: usize| {
+        if j >= real || excluded == Some((i, j)) {
+            0
+        } else {
+            weights[i][j]
+        }
+    };
+    for row in 1..=n {
+        matched[0] = row;
+        let mut column = 0;
+        let mut min = vec![i128::MAX; m + 1];
+        let mut used = vec![false; m + 1];
+        loop {
+            used[column] = true;
+            let i = matched[column];
+            let (mut delta, mut next) = (i128::MAX, 0);
+            for j in 1..=m {
+                if used[j] {
+                    continue;
+                }
+                let cost = -(weight(i - 1, j - 1) as i128) - u[i] - v[j];
+                if cost < min[j] {
+                    min[j] = cost;
+                    way[j] = column;
+                }
+                if min[j] < delta {
+                    delta = min[j];
+                    next = j;
+                }
+            }
+            for j in 0..=m {
+                if used[j] {
+                    u[matched[j]] += delta;
+                    v[j] -= delta;
+                } else {
+                    min[j] -= delta;
+                }
+            }
+            column = next;
+            if matched[column] == 0 {
+                break;
+            }
+        }
+        loop {
+            let previous = way[column];
+            matched[column] = matched[previous];
+            column = previous;
+            if column == 0 {
+                break;
+            }
+        }
+    }
+    let mut out = vec![None; n];
+    let mut total = 0u128;
+    for (j, &i) in matched.iter().enumerate().take(real + 1).skip(1) {
+        if i != 0 && weight(i - 1, j - 1) > 0 {
+            out[i - 1] = Some(j - 1);
+            total += weight(i - 1, j - 1) as u128;
+        }
+    }
+    (total, out)
 }
 
 /// `before` replaced by `after` where it stands as a whole name (not inside
@@ -380,6 +494,173 @@ mod tests {
         m.notes.as_mut().unwrap().markdown =
             "## Decisions and action items\n- [ ] **A**: one\n".into();
         assert!(!m.set_action_done(0, true));
+    }
+
+    #[test]
+    fn name_matching_handles_splits_merges_and_existing_names() {
+        let cases = [
+            (vec![vec![5, 5]], vec![None, None]),
+            (vec![vec![5], vec![5]], vec![None]),
+            (vec![vec![9], vec![4]], vec![Some("Old0")]),
+            (vec![vec![0, 0], vec![0, 0]], vec![None, None]),
+            (
+                vec![vec![9, 0, 0], vec![0, 8, 0]],
+                vec![Some("Old0"), Some("Old1"), None],
+            ),
+        ];
+        for (weights, expected) in cases {
+            let mut before = with_notes();
+            before.speakers.clear();
+            before.utterances.clear();
+            let mut now = before.clone();
+            now.speakers = (0..expected.len())
+                .map(|j| Speaker::new(format!("p{j}")))
+                .collect();
+            for (i, row) in weights.iter().enumerate() {
+                let id = format!("old{i}");
+                let mut speaker = Speaker::new(&id);
+                speaker.name = Some(format!("Old{i}"));
+                before.speakers.push(speaker);
+                let start = i as u64 * 100;
+                before.utterances.push(Utterance {
+                    start_ms: start,
+                    end_ms: start + 100,
+                    speaker: id,
+                    text: "x".into(),
+                });
+                for (j, &weight) in row.iter().enumerate() {
+                    now.utterances.push(Utterance {
+                        start_ms: start,
+                        end_ms: start + weight,
+                        speaker: format!("p{j}"),
+                        text: "x".into(),
+                    });
+                }
+            }
+            now.carry_names(&before);
+            assert_eq!(
+                now.speakers
+                    .iter()
+                    .map(|s| s.name.as_deref())
+                    .collect::<Vec<_>>(),
+                expected,
+                "{weights:?}"
+            );
+        }
+        let mut before = with_notes();
+        before.speakers = vec![Speaker::new(YOU), Speaker::new("p1")];
+        before.rename(YOU, "Old self");
+        before.rename("p1", "Old remote");
+        before.utterances = vec![Utterance {
+            start_ms: 0,
+            end_ms: 100,
+            speaker: "p1".into(),
+            text: "x".into(),
+        }];
+        let mut now = before.clone();
+        now.rename(YOU, "Current self");
+        now.rename("p1", "Current remote");
+        now.carry_names(&before);
+        assert_eq!(now.label(YOU), "Current self");
+        assert_eq!(now.label("p1"), "Current remote");
+    }
+
+    #[test]
+    fn assignment_matches_exhaustive_small_matrices() {
+        fn exhaustive(
+            w: &[Vec<u64>],
+            row: usize,
+            used: usize,
+            excluded: Option<(usize, usize)>,
+        ) -> u128 {
+            if row == w.len() {
+                return 0;
+            }
+            let mut best = exhaustive(w, row + 1, used, excluded);
+            for j in 0..w[row].len() {
+                if used & (1 << j) == 0 && excluded != Some((row, j)) {
+                    best = best
+                        .max(w[row][j] as u128 + exhaustive(w, row + 1, used | (1 << j), excluded));
+                }
+            }
+            best
+        }
+        assert_eq!(name_assignment(&[], None), (0, vec![]));
+        assert_eq!(name_assignment(&[vec![]], None), (0, vec![None]));
+        for (rows, cols, radix) in [(3, 3, 2usize), (2, 3, 3), (3, 2, 3)] {
+            for bits in 0..radix.pow(rows * cols) {
+                let mut value = bits;
+                let w: Vec<Vec<u64>> = (0..rows)
+                    .map(|_| {
+                        (0..cols)
+                            .map(|_| {
+                                let weight = value % radix;
+                                value /= radix;
+                                weight as u64
+                            })
+                            .collect()
+                    })
+                    .collect();
+                let (score, selected) = name_assignment(&w, None);
+                assert_eq!(score, exhaustive(&w, 0, 0, None));
+                for (i, j) in selected.into_iter().enumerate() {
+                    if let Some(j) = j {
+                        assert_eq!(
+                            name_assignment(&w, Some((i, j))).0,
+                            exhaustive(&w, 0, 0, Some((i, j)))
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn name_collisions_use_the_best_joint_assignment() {
+        let utterance = |speaker: &str, start_ms, end_ms| Utterance {
+            speaker: speaker.into(),
+            start_ms,
+            end_ms,
+            text: "hello".into(),
+        };
+        for reverse in [true, false] {
+            for named in [false, true] {
+                let mut previous = with_notes();
+                previous.speakers = vec![Speaker::new("p1"), Speaker::new("p2")];
+                previous.rename("p1", "Maya");
+                previous.rename("p2", "Theo");
+                previous.utterances =
+                    vec![utterance("p1", 0, 10_000), utterance("p2", 10_000, 19_000)];
+                if reverse {
+                    previous.speakers.reverse();
+                }
+                let mut now = with_notes();
+                now.speakers = vec![Speaker::new("p1"), Speaker::new("p2")];
+                now.utterances = vec![
+                    utterance("p1", 0, 6_000),
+                    utterance("p2", 6_000, 10_000),
+                    utterance("p1", 10_000, 19_000),
+                ];
+                if named {
+                    now.rename("p1", "Existing");
+                }
+                now.carry_names(&previous);
+                assert_eq!(
+                    now.label("p1"),
+                    if named { "Existing" } else { "Theo" },
+                    "reverse={reverse}, {:?}",
+                    now.speakers
+                );
+                assert_eq!(now.label("p2"), "Maya");
+                let lines = crate::notes::transcript_lines(&now);
+                assert!(lines[0].contains(if named {
+                    "Existing: hello"
+                } else {
+                    "Theo: hello"
+                }));
+                assert!(lines[1].contains("Maya: hello"));
+            }
+        }
     }
 
     #[test]
