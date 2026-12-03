@@ -789,6 +789,33 @@ fn assemblyai_fails_once_transient_poll_errors_in_a_row_reach_the_limit() {
 }
 
 #[test]
+fn assemblyai_keeps_the_text_of_a_job_with_no_word_timestamps() {
+    // A completed job can carry its transcript with no usable words: the text
+    // must not be dropped (packages/transcribe keeps it, #934).
+    for words in [json!(null), json!([])] {
+        let label = words.to_string();
+        let server = TestServer::start(move |r| match (r.method.as_str(), r.url.as_str()) {
+            ("POST", "/v2/upload") => Reply::json(200, json!({ "upload_url": "u" })),
+            _ => Reply::json(
+                200,
+                json!({ "id": "j", "status": "completed", "language_code": "en",
+                "text": "  Words without timestamps.  ", "words": words.clone(), "utterances": null }),
+            ),
+        });
+        let t = assemblyai_poll(&server).unwrap();
+        assert_eq!(
+            t.segments,
+            vec![Segment {
+                start_ms: 0,
+                end_ms: 1000,
+                text: "Words without timestamps.".into()
+            }],
+            "words: {label}"
+        );
+    }
+}
+
+#[test]
 fn assemblyai_gives_up_at_the_deadline_while_polling_or_waiting() {
     // A short poll interval leaves a pending poll at the deadline; a long one
     // puts the deadline before the next poll, which is then never sent.

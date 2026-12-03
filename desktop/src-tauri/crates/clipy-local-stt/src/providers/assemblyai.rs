@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use serde::Deserialize;
 
 use super::http::{client, request_json, request_json_retrying, sleep, upload_body};
-use super::{engine_name, AudioInput};
+use super::{engine_name, whole_piece_segment, AudioInput};
 use crate::chunking::{group_words_for_language, to_timeline_within, RelativeSegment, TimedWord};
 use crate::error::{ProviderError, Result, SttError};
 use crate::util::{join_url, urlencode};
@@ -176,6 +176,13 @@ pub(crate) fn transcribe(
                 .collect();
             group_words_for_language(&words, job.language_code.as_deref(), job.text.as_deref())
         }
+    };
+    // A job can carry its transcript with no usable word timestamps: keep the
+    // text as one segment over the audio rather than dropping it.
+    let segments = if segments.is_empty() {
+        whole_piece_segment(job.text.as_deref().unwrap_or(""), input.duration_sec())
+    } else {
+        segments
     };
     Ok(Transcript {
         segments: to_timeline_within(segments, input.duration_sec()),
