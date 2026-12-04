@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   closeLearnedToast,
   getLearnedToast,
@@ -20,13 +20,29 @@ export default function LearnedToast() {
   const [toast, setToast] = useState<LearnedToastDto | null>(null);
   const [undone, setUndone] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const mountedRef = useRef(true);
+  const currentIdRef = useRef<number | null>(null);
+  const undoTimerRef = useRef<number | null>(null);
+
+  const clearUndoTimer = () => {
+    if (undoTimerRef.current !== null) {
+      window.clearTimeout(undoTimerRef.current);
+      undoTimerRef.current = null;
+    }
+  };
 
   useEffect(() => {
     let active = true;
+    let receivedLiveToast = false;
     let unlisten: (() => void) | undefined;
+    mountedRef.current = true;
     // A reused window gets the event; a new one reads the current words once
     // its page has loaded.
     void onLearnedToastShow((next) => {
+      if (!active) return;
+      receivedLiveToast = true;
+      clearUndoTimer();
+      currentIdRef.current = next.id;
       setToast(next);
       setUndone(false);
       setError(null);
@@ -36,11 +52,17 @@ export default function LearnedToast() {
     });
     getLearnedToast()
       .then((current) => {
-        if (active && current) setToast(current);
+        // A reply to the initial read can arrive after a newer live event.
+        if (active && !receivedLiveToast && current) {
+          currentIdRef.current = current.id;
+          setToast(current);
+        }
       })
       .catch(() => {});
     return () => {
       active = false;
+      mountedRef.current = false;
+      clearUndoTimer();
       unlisten?.();
     };
   }, []);
@@ -48,15 +70,25 @@ export default function LearnedToast() {
   if (!toast) return <main className="h-full w-full bg-transparent" />;
 
   const undo = () => {
+    clearUndoTimer();
+    const targetId = toast.id;
     setUndone(true);
     setError(null);
     // Rust closes the pop-up; "Undone" shows for the moment before it does.
-    window.setTimeout(() => {
-      undoLearnedWords(toast.id).catch((err) => {
+    undoTimerRef.current = window.setTimeout(() => {
+      undoTimerRef.current = null;
+      undoLearnedWords(targetId).catch((err) => {
+        if (!mountedRef.current || currentIdRef.current !== targetId) return;
         setUndone(false);
         setError(String(err));
       });
     }, 300);
+  };
+
+  const close = () => {
+    clearUndoTimer();
+    currentIdRef.current = null;
+    void closeLearnedToast().catch(() => {});
   };
 
   return (
@@ -77,7 +109,7 @@ export default function LearnedToast() {
           </p>
           <button
             type="button"
-            onClick={() => void closeLearnedToast().catch(() => {})}
+            onClick={close}
             aria-label={t("learnedToast.close")}
             title={t("learnedToast.close")}
             className="-mr-1 -mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-ink-secondary transition-colors hover:bg-row hover:text-ink-text"
