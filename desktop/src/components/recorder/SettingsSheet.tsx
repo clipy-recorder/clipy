@@ -138,6 +138,8 @@ export interface SettingsSheetProps {
   onShowInDock: (enabled: boolean) => Promise<void>;
   openLocalArec: boolean;
   onOpenLocalArec: (enabled: boolean) => Promise<void>;
+  redactSecrets: boolean;
+  onRedactSecrets: (enabled: boolean) => Promise<void>;
   screenshotEditor: boolean;
   onScreenshotEditor: (enabled: boolean) => Promise<void>;
   onOpenRecordings: () => void;
@@ -659,6 +661,18 @@ export function SettingsSheet(p: SettingsSheetProps) {
                   busy={saving === "arec"}
                   onChange={(v) => void guarded("arec", () => p.onOpenLocalArec(v))}
                   label={t("openArec.title")}
+                />
+              }
+            />
+            <SettingRow
+              title={t("redactSecrets.title")}
+              subtitle={t("redactSecrets.subtitle")}
+              trailing={
+                <Switch
+                  checked={p.redactSecrets}
+                  busy={saving === "redact"}
+                  onChange={(v) => void guarded("redact", () => p.onRedactSecrets(v))}
+                  label={t("redactSecrets.title")}
                 />
               }
             />

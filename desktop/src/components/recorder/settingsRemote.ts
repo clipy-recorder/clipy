@@ -45,6 +45,7 @@ export const SETTINGS_HANDLERS = [
   "onHotkeyChange",
   "onShowInDock",
   "onOpenLocalArec",
+  "onRedactSecrets",
   "onScreenshotEditor",
   "onOpenRecordings",
   "onSetupGuide",

@@ -418,6 +418,10 @@
       "title": "Open the AREC when it's ready",
       "subtitle": "Local recordings open in the viewer as soon as they finish. Off: no window, but the AREC path is copied either way, ready to paste to your agent."
     },
+    "redactSecrets": {
+      "title": "Black out secrets in frames",
+      "subtitle": "Before an AREC is ready, API keys, tokens and passwords in its screenshots are covered with black boxes, and the transcript says [redacted] in their place. Checked on this computer; nothing is sent. Screenshots are checked on macOS only for now, and the video itself is not changed."
+    },
     "links": {
       "recordings": "Your recordings",
       "recordingsHint": "Open your library on clipy.online",

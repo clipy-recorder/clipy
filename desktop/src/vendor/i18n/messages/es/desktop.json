@@ -294,6 +294,10 @@
       "title": "Abrir el AREC cuando esté listo",
       "subtitle": "Las grabaciones locales se abren en el visor en cuanto terminan. Desactivado: no se abre ninguna ventana, pero la ruta del AREC se copia igualmente, lista para pegar en tu agente."
     },
+    "redactSecrets": {
+      "title": "Tapar secretos en los fotogramas",
+      "subtitle": "Antes de que un AREC esté listo, las claves de API, los tokens y las contraseñas de sus capturas se cubren con recuadros negros, y la transcripción dice [redacted] en su lugar. Se comprueba en este ordenador; no se envía nada. Por ahora las capturas solo se comprueban en macOS, y el vídeo no se modifica."
+    },
     "links": {
       "recordings": "Tus grabaciones",
       "recordingsHint": "Abre tu biblioteca en clipy.online",

@@ -36,6 +36,14 @@ fn main() {
             .flag("-Wno-deprecated-declarations")
             .flag("-mmacosx-version-min=12.3")
             .compile("clipy_local");
+        // Secrets in a take's frames: Vision reads each extracted JPEG and the
+        // boxes `clipy-local-redact` picks are blacked out in place.
+        println!("cargo:rerun-if-changed=src/local/frame_secrets.m");
+        cc::Build::new()
+            .file("src/local/frame_secrets.m")
+            .flag("-fobjc-arc")
+            .flag("-mmacosx-version-min=12.3")
+            .compile("clipy_frame_secrets");
         // Live transcription (apple_stream.m) is a separate translation unit so
         // the file-based ops in apple.m keep their own small surface.
         println!("cargo:rerun-if-changed=src/local/apple_stream.m");

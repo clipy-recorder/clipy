@@ -1292,6 +1292,9 @@ export interface AppSettings {
   /** Whether a finished local AREC opens itself in the viewer. Off = no
    * window; the path is copied to the clipboard either way. */
   openLocalArec: boolean;
+  /** Black out API keys, tokens and passwords in a local take's frames and
+   * transcript before the AREC reaches an agent. On by default. */
+  redactSecrets: boolean;
   /** Camera look (flattened from Rust's `CameraLookDto`). */
   touchUpEnabled: boolean;
   touchUpStrength: number;
@@ -1414,6 +1417,12 @@ export function updateShowInDock(enabled: boolean): Promise<void> {
  * recording that finishes. */
 export function updateOpenLocalArec(enabled: boolean): Promise<void> {
   return invoke<void>("update_open_local_arec", { enabled });
+}
+
+/** Persists "black out secrets" for local takes. Applies at once, including
+ * to a take still being processed. */
+export function updateRedactSecrets(enabled: boolean): Promise<void> {
+  return invoke<void>("update_redact_secrets", { enabled });
 }
 
 // ─── Recorder shortcuts (Preferences → Shortcuts) ─────────────────────────────

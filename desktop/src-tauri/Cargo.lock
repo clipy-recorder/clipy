@@ -782,6 +782,7 @@ dependencies = [
  "clipy-local-edition",
  "clipy-local-meetings",
  "clipy-local-moments",
+ "clipy-local-redact",
  "clipy-local-stt",
  "cpal",
  "device_query",
@@ -855,6 +856,16 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.18",
+]
+
+[[package]]
+name = "clipy-local-redact"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "regex",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

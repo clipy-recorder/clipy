@@ -294,6 +294,10 @@
       "title": "AREC 准备好后自动打开",
       "subtitle": "本地录制完成后会立即在查看器中打开。关闭时不弹出窗口，但 AREC 路径仍会被复制，可以直接粘贴给你的智能体。"
     },
+    "redactSecrets": {
+      "title": "在画面中遮盖密钥",
+      "subtitle": "AREC 准备好之前，截图中的 API 密钥、令牌和密码会被黑框遮盖，转录中会以 [redacted] 代替。检查在这台电脑上完成，不会发送任何内容。目前仅在 macOS 上检查截图，视频本身不会被修改。"
+    },
     "links": {
       "recordings": "你的录制内容",
       "recordingsHint": "在 clipy.online 打开你的资料库",

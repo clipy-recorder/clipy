@@ -87,6 +87,7 @@ import {
   stopRecording,
   updateHotkey,
   updateOpenLocalArec,
+  updateRedactSecrets,
   updateCameraLook,
   updatePersistWebcamPosition,
   type CameraLookDto,
@@ -2905,6 +2906,11 @@ export default function Home({ user, onCloud, initialLocal = false }: Props) {
         onOpenLocalArec: async (enabled) => {
           await updateOpenLocalArec(enabled);
           setAppSettings((prev) => (prev ? { ...prev, openLocalArec: enabled } : prev));
+        },
+        redactSecrets: appSettings.redactSecrets,
+        onRedactSecrets: async (enabled) => {
+          await updateRedactSecrets(enabled);
+          setAppSettings((prev) => (prev ? { ...prev, redactSecrets: enabled } : prev));
         },
         screenshotEditor: appSettings.screenshotEditor,
         onScreenshotEditor: async (enabled) => {

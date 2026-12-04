@@ -203,6 +203,8 @@ Not sure whether to use hosted or local recording? See the [hosted vs. local ARE
 
 Want to know why a moment was or wasn't picked? See [how Clipy Local picks moments](docs/moments.md).
 
+Worried about an API key on screen? See [what Clipy Local blacks out](docs/secrets.md) before the AREC reaches an agent.
+
 ## Record with the Clipy app
 
 1. Get Clipy for your device:
