@@ -314,3 +314,92 @@ test("sherpa-onnx staging on Windows does not use the first tar on PATH", {
   assert.equal(result.status, 0, result.stderr);
   assert.deepEqual(readdirSync(path.join(root, "src-tauri/sherpa-bin")).sort(), ["onnxruntime.dll", "sherpa-onnx-c-api.dll"]);
 });
+
+test("Linux bundles deb, AppImage and rpm with a .desktop entry, MIME type and every icon size", () => {
+  const base = readConfig("tauri.conf.json");
+  const linux = readConfig("tauri.linux.conf.json");
+  assert.deepEqual(linux.bundle.targets, ["deb", "appimage", "rpm"]);
+  // A fixed, space-free binary name: /usr/bin/clipy-local, clipy-local.desktop.
+  assert.equal(linux.mainBinaryName, "clipy-local");
+
+  // .arec gets its own MIME type (a Markdown subclass), never text/markdown
+  // itself, which would make Clipy the handler for every Markdown file.
+  const [arec] = linux.bundle.fileAssociations;
+  assert.deepEqual(arec.ext, ["arec"]);
+  assert.equal(arec.mimeType, "text/x-arec");
+  const mime = readFileSync(path.join(desktopDir, "src-tauri/linux/clipy-local-mime.xml"), "utf8");
+  assert.match(mime, /<mime-type type="text\/x-arec">/);
+  assert.match(mime, /<glob pattern="\*\.arec"\/>/);
+  assert.match(mime, /<sub-class-of type="text\/markdown"\/>/);
+
+  // The .desktop entry passes files and links on (%U), and claims the MIME
+  // type and the deep-link scheme the base config declares.
+  const desktop = readFileSync(path.join(desktopDir, "src-tauri/linux/clipy-local.desktop"), "utf8");
+  assert.match(desktop, /^Exec=\{\{exec\}\} %U$/m);
+  const [scheme] = base.plugins["deep-link"].desktop.schemes;
+  const mimeTypes = desktop.match(/^MimeType=(.*)$/m)[1].split(";").filter(Boolean);
+  assert.deepEqual(mimeTypes.sort(), [arec.mimeType, `x-scheme-handler/${scheme}`].sort());
+
+  for (const format of ["deb", "rpm"]) {
+    const config = linux.bundle.linux[format];
+    assert.equal(config.desktopTemplate, "linux/clipy-local.desktop");
+    assert.equal(config.files["/usr/share/mime/packages/clipy-local.xml"], "linux/clipy-local-mime.xml");
+    assert.equal(config.files["/usr/share/icons/hicolor/scalable/apps/clipy-local.svg"], "app-icon.svg");
+    for (const source of Object.values(config.files)) {
+      assert.ok(existsSync(path.join(desktopDir, "src-tauri", source)), `${source} exists`);
+    }
+  }
+  assert.equal(linux.bundle.linux.appimage.files["/usr/share/mime/packages/clipy-local.xml"], "linux/clipy-local-mime.xml");
+
+  // deb and rpm use the distribution's FFmpeg (the AppImage carries its own).
+  for (const lib of ["libavcodec", "libavformat", "libavutil", "libswscale", "libswresample"]) {
+    assert.ok(linux.bundle.linux.deb.depends.some((d) => d.startsWith(lib)), `deb depends on ${lib}`);
+    assert.ok(linux.bundle.linux.rpm.depends.some((d) => d.startsWith(`${lib}.so.`)), `rpm requires ${lib}`);
+  }
+
+  // Icons for every hicolor size, from 16 to 512 (scalable above).
+  const sizes = linux.bundle.icon.map((icon) => path.basename(icon));
+  for (const size of ["16x16", "24x24", "32x32", "48x48", "64x64", "128x128", "256x256"]) {
+    assert.ok(sizes.includes(`${size}.png`), `${size} icon`);
+  }
+  assert.ok(sizes.includes("icon.png"), "512 icon");
+  // Tauri files a `@2x` icon under a `256x256@2` folder no icon theme reads.
+  assert.ok(!sizes.some((icon) => icon.includes("@2x")), "no @2x icon on Linux");
+  const wrapper = readFileSync(path.join(desktopDir, "scripts/tauri-local.mjs"), "utf8");
+  assert.match(wrapper, /const LINUX_EXTRA_ICON_SIZES = \[16, 24, 48, 256\];/);
+  assert.match(wrapper, /src-tauri\/icons\/hicolor/);
+});
+
+function linuxSherpaFixture(t) {
+  const root = mkdtempSync(path.join(tmpdir(), "clipy-sherpa-linux-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(path.join(root, "scripts"));
+  copyFileSync(path.join(desktopDir, "scripts/stage-sherpa-onnx.mjs"), path.join(root, "scripts/stage-sherpa-onnx.mjs"));
+  const run = (archiveDir) => spawnSync(process.execPath, [path.join(root, "scripts/stage-sherpa-onnx.mjs"), "--linux"], {
+    cwd: root,
+    env: { ...process.env, SHERPA_ONNX_ARCHIVE_DIR: archiveDir, CARGO_TARGET_DIR: path.join(root, "target") },
+    encoding: "utf8",
+  });
+  return { root, run };
+}
+
+const LINUX_SHERPA_ARCHIVE = "sherpa-onnx-v2.0.2-linux-x64-static-lib.tar.bz2";
+
+test("Linux sherpa-onnx staging refuses an archive that does not match the pinned checksum", (t) => {
+  const { root, run } = linuxSherpaFixture(t);
+  const archives = path.join(root, "archives");
+  mkdirSync(archives);
+  writeFileSync(path.join(archives, LINUX_SHERPA_ARCHIVE), "tampered");
+  const result = run(archives);
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /does not match the pinned SHA-256 082743c8/);
+});
+
+test("Linux sherpa-onnx staging accepts the verified static archive", {
+  skip: !realArchives || !existsSync(path.join(realArchives ?? "", LINUX_SHERPA_ARCHIVE)),
+}, (t) => {
+  const { run } = linuxSherpaFixture(t);
+  const result = run(realArchives);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, new RegExp(`SHERPA_ONNX_ARCHIVE_DIR=${path.resolve(realArchives)}`));
+});

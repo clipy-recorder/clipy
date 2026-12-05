@@ -1,0 +1,78 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "mainBinaryName": "clipy-local",
+  "bundle": {
+    "targets": ["deb", "appimage", "rpm"],
+    "category": "Video",
+    "icon": [
+      "icons/hicolor/16x16.png",
+      "icons/hicolor/24x24.png",
+      "icons/32x32.png",
+      "icons/hicolor/48x48.png",
+      "icons/64x64.png",
+      "icons/128x128.png",
+      "icons/hicolor/256x256.png",
+      "icons/icon.png"
+    ],
+    "fileAssociations": [
+      {
+        "ext": ["arec"],
+        "name": "Clipy recording",
+        "description": "Agent-readable recording",
+        "role": "Viewer",
+        "mimeType": "text/x-arec"
+      }
+    ],
+    "linux": {
+      "deb": {
+        "depends": [
+          "libayatana-appindicator3-1",
+          "libasound2t64 | libasound2",
+          "libxdo3",
+          "libavcodec60",
+          "libavdevice60",
+          "libavfilter9",
+          "libavformat60",
+          "libavutil58",
+          "libswresample4",
+          "libswscale7",
+          "xdg-utils"
+        ],
+        "recommends": ["shared-mime-info", "desktop-file-utils", "pipewire-pulse | pulseaudio"],
+        "section": "video",
+        "desktopTemplate": "linux/clipy-local.desktop",
+        "files": {
+          "/usr/share/mime/packages/clipy-local.xml": "linux/clipy-local-mime.xml",
+          "/usr/share/icons/hicolor/scalable/apps/clipy-local.svg": "app-icon.svg"
+        }
+      },
+      "rpm": {
+        "depends": [
+          "libayatana-appindicator-gtk3",
+          "alsa-lib",
+          "libxdo",
+          "libavcodec.so.60()(64bit)",
+          "libavdevice.so.60()(64bit)",
+          "libavfilter.so.9()(64bit)",
+          "libavformat.so.60()(64bit)",
+          "libavutil.so.58()(64bit)",
+          "libswresample.so.4()(64bit)",
+          "libswscale.so.7()(64bit)",
+          "xdg-utils"
+        ],
+        "desktopTemplate": "linux/clipy-local.desktop",
+        "files": {
+          "/usr/share/mime/packages/clipy-local.xml": "linux/clipy-local-mime.xml",
+          "/usr/share/icons/hicolor/scalable/apps/clipy-local.svg": "app-icon.svg"
+        }
+      },
+      "appimage": {
+        "bundleMediaFramework": false,
+        "files": {
+          "/usr/share/mime/packages/clipy-local.xml": "linux/clipy-local-mime.xml",
+          "/usr/share/icons/hicolor/scalable/apps/clipy-local.svg": "app-icon.svg"
+        }
+      }
+    }
+  }
+}

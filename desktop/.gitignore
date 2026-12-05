@@ -12,6 +12,7 @@ src-tauri/WixTools/
 src-tauri/icons/*.png
 src-tauri/icons/*.ico
 src-tauri/icons/*.icns
+src-tauri/icons/hicolor/
 !src-tauri/icons/.gitkeep
 
 # macOS

@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- The AREC document (`recording.arec`): Markdown an agent reads, opened in
+     Clipy Local's viewer from the file manager. Installed to
+     /usr/share/mime/packages/, which shared-mime-info's package trigger picks up. -->
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+  <mime-type type="text/x-arec">
+    <comment>Clipy recording (AREC)</comment>
+    <sub-class-of type="text/markdown"/>
+    <generic-icon name="text-x-generic"/>
+    <glob pattern="*.arec"/>
+  </mime-type>
+</mime-info>
