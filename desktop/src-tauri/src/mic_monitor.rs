@@ -169,8 +169,23 @@ mod platform {
     }
 }
 
+/// cpal's ALSA host on Linux: the same single-stream capturer as Windows.
+#[cfg(target_os = "linux")]
+mod platform {
+    use crate::capture::linux::{AudioChunk, MicCapturer};
+    use anyhow::Result;
+    use tokio::sync::mpsc::Receiver;
+
+    pub type Capturer = MicCapturer;
+    pub type Chunk = AudioChunk;
+
+    pub fn open(device_id: Option<String>) -> Result<(Capturer, Receiver<Chunk>)> {
+        MicCapturer::start_with_device(device_id.as_deref())
+    }
+}
+
 /// Open, read and stop entirely on the calling (monitor) thread.
-#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 fn run<R: Runtime>(app: AppHandle<R>, device_id: Option<String>, mut stop_rx: watch::Receiver<bool>) {
     use crate::capture::level::samples_level;
     use crate::types::EVENT_MIC_MONITOR_LEVEL;
@@ -222,7 +237,7 @@ fn run<R: Runtime>(app: AppHandle<R>, device_id: Option<String>, mut stop_rx: wa
     let _ = app.emit(EVENT_MIC_MONITOR_LEVEL, 0.0f32);
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+#[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
 fn run<R: Runtime>(_app: AppHandle<R>, _device_id: Option<String>, _stop_rx: watch::Receiver<bool>) {}
 
 #[cfg(test)]

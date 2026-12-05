@@ -1,0 +1,2207 @@
+//! Linux screen + audio capture (Clipy Local on Linux, #727).
+//!
+//! Same public surface as `capture::windows`, so `recording.rs` drives both
+//! with one pump (`crate::capture::platform` names whichever is built):
+//!
+//!   * Video — X11. Each frame is read from the root window with MIT-SHM
+//!     `ShmGetImage` (plain `GetImage` when shared memory is not available,
+//!     e.g. a remote X server), cropped to the chosen display, region or
+//!     window, with the pointer drawn in from XFixes, as WGC and
+//!     ScreenCaptureKit include it. Frames go out as BGRA `VideoFrame`s at
+//!     the requested rate, paced by a sleeping thread.
+//!
+//!     Why XShm and not FFmpeg's `x11grab`: a window take must follow the
+//!     window as it moves (#596), so the rectangle changes from frame to
+//!     frame. `x11grab` fixes its rectangle when it opens (it can only follow
+//!     the mouse), while `ShmGetImage` takes a rectangle per request. It is
+//!     the same request `x11grab` makes, so the cost is the same: one copy
+//!     of the captured pixels out of shared memory.
+//!
+//!     Reading the root window (not the window itself) is deliberate and
+//!     matches Windows and macOS: what is recorded is what is on screen in
+//!     that rectangle, so the camera bubble and other overlays the user sees
+//!     are in the take, and an obscured part of the window is never read
+//!     from undefined contents.
+//!   * Mic — cpal's ALSA host. PipeWire and PulseAudio both serve ALSA's
+//!     `default` device, which follows the desktop's chosen input. Supervised
+//!     and reopened the same way as on Windows (`capture::mic_reopen`).
+//!   * System audio — the default sink's monitor, read through FFmpeg's
+//!     `pulse` input (libavdevice is already linked). The PulseAudio name
+//!     `@DEFAULT_MONITOR@` follows the default output, and PipeWire's pulse
+//!     server answers it too, so no `pactl` child process is needed and
+//!     nothing has to be installed beyond the sound server itself.
+//!
+//! Wayland: an X11 client cannot read Wayland windows (they record black), so
+//! a Wayland session is refused with a clear message (`ensure_supported`).
+//! [`Backend`] is the seam a portal + PipeWire backend joins later.
+
+#![cfg(target_os = "linux")]
+#![allow(dead_code)]
+
+use std::sync::{
+    atomic::{AtomicBool, AtomicU64, Ordering},
+    Arc, Mutex as StdMutex,
+};
+use std::time::{Duration, Instant};
+
+use anyhow::{anyhow, bail, Context, Result};
+use cpal::{
+    traits::{DeviceTrait, HostTrait, StreamTrait},
+    Sample, SampleFormat, Stream, StreamConfig, SupportedStreamConfigRange,
+};
+use tokio::sync::mpsc;
+use x11rb::connection::Connection;
+use x11rb::protocol::shm::ConnectionExt as _;
+use x11rb::protocol::xfixes::ConnectionExt as _;
+use x11rb::protocol::xproto::{
+    Atom, AtomEnum, ClientMessageEvent, ConnectionExt as _, EventMask, ImageFormat, ImageOrder,
+    MapState, Window,
+};
+use x11rb::rust_connection::RustConnection;
+
+use crate::capture::failure::CaptureFailure;
+use crate::cursor_track::CaptureViewport;
+use crate::types::{CaptureSourceDto, CaptureSourcesDto};
+
+const TARGET_SAMPLE_RATE: u32 = crate::encoder::SAMPLE_RATE as u32;
+const TARGET_CHANNELS: u16 = crate::encoder::AUDIO_CHANNELS;
+
+// ===========================================================================
+// Backend selection
+// ===========================================================================
+
+/// Which capture backend this session can use.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Backend {
+    /// An X11 session with a reachable X server.
+    X11,
+    /// A Wayland session. Not implemented yet: needs the ScreenCast portal
+    /// and PipeWire (a `linux_wayland` backend joins here).
+    Wayland,
+    /// No display server this process can reach (started from a TTY, SSH
+    /// without forwarding, or `DISPLAY` unset).
+    NoDisplay,
+}
+
+pub const WAYLAND_UNSUPPORTED: &str = "Clipy cannot record a Wayland session yet. Log out, \
+     choose an \"X11\" or \"Xorg\" session on the login screen, then record again.";
+pub const NO_DISPLAY: &str = "Clipy could not reach your X11 display, so it cannot record \
+     the screen. Start Clipy from your desktop session (DISPLAY must be set), then try again.";
+
+/// The backend for a session type (`linux_x11::session_type`) and whether an
+/// X server answered. Pure so the decision is tested without a display.
+///
+/// A Wayland session is refused even when XWayland answers: XWayland only
+/// sees X11 windows, so a take of a native Wayland window, or of a display,
+/// would record black where those windows are, and nothing would say so.
+pub fn backend_for(session_type: &str, x11_reachable: bool, wayland_display: bool) -> Backend {
+    if session_type == "wayland" {
+        return Backend::Wayland;
+    }
+    if x11_reachable {
+        return Backend::X11;
+    }
+    if wayland_display {
+        return Backend::Wayland;
+    }
+    Backend::NoDisplay
+}
+
+/// The backend for this process's session.
+pub fn backend() -> Backend {
+    let session = crate::linux_x11::session_type();
+    let wayland_display = std::env::var_os("WAYLAND_DISPLAY").is_some_and(|d| !d.is_empty());
+    // Connecting is the only reliable test: DISPLAY can name a dead server.
+    let x11 = session != "wayland" && crate::linux_x11::x11_available();
+    backend_for(&session, x11, wayland_display)
+}
+
+/// What to tell the user when `backend` cannot record, or `None` when it can.
+pub fn unsupported_reason(backend: Backend) -> Option<&'static str> {
+    match backend {
+        Backend::X11 => None,
+        Backend::Wayland => Some(WAYLAND_UNSUPPORTED),
+        Backend::NoDisplay => Some(NO_DISPLAY),
+    }
+}
+
+/// `capture::ensure_supported` on Linux.
+pub fn ensure_supported() -> Result<(), String> {
+    match unsupported_reason(backend()) {
+        None => Ok(()),
+        Some(reason) => Err(reason.to_string()),
+    }
+}
+
+fn ensure_x11() -> Result<()> {
+    ensure_supported().map_err(|reason| {
+        anyhow::Error::new(CaptureFailure::new("linux_backend_unavailable", reason))
+    })
+}
+
+/// Displays and windows for the source picker.
+pub async fn list_sources() -> Result<CaptureSourcesDto> {
+    ensure_x11()?;
+    tokio::task::spawn_blocking(crate::linux_x11::list_sources)
+        .await
+        .context("join X11 source listing")?
+}
+
+/// Bounds of a display id from the picker, in root-window pixels.
+pub fn display_bounds(display_id: u32) -> Option<(i32, i32, u32, u32)> {
+    crate::linux_x11::display_bounds(display_id)
+}
+
+/// Whether a compositing manager runs on this screen. Without one, X11 has
+/// no translucent windows: an overlay meant to be transparent (the Flare
+/// layer, a round camera bubble) is drawn as an opaque rectangle and would
+/// cover the very pixels being recorded.
+pub fn compositor_running() -> bool {
+    let Ok((conn, screen)) = crate::linux_x11::connect() else {
+        return false;
+    };
+    let name = format!("_NET_WM_CM_S{screen}");
+    let Ok(atom) = intern(&conn, &name) else {
+        return false;
+    };
+    conn.get_selection_owner(atom)
+        .ok()
+        .and_then(|c| c.reply().ok())
+        .is_some_and(|r| r.owner != x11rb::NONE)
+}
+
+fn intern(conn: &RustConnection, name: &str) -> Result<Atom> {
+    Ok(conn.intern_atom(false, name.as_bytes())?.reply()?.atom)
+}
+
+/// Refuse a start whose picked window or display has gone, before the
+/// countdown. A minimised window is restored (picking it is a clear request
+/// to record it), as on Windows; one that stays hidden is refused.
+pub fn check_source_available(source: Option<&CaptureSourceDto>) -> Result<()> {
+    ensure_x11()?;
+    match source {
+        Some(CaptureSourceDto::Window { id }) => {
+            if crate::linux_x11::window_geometry(*id).is_none() {
+                return Err(window_gone());
+            }
+            if crate::linux_x11::window_minimized(*id) == Some(true) {
+                restore_window(*id);
+                let deadline = Instant::now() + Duration::from_secs(1);
+                while crate::linux_x11::window_minimized(*id) == Some(true) {
+                    if Instant::now() >= deadline {
+                        return Err(anyhow::Error::new(CaptureFailure::new(
+                            "window_minimized",
+                            "That window is minimised. Restore it on screen, then retry.",
+                        )));
+                    }
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+            }
+            Ok(())
+        }
+        Some(CaptureSourceDto::Display { id })
+        | Some(CaptureSourceDto::Area { display_id: id, .. }) => {
+            display_bounds(*id).map(|_| ()).ok_or_else(display_gone)
+        }
+        _ => Ok(()),
+    }
+}
+
+fn window_gone() -> anyhow::Error {
+    anyhow::Error::new(CaptureFailure::new(
+        "source_gone",
+        "That window has closed or can no longer be recorded. Pick it again, then retry.",
+    ))
+}
+
+fn display_gone() -> anyhow::Error {
+    anyhow::Error::new(CaptureFailure::new(
+        "source_gone",
+        "That display is no longer connected. Pick a screen, then retry.",
+    ))
+}
+
+/// Ask the window manager to bring a window back (`_NET_ACTIVE_WINDOW`, as a
+/// pager would), and map it for a session with no window manager.
+fn restore_window(id: u32) {
+    let Ok((conn, screen)) = crate::linux_x11::connect() else {
+        return;
+    };
+    let root = conn.setup().roots[screen].root;
+    if let Ok(active) = intern(&conn, "_NET_ACTIVE_WINDOW") {
+        // Source indication 2 = a pager: window managers honour it even when
+        // Clipy is not the focused app.
+        let event = ClientMessageEvent::new(32, id, active, [2, 0, 0, 0, 0]);
+        let _ = conn.send_event(
+            false,
+            root,
+            EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY,
+            event,
+        );
+    }
+    let _ = conn.map_window(id);
+    let _ = conn.flush();
+}
+
+// ===========================================================================
+// Frames and handles (same shape as `capture::windows`)
+// ===========================================================================
+
+/// One captured picture, BGRA, `width * height * 4` bytes with no padding.
+/// `width`/`height` describe this buffer, as on Windows.
+#[derive(Debug)]
+pub struct VideoFrame {
+    pub bgra: Vec<u8>,
+    pub width: u32,
+    pub height: u32,
+    pub captured_at: Instant,
+}
+
+/// A camera-only take feeds the same pump as a screen take.
+impl From<crate::capture::linux_camera::BgraFrame> for VideoFrame {
+    fn from(frame: crate::capture::linux_camera::BgraFrame) -> Self {
+        Self {
+            bgra: frame.bgra,
+            width: frame.width,
+            height: frame.height,
+            captured_at: frame.captured_at,
+        }
+    }
+}
+
+/// Interleaved f32 PCM from the mic or the system-audio monitor.
+#[derive(Debug)]
+pub struct AudioChunk {
+    pub samples: Vec<f32>,
+    pub sample_rate: u32,
+    pub channels: u16,
+    pub captured_at: Instant,
+    /// Stream generation; counts up on each `MicSupervisor` rebuild.
+    pub generation: u32,
+}
+
+/// Sub-rectangle of a frame to keep. The X11 capturer already reads only the
+/// chosen rectangle, so it never sets one; the type exists so the shared
+/// pump compiles unchanged.
+#[derive(Debug, Clone, Copy)]
+pub struct CropRect {
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
+}
+
+pub struct ScreenCaptureHandles {
+    pub video_rx: mpsc::Receiver<VideoFrame>,
+    pub width: u32,
+    pub height: u32,
+    pub crop: Option<CropRect>,
+    pub capture: Option<CaptureViewport>,
+    pub started_at: Instant,
+}
+
+/// Owns a running capture. `stop` (or drop) ends it.
+pub struct ScreenCapturer {
+    stop: Option<Box<dyn FnOnce() + Send>>,
+}
+
+impl ScreenCapturer {
+    /// A capture session owned by something other than the X11 grabber (the
+    /// camera), so the recorder stops it the same way.
+    pub(crate) fn from_stop(stop: Box<dyn FnOnce() + Send>) -> Self {
+        Self { stop: Some(stop) }
+    }
+
+    pub async fn list_sources() -> Result<CaptureSourcesDto> {
+        list_sources().await
+    }
+
+    /// Start capturing `source` (the primary display when `None`) at `fps`.
+    /// Returns once the first frame has been read, so a source that cannot
+    /// be captured fails here rather than recording nothing.
+    pub async fn start(
+        fps: u32,
+        source: Option<&CaptureSourceDto>,
+        max_height: Option<u32>,
+    ) -> Result<(Self, ScreenCaptureHandles)> {
+        let source = source.cloned();
+        tokio::task::spawn_blocking(move || start_x11(fps, source.as_ref(), max_height))
+            .await
+            .context("join X11 capture start")?
+    }
+
+    pub async fn stop(mut self) -> Result<()> {
+        if let Some(stop) = self.stop.take() {
+            tokio::task::spawn_blocking(stop)
+                .await
+                .context("join capture stop")?;
+        }
+        Ok(())
+    }
+}
+
+impl Drop for ScreenCapturer {
+    fn drop(&mut self) {
+        if let Some(stop) = self.stop.take() {
+            stop();
+        }
+    }
+}
+
+// ===========================================================================
+// Geometry (pure, tested)
+// ===========================================================================
+
+/// A rectangle in root-window pixels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Rect {
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+}
+
+fn floor_even(v: u32) -> u32 {
+    (v & !1).max(2)
+}
+
+/// A whole display, with even dimensions (H.264 needs them).
+fn display_rect((x, y, width, height): (i32, i32, u32, u32)) -> Rect {
+    Rect {
+        x,
+        y,
+        width: floor_even(width),
+        height: floor_even(height),
+    }
+}
+
+/// A region picked on a display. `x`/`y` are local to that display, as on
+/// Windows and macOS; the region is clamped into it and made even.
+pub fn area_rect(display: (i32, i32, u32, u32), x: f64, y: f64, width: f64, height: f64) -> Rect {
+    let (dx, dy, dw, dh) = display;
+    let dw = dw.max(2);
+    let dh = dh.max(2);
+    let cx = (x.max(0.0) as u32).min(dw.saturating_sub(2));
+    let cy = (y.max(0.0) as u32).min(dh.saturating_sub(2));
+    let cw = floor_even((width.max(2.0) as u32).min(dw - cx));
+    let ch = floor_even((height.max(2.0) as u32).min(dh - cy));
+    Rect {
+        x: dx + cx as i32,
+        y: dy + cy as i32,
+        width: cw,
+        height: ch,
+    }
+}
+
+/// The part of `rect` that lies on the root window, and where that part goes
+/// in the frame: `(source rect on the root, x and y offset in the frame)`.
+/// `None` when nothing of `rect` is on screen (a window dragged off it).
+pub fn visible_part(rect: Rect, root_w: u32, root_h: u32) -> Option<(Rect, u32, u32)> {
+    let left = rect.x.max(0);
+    let top = rect.y.max(0);
+    let right = (rect.x + rect.width as i32).min(root_w as i32);
+    let bottom = (rect.y + rect.height as i32).min(root_h as i32);
+    if right <= left || bottom <= top {
+        return None;
+    }
+    Some((
+        Rect {
+            x: left,
+            y: top,
+            width: (right - left) as u32,
+            height: (bottom - top) as u32,
+        },
+        (left - rect.x) as u32,
+        (top - rect.y) as u32,
+    ))
+}
+
+/// Where a `src_w`x`src_h` picture sits when scaled to fit `dst_w`x`dst_h`
+/// keeping its shape, centred: `(x, y, width, height)`.
+pub fn fit_inside(src_w: u32, src_h: u32, dst_w: u32, dst_h: u32) -> (u32, u32, u32, u32) {
+    let src_w = src_w.max(1) as f64;
+    let src_h = src_h.max(1) as f64;
+    let scale = (dst_w as f64 / src_w).min(dst_h as f64 / src_h);
+    let w = ((src_w * scale).round() as u32).clamp(1, dst_w.max(1));
+    let h = ((src_h * scale).round() as u32).clamp(1, dst_h.max(1));
+    ((dst_w - w) / 2, (dst_h - h) / 2, w, h)
+}
+
+/// Draw an XFixes cursor image (premultiplied ARGB, one `u32` per pixel)
+/// onto a BGRA frame whose top-left is at `frame_origin` on the root.
+#[allow(clippy::too_many_arguments)]
+pub fn composite_cursor(
+    frame: &mut [u8],
+    frame_w: u32,
+    frame_h: u32,
+    frame_origin: (i32, i32),
+    cursor_pos: (i32, i32),
+    hotspot: (u32, u32),
+    cursor_w: u32,
+    cursor_h: u32,
+    pixels: &[u32],
+) {
+    let left = cursor_pos.0 - hotspot.0 as i32 - frame_origin.0;
+    let top = cursor_pos.1 - hotspot.1 as i32 - frame_origin.1;
+    for cy in 0..cursor_h as i32 {
+        let fy = top + cy;
+        if fy < 0 || fy >= frame_h as i32 {
+            continue;
+        }
+        for cx in 0..cursor_w as i32 {
+            let fx = left + cx;
+            if fx < 0 || fx >= frame_w as i32 {
+                continue;
+            }
+            let Some(&argb) = pixels.get((cy as u32 * cursor_w + cx as u32) as usize) else {
+                continue;
+            };
+            let a = argb >> 24;
+            if a == 0 {
+                continue;
+            }
+            let idx = ((fy as u32 * frame_w + fx as u32) * 4) as usize;
+            let Some(px) = frame.get_mut(idx..idx + 4) else {
+                continue;
+            };
+            let inv = 255 - a;
+            // Premultiplied "over": src + dst * (1 - alpha).
+            let blend =
+                |src: u32, dst: u8| -> u8 { (src + (dst as u32 * inv + 127) / 255).min(255) as u8 };
+            px[0] = blend(argb & 0xff, px[0]);
+            px[1] = blend((argb >> 8) & 0xff, px[1]);
+            px[2] = blend((argb >> 16) & 0xff, px[2]);
+            px[3] = 255;
+        }
+    }
+}
+
+// ===========================================================================
+// X11 grabber
+// ===========================================================================
+
+/// A SysV shared-memory segment attached to the X server. Created with mode
+/// 0600 (only this user can attach) and marked for removal as soon as the
+/// server has attached it, so it cannot outlive Clipy even after a crash.
+struct ShmSegment {
+    seg: u32,
+    addr: *mut u8,
+    size: usize,
+}
+
+impl ShmSegment {
+    fn new(conn: &RustConnection, size: usize) -> Result<Self> {
+        // SAFETY: plain SysV calls; every result is checked before use.
+        unsafe {
+            let id = libc::shmget(libc::IPC_PRIVATE, size, libc::IPC_CREAT | 0o600);
+            if id < 0 {
+                bail!("shmget: {}", std::io::Error::last_os_error());
+            }
+            let addr = libc::shmat(id, std::ptr::null(), 0);
+            if addr as isize == -1 {
+                let err = std::io::Error::last_os_error();
+                libc::shmctl(id, libc::IPC_RMID, std::ptr::null_mut());
+                bail!("shmat: {err}");
+            }
+            let seg = conn.generate_id()?;
+            let attached = conn
+                .shm_attach(seg, id as u32, false)
+                .map_err(anyhow::Error::from)
+                .and_then(|cookie| cookie.check().map_err(anyhow::Error::from));
+            // Removed now whatever happened: it lives until both sides detach.
+            libc::shmctl(id, libc::IPC_RMID, std::ptr::null_mut());
+            if let Err(err) = attached {
+                libc::shmdt(addr);
+                return Err(err.context("the X server could not attach shared memory"));
+            }
+            Ok(Self {
+                seg,
+                addr: addr.cast(),
+                size,
+            })
+        }
+    }
+
+    fn release(&mut self, conn: &RustConnection) {
+        let _ = conn.shm_detach(self.seg);
+        let _ = conn.flush();
+        // SAFETY: `addr` came from `shmat` and is detached exactly once.
+        unsafe {
+            libc::shmdt(self.addr.cast());
+        }
+        self.addr = std::ptr::null_mut();
+    }
+}
+
+/// Reads rectangles of the root window as BGRA. Owns its own X connection;
+/// used from one thread at a time.
+struct X11Grabber {
+    conn: RustConnection,
+    root: Window,
+    root_w: u32,
+    root_h: u32,
+    shm: Option<ShmSegment>,
+    /// MIT-SHM works with this server. Turned off for good the first time
+    /// it fails, and plain `GetImage` is used instead.
+    shm_ok: bool,
+    cursor: bool,
+    net_wm_state: Atom,
+    net_wm_state_hidden: Atom,
+}
+
+// SAFETY: the raw shared-memory pointer is owned by the grabber and only
+// touched through `&mut self`; the grabber moves to the capture thread once.
+unsafe impl Send for X11Grabber {}
+
+impl X11Grabber {
+    fn open() -> Result<Self> {
+        let (conn, screen_num) = crate::linux_x11::connect()?;
+        let setup = conn.setup();
+        let screen = &setup.roots[screen_num];
+        let root = screen.root;
+        let (root_w, root_h) = (
+            screen.width_in_pixels as u32,
+            screen.height_in_pixels as u32,
+        );
+
+        // The frame is handed on as BGRA, which is what a 24- or 32-bit
+        // TrueColor screen stores (B, G, R, pad) in LSB-first order. Every
+        // current desktop is like that; refuse anything else plainly.
+        let depth = screen.root_depth;
+        let bpp = setup
+            .pixmap_formats
+            .iter()
+            .find(|f| f.depth == depth)
+            .map(|f| f.bits_per_pixel);
+        let visual = screen
+            .allowed_depths
+            .iter()
+            .flat_map(|d| d.visuals.iter())
+            .find(|v| v.visual_id == screen.root_visual);
+        let masks_ok = visual.is_some_and(|v| {
+            v.red_mask == 0xff_0000 && v.green_mask == 0xff00 && v.blue_mask == 0xff
+        });
+        if bpp != Some(32) || !masks_ok || setup.image_byte_order != ImageOrder::LSB_FIRST {
+            return Err(anyhow::Error::new(CaptureFailure::new(
+                "x11_unsupported_visual",
+                format!(
+                    "Clipy can only record a 24- or 32-bit colour X11 screen (this one is \
+                     {depth}-bit). Change the display's colour depth, then try again."
+                ),
+            )));
+        }
+
+        let shm_ok = conn
+            .shm_query_version()
+            .ok()
+            .and_then(|c| c.reply().ok())
+            .is_some();
+        let cursor = conn
+            .xfixes_query_version(4, 0)
+            .ok()
+            .and_then(|c| c.reply().ok())
+            .is_some();
+        let net_wm_state = intern(&conn, "_NET_WM_STATE")?;
+        let net_wm_state_hidden = intern(&conn, "_NET_WM_STATE_HIDDEN")?;
+        Ok(Self {
+            conn,
+            root,
+            root_w,
+            root_h,
+            shm: None,
+            shm_ok,
+            cursor,
+            net_wm_state,
+            net_wm_state_hidden,
+        })
+    }
+
+    /// The window's client area on the root, or `None` once it is gone.
+    fn window_rect(&self, id: u32) -> Option<Rect> {
+        let geometry = self.conn.get_geometry(id).ok()?.reply().ok()?;
+        let origin = self
+            .conn
+            .translate_coordinates(id, self.root, 0, 0)
+            .ok()?
+            .reply()
+            .ok()?;
+        Some(Rect {
+            x: origin.dst_x as i32,
+            y: origin.dst_y as i32,
+            width: geometry.width as u32,
+            height: geometry.height as u32,
+        })
+    }
+
+    /// Whether the window is on screen: mapped and not minimised. `None`
+    /// once it no longer exists.
+    fn window_visible(&self, id: u32) -> Option<bool> {
+        let attrs = self.conn.get_window_attributes(id).ok()?.reply().ok()?;
+        if attrs.map_state != MapState::VIEWABLE {
+            return Some(false);
+        }
+        let hidden = self
+            .conn
+            .get_property(false, id, self.net_wm_state, AtomEnum::ATOM, 0, 64)
+            .ok()
+            .and_then(|c| c.reply().ok())
+            .and_then(|r| {
+                r.value32()
+                    .map(|mut v| v.any(|a| a == self.net_wm_state_hidden))
+            })
+            .unwrap_or(false);
+        Some(!hidden)
+    }
+
+    /// Read `rect` of the root as BGRA (`rect.width * rect.height * 4`
+    /// bytes). Whatever lies off the root is black. The pointer is drawn in.
+    fn grab(&mut self, rect: Rect) -> Result<Vec<u8>> {
+        let (w, h) = (rect.width, rect.height);
+        let mut out = vec![0u8; (w as usize) * (h as usize) * 4];
+        if let Some((part, off_x, off_y)) = visible_part(rect, self.root_w, self.root_h) {
+            let full = part == rect;
+            let pixels = self.read_root(part)?;
+            if full {
+                let len = out.len();
+                out.copy_from_slice(&pixels[..len]);
+            } else {
+                let row = part.width as usize * 4;
+                for y in 0..part.height as usize {
+                    let d = ((y + off_y as usize) * w as usize + off_x as usize) * 4;
+                    out[d..d + row].copy_from_slice(&pixels[y * row..y * row + row]);
+                }
+            }
+        }
+        if self.cursor {
+            if let Some(c) = self
+                .conn
+                .xfixes_get_cursor_image()
+                .ok()
+                .and_then(|c| c.reply().ok())
+            {
+                composite_cursor(
+                    &mut out,
+                    w,
+                    h,
+                    (rect.x, rect.y),
+                    (c.x as i32, c.y as i32),
+                    (c.xhot as u32, c.yhot as u32),
+                    c.width as u32,
+                    c.height as u32,
+                    &c.cursor_image,
+                );
+            }
+        }
+        Ok(out)
+    }
+
+    /// Read a rectangle that lies entirely on the root.
+    fn read_root(&mut self, part: Rect) -> Result<Vec<u8>> {
+        let bytes = part.width as usize * part.height as usize * 4;
+        if self.shm_ok {
+            match self.read_root_shm(part, bytes) {
+                Ok(pixels) => return Ok(pixels),
+                Err(err) => {
+                    tracing::warn!("MIT-SHM capture failed; using plain GetImage: {err:#}");
+                    self.shm_ok = false;
+                    if let Some(mut shm) = self.shm.take() {
+                        shm.release(&self.conn);
+                    }
+                }
+            }
+        }
+        let reply = self
+            .conn
+            .get_image(
+                ImageFormat::Z_PIXMAP,
+                self.root,
+                part.x as i16,
+                part.y as i16,
+                part.width as u16,
+                part.height as u16,
+                !0,
+            )?
+            .reply()
+            .context("X11 GetImage")?;
+        if reply.data.len() < bytes {
+            bail!(
+                "X11 GetImage returned {} bytes, expected {bytes}",
+                reply.data.len()
+            );
+        }
+        Ok(reply.data)
+    }
+
+    fn read_root_shm(&mut self, part: Rect, bytes: usize) -> Result<Vec<u8>> {
+        if self.shm.as_ref().is_none_or(|s| s.size < bytes) {
+            if let Some(mut old) = self.shm.take() {
+                old.release(&self.conn);
+            }
+            // Room for the whole root, so a window that grows does not
+            // reallocate on every frame.
+            let size = bytes.max(self.root_w as usize * self.root_h as usize * 4);
+            self.shm = Some(ShmSegment::new(&self.conn, size)?);
+        }
+        let shm = self.shm.as_ref().expect("segment created above");
+        self.conn
+            .shm_get_image(
+                self.root,
+                part.x as i16,
+                part.y as i16,
+                part.width as u16,
+                part.height as u16,
+                !0,
+                ImageFormat::Z_PIXMAP.into(),
+                shm.seg,
+                0,
+            )?
+            .reply()
+            .context("X11 ShmGetImage")?;
+        // SAFETY: the server wrote `bytes` (<= size) bytes into the segment
+        // and replied before we read; nothing else writes to it meanwhile.
+        let pixels = unsafe { std::slice::from_raw_parts(shm.addr, bytes) };
+        Ok(pixels.to_vec())
+    }
+}
+
+impl Drop for X11Grabber {
+    fn drop(&mut self) {
+        if let Some(mut shm) = self.shm.take() {
+            shm.release(&self.conn);
+        }
+    }
+}
+
+/// What a take records.
+#[derive(Clone, Copy, Debug)]
+enum Target {
+    /// A display or a region: the same rectangle every frame.
+    Fixed(Rect),
+    /// A window, followed as it moves. The frame keeps the size the window
+    /// had at the start; a resized window is scaled to fit inside it.
+    Window { id: u32, width: u32, height: u32 },
+}
+
+/// Scales a resized window's pixels into the take's fixed frame size with
+/// black bars, keeping its shape.
+struct Letterbox {
+    ctx: Option<(u32, u32, ffmpeg::software::scaling::Context)>,
+}
+
+// SAFETY: same as `WinVideoScaler`: moved to the capture thread once and only
+// used there.
+unsafe impl Send for Letterbox {}
+
+impl Letterbox {
+    fn fit(
+        &mut self,
+        src: &[u8],
+        src_w: u32,
+        src_h: u32,
+        dst_w: u32,
+        dst_h: u32,
+    ) -> Result<Vec<u8>> {
+        use ffmpeg::format::Pixel;
+        let (x, y, w, h) = fit_inside(src_w, src_h, dst_w, dst_h);
+        if self
+            .ctx
+            .as_ref()
+            .is_none_or(|(sw, sh, _)| (*sw, *sh) != (src_w, src_h))
+        {
+            crate::encoder::Mp4Encoder::init_global();
+            let ctx = ffmpeg::software::scaling::Context::get(
+                Pixel::BGRA,
+                src_w,
+                src_h,
+                Pixel::BGRA,
+                w,
+                h,
+                ffmpeg::software::scaling::flag::Flags::BILINEAR,
+            )
+            .map_err(|e| anyhow!("window letterbox scaler {src_w}x{src_h}: {e:?}"))?;
+            self.ctx = Some((src_w, src_h, ctx));
+        }
+        let (_, _, ctx) = self.ctx.as_mut().expect("scaler built above");
+        let mut input = ffmpeg::frame::Video::new(Pixel::BGRA, src_w, src_h);
+        let stride = input.stride(0);
+        let row = src_w as usize * 4;
+        for (r, chunk) in src.chunks_exact(row).enumerate().take(src_h as usize) {
+            input.data_mut(0)[r * stride..r * stride + row].copy_from_slice(chunk);
+        }
+        let mut scaled = ffmpeg::frame::Video::empty();
+        ctx.run(&input, &mut scaled)
+            .map_err(|e| anyhow!("window letterbox sws_scale: {e:?}"))?;
+        let mut out = vec![0u8; dst_w as usize * dst_h as usize * 4];
+        let s_stride = scaled.stride(0);
+        let s_row = w as usize * 4;
+        for r in 0..h as usize {
+            let d = ((r + y as usize) * dst_w as usize + x as usize) * 4;
+            out[d..d + s_row].copy_from_slice(&scaled.data(0)[r * s_stride..r * s_stride + s_row]);
+        }
+        Ok(out)
+    }
+}
+
+/// Reads one frame of `target`. `last` is repeated while a window is
+/// minimised, unmapped or closed, so the take shows the window as it last
+/// was rather than whatever moved into its place on screen.
+struct FrameSource {
+    grabber: X11Grabber,
+    target: Target,
+    letterbox: Letterbox,
+    last: Option<Vec<u8>>,
+    /// Logged once per change, not once per frame.
+    window_state: WindowState,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WindowState {
+    Visible,
+    Hidden,
+    Gone,
+}
+
+impl FrameSource {
+    fn size(&self) -> (u32, u32) {
+        match self.target {
+            Target::Fixed(r) => (r.width, r.height),
+            Target::Window { width, height, .. } => (width, height),
+        }
+    }
+
+    fn next(&mut self) -> Result<Vec<u8>> {
+        let pixels = match self.target {
+            Target::Fixed(rect) => self.grabber.grab(rect)?,
+            Target::Window { id, width, height } => {
+                let state = match self.grabber.window_visible(id) {
+                    None => WindowState::Gone,
+                    Some(false) => WindowState::Hidden,
+                    Some(true) => WindowState::Visible,
+                };
+                let rect = (state == WindowState::Visible)
+                    .then(|| self.grabber.window_rect(id))
+                    .flatten();
+                let state = if rect.is_none() && state == WindowState::Visible {
+                    WindowState::Gone
+                } else {
+                    state
+                };
+                if state != self.window_state {
+                    tracing::info!(?state, "recorded window changed state");
+                    self.window_state = state;
+                }
+                match rect {
+                    Some(rect) if rect.width >= 2 && rect.height >= 2 => {
+                        let pixels = self.grabber.grab(rect)?;
+                        if (rect.width, rect.height) == (width, height) {
+                            pixels
+                        } else {
+                            self.letterbox
+                                .fit(&pixels, rect.width, rect.height, width, height)?
+                        }
+                    }
+                    // Hidden or gone: hold the last picture.
+                    _ => match self.last.as_ref() {
+                        Some(last) => last.clone(),
+                        None => vec![0u8; width as usize * height as usize * 4],
+                    },
+                }
+            }
+        };
+        self.last = Some(pixels.clone());
+        Ok(pixels)
+    }
+}
+
+fn resolve_target(
+    grabber: &X11Grabber,
+    source: Option<&CaptureSourceDto>,
+) -> Result<(Target, Rect, (i32, i32))> {
+    let primary = || -> Result<(i32, i32, u32, u32)> {
+        let displays = crate::linux_x11::list_displays()?;
+        displays
+            .first()
+            .map(|d| (d.x, d.y, d.width, d.height))
+            .ok_or_else(|| anyhow!("no X11 display to record"))
+    };
+    Ok(match source {
+        None => {
+            let d = primary()?;
+            let r = display_rect(d);
+            (Target::Fixed(r), r, (d.0, d.1))
+        }
+        Some(CaptureSourceDto::Display { id }) => {
+            let d = display_bounds(*id).ok_or_else(display_gone)?;
+            let r = display_rect(d);
+            (Target::Fixed(r), r, (d.0, d.1))
+        }
+        Some(CaptureSourceDto::Area {
+            display_id,
+            x,
+            y,
+            width,
+            height,
+        }) => {
+            let d = display_bounds(*display_id).ok_or_else(display_gone)?;
+            let r = area_rect(d, *x, *y, *width, *height);
+            (Target::Fixed(r), r, (d.0, d.1))
+        }
+        Some(CaptureSourceDto::Window { id }) => {
+            match grabber.window_visible(*id) {
+                None => return Err(window_gone()),
+                Some(false) => {
+                    return Err(anyhow::Error::new(CaptureFailure::new(
+                        "window_minimized",
+                        "That window is minimised. Restore it on screen, then retry.",
+                    )))
+                }
+                Some(true) => {}
+            }
+            let r = grabber.window_rect(*id).ok_or_else(window_gone)?;
+            if visible_part(r, grabber.root_w, grabber.root_h).is_none() {
+                return Err(anyhow::Error::new(CaptureFailure::new(
+                    "window_offscreen",
+                    "That window is not on screen any more. Bring it into view, then retry.",
+                )));
+            }
+            let width = floor_even(r.width);
+            let height = floor_even(r.height);
+            (
+                Target::Window {
+                    id: *id,
+                    width,
+                    height,
+                },
+                Rect { width, height, ..r },
+                (0, 0),
+            )
+        }
+        Some(CaptureSourceDto::Camera { .. }) => {
+            bail!("camera sources are not recorded by the X11 screen capturer")
+        }
+    })
+}
+
+fn start_x11(
+    fps: u32,
+    source: Option<&CaptureSourceDto>,
+    max_height: Option<u32>,
+) -> Result<(ScreenCapturer, ScreenCaptureHandles)> {
+    ensure_x11()?;
+    let grabber = X11Grabber::open().map_err(|e| CaptureFailure::tag("x11_open_failed", e))?;
+    let (target, rect, display_origin) = resolve_target(&grabber, source)?;
+    let mut frames = FrameSource {
+        grabber,
+        target,
+        letterbox: Letterbox { ctx: None },
+        last: None,
+        window_state: WindowState::Visible,
+    };
+    let (src_w, src_h) = frames.size();
+    let (width, height) = crate::capture::output_size::fit_capture_size(src_w, src_h, max_height);
+
+    // The first frame is read here, so a capture that cannot work fails the
+    // start instead of producing an empty take.
+    let first = frames.next().map_err(|e| {
+        CaptureFailure::tag("x11_capture_failed", e.context("read the first X11 frame"))
+    })?;
+    let started_at = Instant::now();
+
+    // Shallow, as on Windows: each frame is a full BGRA copy.
+    let (video_tx, video_rx) = mpsc::channel::<VideoFrame>(16);
+    let _ = video_tx.try_send(VideoFrame {
+        bgra: first,
+        width: src_w,
+        height: src_h,
+        captured_at: started_at,
+    });
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let thread_stop = Arc::clone(&stop);
+    let fps = fps.clamp(1, 120);
+    let handle = std::thread::Builder::new()
+        .name("x11-capture".into())
+        .spawn(move || capture_loop(frames, fps, video_tx, thread_stop))
+        .context("spawn X11 capture thread")?;
+    let stop_fn: Box<dyn FnOnce() + Send> = Box::new(move || {
+        stop.store(true, Ordering::Release);
+        if handle.join().is_err() {
+            tracing::warn!("X11 capture thread panicked");
+        }
+    });
+
+    tracing::info!(
+        ?target,
+        src_w,
+        src_h,
+        width,
+        height,
+        fps,
+        "X11 screen capture started"
+    );
+    Ok((
+        ScreenCapturer {
+            stop: Some(stop_fn),
+        },
+        ScreenCaptureHandles {
+            video_rx,
+            width,
+            height,
+            crop: None,
+            capture: Some(CaptureViewport {
+                // Local to the display, as on Windows; a window take's frame
+                // is the window itself.
+                x: (rect.x - display_origin.0) as f64,
+                y: (rect.y - display_origin.1) as f64,
+                width: src_w as f64,
+                height: src_h as f64,
+                output_width: width,
+                output_height: height,
+                screen_x: Some(rect.x as f64),
+                screen_y: Some(rect.y as f64),
+                screen_width: Some(src_w as f64),
+                screen_height: Some(src_h as f64),
+            }),
+            started_at,
+        },
+    ))
+}
+
+/// Reads a frame every `1/fps`, sleeping between them. When reading falls
+/// behind (a huge display on a slow machine), it skips ticks rather than
+/// queueing them, so the take stays in real time at a lower rate.
+fn capture_loop(
+    mut frames: FrameSource,
+    fps: u32,
+    tx: mpsc::Sender<VideoFrame>,
+    stop: Arc<AtomicBool>,
+) {
+    let interval = Duration::from_secs_f64(1.0 / fps as f64);
+    let (width, height) = frames.size();
+    let mut next = Instant::now() + interval;
+    let mut sent: u64 = 1;
+    let mut dropped: u64 = 0;
+    let mut errors: u64 = 0;
+    loop {
+        let now = Instant::now();
+        if next > now {
+            std::thread::sleep(next - now);
+        }
+        if stop.load(Ordering::Acquire) {
+            break;
+        }
+        let captured_at = Instant::now();
+        next += interval;
+        if next < captured_at {
+            next = captured_at + interval;
+        }
+        match frames.next() {
+            Ok(bgra) => {
+                match tx.try_send(VideoFrame {
+                    bgra,
+                    width,
+                    height,
+                    captured_at,
+                }) {
+                    Ok(()) => sent += 1,
+                    Err(mpsc::error::TrySendError::Full(_)) => {
+                        dropped += 1;
+                        if dropped % 30 == 1 {
+                            tracing::warn!(dropped, "X11 video channel full; dropping frame");
+                        }
+                    }
+                    Err(mpsc::error::TrySendError::Closed(_)) => break,
+                }
+            }
+            Err(err) => {
+                errors += 1;
+                if errors == 1 || errors.is_multiple_of(300) {
+                    tracing::warn!(errors, "X11 frame read failed: {err:#}");
+                }
+                // The X server went away: nothing more will come.
+                if frames.grabber.conn.flush().is_err() {
+                    break;
+                }
+            }
+        }
+    }
+    tracing::info!(sent, dropped, errors, "X11 screen capture stopped");
+}
+
+// ===========================================================================
+// Mic capture (cpal ALSA host)
+// ===========================================================================
+
+pub struct MicCapturer {
+    stream: Option<Stream>,
+    stop_flag: Arc<AtomicBool>,
+    delivered: Arc<AtomicU64>,
+    pub device_name: String,
+    pub sample_rate: u32,
+    pub channels: u16,
+}
+
+// SAFETY: cpal makes `Stream` !Send on every platform. It is built and
+// dropped on the same thread by every caller (the mic monitor thread, the
+// mic check task), exactly as the Windows capturer relies on.
+unsafe impl Send for MicCapturer {}
+
+fn find_input_device(host: &cpal::Host, device_id: Option<&str>) -> Result<cpal::Device> {
+    match device_id {
+        Some(target) => host
+            .input_devices()
+            .context("enumerate input devices")?
+            .find(|d| d.name().map(|n| n == target).unwrap_or(false))
+            .ok_or_else(|| anyhow!("requested mic device not found: {target}")),
+        None => host
+            .default_input_device()
+            .ok_or_else(|| anyhow!("no default input device available")),
+    }
+}
+
+impl MicCapturer {
+    pub fn start() -> Result<(Self, mpsc::Receiver<AudioChunk>)> {
+        Self::start_with_device(None)
+    }
+
+    pub fn start_with_device(
+        device_id: Option<&str>,
+    ) -> Result<(Self, mpsc::Receiver<AudioChunk>)> {
+        let host = cpal::default_host();
+        let device = find_input_device(&host, device_id)?;
+        let device_name = device.name().unwrap_or_else(|_| "<unknown>".into());
+        let chosen = pick_input_config(&device)?;
+        let sample_format = chosen.sample_format();
+        let config: StreamConfig = chosen.into();
+        let sample_rate = config.sample_rate.0;
+        let channels = config.channels;
+        tracing::info!(device = %device_name, sample_rate, channels, "Linux mic capture opening");
+
+        let (tx_inner, rx_inner) = mpsc::unbounded_channel::<AudioChunk>();
+        let (fwd_tx, fwd_rx) = mpsc::channel::<AudioChunk>(32);
+        tokio::spawn(forward(rx_inner, fwd_tx));
+
+        let stop_flag = Arc::new(AtomicBool::new(false));
+        let delivered = Arc::new(AtomicU64::new(0));
+        let err_fn = |err: cpal::StreamError| match err {
+            cpal::StreamError::DeviceNotAvailable => tracing::warn!("cpal mic stream error: {err}"),
+            _ => tracing::error!("cpal mic stream error: {err}"),
+        };
+        let stream = build_capture_stream(
+            &device,
+            &config,
+            sample_format,
+            tx_inner,
+            stop_flag.clone(),
+            Some(delivered.clone()),
+            None,
+            0,
+            sample_rate,
+            channels,
+            err_fn,
+        )?;
+        stream.play().context("start mic cpal stream")?;
+        Ok((
+            Self {
+                stream: Some(stream),
+                stop_flag,
+                delivered,
+                device_name,
+                sample_rate,
+                channels,
+            },
+            fwd_rx,
+        ))
+    }
+
+    pub fn delivered_chunks(&self) -> Arc<AtomicU64> {
+        Arc::clone(&self.delivered)
+    }
+
+    pub fn stop(mut self) -> Result<()> {
+        self.stop_flag.store(true, Ordering::Release);
+        drop(self.stream.take());
+        tracing::info!("Linux mic capture stopped");
+        Ok(())
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Supervised mic for recordings. Same design as `capture::windows`: a thread
+// owns the stream and rebuilds it when it errors, stalls, the picked device
+// leaves and returns, the default changes, or it sends only digital silence.
+// The decisions are `capture::mic_reopen`; this is the thread acting on them.
+// ---------------------------------------------------------------------------
+
+const MIC_SUPERVISOR_POLL: Duration = Duration::from_millis(250);
+const MIC_SUPERVISOR_STOP_STEP: Duration = Duration::from_millis(50);
+/// cpal's ALSA host opens every PCM to list input devices, so a picked
+/// device's presence is checked this often, not on every poll.
+const MIC_DEVICE_LIST_INTERVAL: Duration = Duration::from_secs(2);
+
+struct SupervisedMicStream {
+    stream: Stream,
+    stop_flag: Arc<AtomicBool>,
+    err_flag: Arc<AtomicBool>,
+    device_name: String,
+    opened_at_ms: u64,
+    generation: u32,
+}
+
+impl SupervisedMicStream {
+    fn close(self) {
+        self.stop_flag.store(true, Ordering::Release);
+        drop(self.stream);
+    }
+}
+
+fn open_supervised_mic(
+    device_id: Option<&str>,
+    tx: &mpsc::UnboundedSender<AudioChunk>,
+    delivered: &Arc<AtomicU64>,
+    clock: &Arc<crate::capture::mic_reopen::MicSignalClock>,
+    generation: u32,
+    error_reported: &Arc<AtomicBool>,
+) -> Result<SupervisedMicStream> {
+    let host = cpal::default_host();
+    let device = find_input_device(&host, device_id)?;
+    let device_name = device.name().unwrap_or_else(|_| "<unknown>".into());
+    let chosen = pick_input_config(&device)?;
+    let sample_format = chosen.sample_format();
+    let config: StreamConfig = chosen.into();
+    let sample_rate = config.sample_rate.0;
+    let channels = config.channels;
+
+    let stop_flag = Arc::new(AtomicBool::new(false));
+    let err_flag = Arc::new(AtomicBool::new(false));
+    let err_stop = Arc::clone(&stop_flag);
+    let err_seen = Arc::clone(&err_flag);
+    let take_reported = Arc::clone(error_reported);
+    let err_fn = move |err: cpal::StreamError| {
+        err_stop.store(true, Ordering::Release);
+        if !err_seen.swap(true, Ordering::AcqRel) {
+            let first_in_take = !take_reported.swap(true, Ordering::AcqRel);
+            match err {
+                cpal::StreamError::DeviceNotAvailable => {
+                    tracing::warn!("cpal mic stream error (supervisor will rebuild): {err}")
+                }
+                _ if first_in_take => {
+                    tracing::error!("cpal mic stream error (supervisor will rebuild): {err}")
+                }
+                _ => tracing::warn!("cpal mic stream error again (supervisor will rebuild): {err}"),
+            }
+        }
+    };
+    let stream = build_capture_stream(
+        &device,
+        &config,
+        sample_format,
+        tx.clone(),
+        Arc::clone(&stop_flag),
+        Some(Arc::clone(delivered)),
+        Some(Arc::clone(clock)),
+        generation,
+        sample_rate,
+        channels,
+        err_fn,
+    )?;
+    stream.play().context("start mic cpal stream")?;
+    tracing::info!(device = %device_name, sample_rate, channels, generation, "Linux mic stream opened");
+    Ok(SupervisedMicStream {
+        stream,
+        stop_flag,
+        err_flag,
+        device_name,
+        opened_at_ms: clock.now_ms(),
+        generation,
+    })
+}
+
+/// The microphone for a recording, rebuilt when it stops working.
+pub struct MicSupervisor {
+    stop: Arc<AtomicBool>,
+    delivered: Arc<AtomicU64>,
+    stats: Arc<StdMutex<crate::capture::mic_reopen::MicReopenStats>>,
+    worker_done: Option<std::sync::mpsc::Receiver<()>>,
+}
+
+impl MicSupervisor {
+    /// Starts the supervisor thread and tries the first open on it. Runs even
+    /// when that open fails, and keeps retrying; the first error comes back
+    /// beside it. Blocks for the first open, so call it off the runtime.
+    pub fn start(
+        device_id: Option<&str>,
+    ) -> Result<(Self, mpsc::Receiver<AudioChunk>, Option<anyhow::Error>)> {
+        const FIRST_OPEN_WAIT: Duration = Duration::from_secs(10);
+        let (tx_inner, rx_inner) = mpsc::unbounded_channel::<AudioChunk>();
+        let (fwd_tx, fwd_rx) = mpsc::channel::<AudioChunk>(32);
+        tokio::spawn(forward(rx_inner, fwd_tx));
+
+        let stop = Arc::new(AtomicBool::new(false));
+        let delivered = Arc::new(AtomicU64::new(0));
+        let stats = Arc::new(StdMutex::new(
+            crate::capture::mic_reopen::MicReopenStats::default(),
+        ));
+        let clock = Arc::new(crate::capture::mic_reopen::MicSignalClock::new());
+        let error_reported = Arc::new(AtomicBool::new(false));
+        let explicit = device_id.map(str::to_owned);
+
+        let (init_tx, init_rx) = std::sync::mpsc::channel::<Option<anyhow::Error>>();
+        let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+        {
+            let stop = Arc::clone(&stop);
+            let delivered = Arc::clone(&delivered);
+            let stats = Arc::clone(&stats);
+            std::thread::Builder::new()
+                .name("mic-supervisor".into())
+                .spawn(move || {
+                    let initial = match open_supervised_mic(
+                        explicit.as_deref(),
+                        &tx_inner,
+                        &delivered,
+                        &clock,
+                        0,
+                        &error_reported,
+                    ) {
+                        Ok(initial) => {
+                            let _ = init_tx.send(None);
+                            Some(initial)
+                        }
+                        Err(err) => {
+                            let _ = init_tx.send(Some(err));
+                            None
+                        }
+                    };
+                    supervise_mic(
+                        initial,
+                        explicit,
+                        tx_inner,
+                        delivered,
+                        clock,
+                        error_reported,
+                        stop,
+                        stats,
+                    );
+                    let _ = done_tx.send(());
+                })
+                .context("spawn mic supervisor thread")?;
+        }
+
+        let first_error = match init_rx.recv_timeout(FIRST_OPEN_WAIT) {
+            Ok(result) => result,
+            Err(_) => {
+                tracing::warn!(
+                    "Linux mic is slow to open; the take starts and the mic joins when it opens"
+                );
+                None
+            }
+        };
+        Ok((
+            Self {
+                stop,
+                delivered,
+                stats,
+                worker_done: Some(done_rx),
+            },
+            fwd_rx,
+            first_error,
+        ))
+    }
+
+    pub fn delivered_chunks(&self) -> Arc<AtomicU64> {
+        Arc::clone(&self.delivered)
+    }
+
+    pub fn reopen_stats(&self) -> Arc<StdMutex<crate::capture::mic_reopen::MicReopenStats>> {
+        Arc::clone(&self.stats)
+    }
+
+    pub fn stop(mut self) -> Result<()> {
+        self.stop.store(true, Ordering::Release);
+        if self
+            .worker_done
+            .take()
+            .is_some_and(|done| done.recv_timeout(Duration::from_secs(2)).is_err())
+        {
+            tracing::warn!("Linux mic supervisor stop timed out; worker remains cancelled");
+        }
+        tracing::info!("Linux mic capture stopped");
+        Ok(())
+    }
+}
+
+impl Drop for MicSupervisor {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn supervise_mic(
+    initial: Option<SupervisedMicStream>,
+    explicit: Option<String>,
+    tx: mpsc::UnboundedSender<AudioChunk>,
+    delivered: Arc<AtomicU64>,
+    clock: Arc<crate::capture::mic_reopen::MicSignalClock>,
+    error_reported: Arc<AtomicBool>,
+    stop: Arc<AtomicBool>,
+    stats: Arc<StdMutex<crate::capture::mic_reopen::MicReopenStats>>,
+) {
+    use crate::capture::mic_reopen::{
+        match_input_device, MicAction, MicObservation, MicReopenPolicy,
+    };
+
+    let mut next_generation = 1u32;
+    let mut policy = MicReopenPolicy::new();
+    if initial.is_none() {
+        policy.record_first_open_failed(clock.now_ms());
+    }
+    let mut current = initial;
+    let mut device_list: Option<(Instant, Vec<String>)> = None;
+    'outer: loop {
+        let mut waited = Duration::ZERO;
+        while waited < MIC_SUPERVISOR_POLL {
+            std::thread::sleep(MIC_SUPERVISOR_STOP_STEP);
+            waited += MIC_SUPERVISOR_STOP_STEP;
+            if stop.load(Ordering::Acquire) {
+                break 'outer;
+            }
+        }
+
+        let host = cpal::default_host();
+        let current_name = current.as_ref().map(|c| c.device_name.clone());
+        let (target_present, current_is_target, reopen_on) = match explicit.as_deref() {
+            Some(target) => {
+                let stale = device_list
+                    .as_ref()
+                    .is_none_or(|(at, _)| at.elapsed() >= MIC_DEVICE_LIST_INTERVAL);
+                if stale {
+                    let listed = host
+                        .input_devices()
+                        .map_err(|err| err.to_string())
+                        .and_then(|devices| {
+                            devices
+                                .map(|d| d.name().map_err(|err| err.to_string()))
+                                .collect::<std::result::Result<Vec<_>, _>>()
+                        });
+                    match listed {
+                        Ok(devices) => device_list = Some((Instant::now(), devices)),
+                        Err(err) => {
+                            tracing::debug!("mic supervisor: listing input devices failed: {err}");
+                            continue;
+                        }
+                    }
+                }
+                let devices = device_list
+                    .as_ref()
+                    .map(|(_, d)| d.as_slice())
+                    .unwrap_or(&[]);
+                let matched = match_input_device(devices, target).map(str::to_owned);
+                (
+                    matched.is_some(),
+                    matched.is_some() && matched == current_name,
+                    matched,
+                )
+            }
+            None => {
+                let default = host.default_input_device().and_then(|d| d.name().ok());
+                (
+                    default.is_some() || current.is_some(),
+                    default.is_none() || default == current_name,
+                    None,
+                )
+            }
+        };
+
+        let now = clock.now_ms();
+        let opened_at_ms = current.as_ref().map_or(now, |c| c.opened_at_ms);
+        let observation = MicObservation {
+            now_ms: now,
+            stream_open: current.is_some(),
+            errored: current
+                .as_ref()
+                .is_some_and(|c| c.err_flag.load(Ordering::Acquire)),
+            explicit: explicit.is_some(),
+            target_present,
+            current_is_target,
+            // Linux has no per-app microphone switch (a Flatpak portal
+            // permission would show up as an open failure instead).
+            access_denied: false,
+            opened_at_ms,
+            last_delivery_ms: clock
+                .last_delivery_ms()
+                .filter(|at| current.is_some() && *at >= opened_at_ms),
+            last_signal_ms: clock.last_signal_ms(),
+        };
+
+        match policy.decide(&observation) {
+            MicAction::Keep => {}
+            MicAction::Close => {
+                if let Some(stream) = current.take() {
+                    stream.close();
+                }
+                policy.record_close(now);
+                tracing::warn!("selected microphone disconnected; waiting for it to return");
+            }
+            MicAction::Reopen(reason) => {
+                if let Some(stream) = current.take() {
+                    stream.close();
+                }
+                let opened = open_supervised_mic(
+                    reopen_on.as_deref(),
+                    &tx,
+                    &delivered,
+                    &clock,
+                    next_generation,
+                    &error_reported,
+                );
+                next_generation = next_generation.wrapping_add(1);
+                let ok = opened.is_ok();
+                match opened {
+                    Ok(next) => {
+                        if stop.load(Ordering::Acquire) {
+                            next.close();
+                            break 'outer;
+                        }
+                        tracing::info!(reason = reason.as_str(), "Linux mic stream reopened");
+                        current = Some(next);
+                    }
+                    Err(err) => tracing::debug!(
+                        reason = reason.as_str(),
+                        "Linux mic reopen failed (retrying): {err:#}"
+                    ),
+                }
+                policy.record_attempt(reason, ok, clock.now_ms());
+                if let Ok(mut shared) = stats.lock() {
+                    *shared = policy.stats().clone();
+                }
+            }
+        }
+    }
+    if let Some(stream) = current.take() {
+        stream.close();
+    }
+}
+
+/// Result of a short pre-flight microphone test.
+#[derive(Clone, Debug)]
+pub struct MicSignalCheck {
+    pub device_name: String,
+    pub level: f32,
+    pub has_input: bool,
+}
+
+/// Open the mic briefly and report the loudest level heard. A real test: a
+/// muted or dead input reports `has_input: false`.
+pub async fn check_input_signal_with_updates<F>(
+    device_id: Option<&str>,
+    duration: Duration,
+    mut on_level: F,
+) -> Result<MicSignalCheck>
+where
+    F: FnMut(f32) + Send,
+{
+    let requested = device_id.map(str::to_owned);
+    // `MicCapturer` spawns its forwarding task on the current runtime, so it
+    // is built here; ALSA's open is quick (the device is not enumerated for
+    // the default input).
+    let (capturer, mut rx) = MicCapturer::start_with_device(requested.as_deref())?;
+    let device_name = capturer.device_name.clone();
+    let deadline = tokio::time::Instant::now() + duration;
+    let mut max_level = 0.0f32;
+    let mut last_update = tokio::time::Instant::now() - Duration::from_millis(100);
+    loop {
+        tokio::select! {
+            _ = tokio::time::sleep_until(deadline) => break,
+            maybe_chunk = rx.recv() => {
+                let Some(chunk) = maybe_chunk else { break };
+                let level = crate::capture::level::samples_level(&chunk.samples);
+                max_level = max_level.max(level);
+                if last_update.elapsed() >= Duration::from_millis(50) {
+                    on_level(level);
+                    last_update = tokio::time::Instant::now();
+                }
+            }
+        }
+    }
+    if let Err(err) = capturer.stop() {
+        tracing::warn!("mic signal check stop failed: {err:#}");
+    }
+    Ok(MicSignalCheck {
+        device_name,
+        level: max_level,
+        has_input: crate::capture::level::level_has_input(max_level),
+    })
+}
+
+// ===========================================================================
+// System audio: the default sink's monitor through libavdevice `pulse`
+// ===========================================================================
+
+/// PulseAudio's name for the monitor of whatever the default output is.
+/// PipeWire's pulse server resolves it the same way.
+const DEFAULT_MONITOR: &str = "@DEFAULT_MONITOR@";
+/// 20 ms of 48 kHz stereo s16: small enough to keep audio close to video.
+const MONITOR_FRAGMENT_BYTES: u32 = 48_000 / 50 * 2 * 2;
+
+pub struct LoopbackCapturer {
+    stop: Arc<AtomicBool>,
+    done: Option<std::sync::mpsc::Receiver<()>>,
+    pub sample_rate: u32,
+    pub channels: u16,
+}
+
+impl LoopbackCapturer {
+    pub fn start() -> Result<(Self, mpsc::Receiver<AudioChunk>)> {
+        Self::start_from(DEFAULT_MONITOR)
+    }
+
+    /// Record a PulseAudio source by name (`<sink>.monitor` for a sink).
+    pub fn start_from(source: &str) -> Result<(Self, mpsc::Receiver<AudioChunk>)> {
+        crate::encoder::Mp4Encoder::init_global();
+        ffmpeg::device::register_all();
+        let format = ffmpeg::device::input::audio()
+            .find(|f| f.name() == "pulse")
+            .ok_or_else(|| anyhow!("this FFmpeg has no PulseAudio input (libavdevice pulse)"))?;
+        let mut options = ffmpeg::Dictionary::new();
+        options.set("sample_rate", &TARGET_SAMPLE_RATE.to_string());
+        options.set("channels", "2");
+        options.set("fragment_size", &MONITOR_FRAGMENT_BYTES.to_string());
+        // What the sound settings show for this stream.
+        options.set("name", crate::edition::APP_NAME);
+        options.set("stream_name", "System audio");
+        let input = match ffmpeg::format::open_with(source, &format, options) {
+            Ok(ffmpeg::format::context::Context::Input(input)) => input,
+            Ok(_) => bail!("pulse opened as an output"),
+            Err(err) => bail!(
+                "could not record system audio from the sound server ({source}): {err}. \
+                 Is PulseAudio or PipeWire running?"
+            ),
+        };
+        let stream = input
+            .streams()
+            .best(ffmpeg::media::Type::Audio)
+            .ok_or_else(|| anyhow!("system audio input has no audio stream"))?;
+        let stream_index = stream.index();
+        let params = stream.parameters();
+        // SAFETY: reads plain fields of the stream's codec parameters, which
+        // live as long as `input`.
+        let (codec_id, sample_rate, channels) = unsafe {
+            let p = params.as_ptr();
+            (
+                (*p).codec_id,
+                (*p).sample_rate.max(1) as u32,
+                (*p).ch_layout.nb_channels.max(1) as u16,
+            )
+        };
+        if codec_id != ffmpeg::ffi::AVCodecID::AV_CODEC_ID_PCM_S16LE {
+            bail!("system audio arrived as {codec_id:?}, expected 16-bit PCM");
+        }
+
+        let (tx, rx) = mpsc::channel::<AudioChunk>(64);
+        let stop = Arc::new(AtomicBool::new(false));
+        let thread_stop = Arc::clone(&stop);
+        let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+        std::thread::Builder::new()
+            .name("system-audio".into())
+            .spawn(move || {
+                read_monitor(input, stream_index, sample_rate, channels, tx, thread_stop);
+                let _ = done_tx.send(());
+            })
+            .context("spawn system audio thread")?;
+        tracing::info!(
+            source,
+            sample_rate,
+            channels,
+            "Linux system audio capture started"
+        );
+        Ok((
+            Self {
+                stop,
+                done: Some(done_rx),
+                sample_rate,
+                channels,
+            },
+            rx,
+        ))
+    }
+
+    pub fn stop(mut self) -> Result<()> {
+        self.stop.store(true, Ordering::Release);
+        // A fragment arrives every 20 ms; the reader notices within one.
+        if self
+            .done
+            .take()
+            .is_some_and(|done| done.recv_timeout(Duration::from_millis(500)).is_err())
+        {
+            tracing::warn!("system audio reader did not stop in time; it exits on its next read");
+        }
+        tracing::info!("Linux system audio capture stopped");
+        Ok(())
+    }
+}
+
+impl Drop for LoopbackCapturer {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+    }
+}
+
+fn read_monitor(
+    mut input: ffmpeg::format::context::Input,
+    stream_index: usize,
+    sample_rate: u32,
+    channels: u16,
+    tx: mpsc::Sender<AudioChunk>,
+    stop: Arc<AtomicBool>,
+) {
+    let mut chunks: u64 = 0;
+    let mut packet = ffmpeg::Packet::empty();
+    while !stop.load(Ordering::Acquire) {
+        if let Err(err) = packet.read(&mut input) {
+            if !matches!(err, ffmpeg::Error::Other { errno } if errno == libc::EAGAIN) {
+                tracing::warn!("system audio read ended: {err}");
+                break;
+            }
+            continue;
+        }
+        if packet.stream() != stream_index {
+            continue;
+        }
+        let Some(data) = packet.data() else { continue };
+        let captured_at = Instant::now();
+        let samples = s16le_to_f32(data);
+        if samples.is_empty() {
+            continue;
+        }
+        match tx.try_send(AudioChunk {
+            samples,
+            sample_rate,
+            channels,
+            captured_at,
+            generation: 0,
+        }) {
+            Ok(()) => chunks += 1,
+            Err(mpsc::error::TrySendError::Full(_)) => {}
+            Err(mpsc::error::TrySendError::Closed(_)) => break,
+        }
+    }
+    tracing::info!(chunks, "system audio reader finished");
+}
+
+/// Interleaved signed 16-bit little-endian PCM to f32 in -1..1.
+pub fn s16le_to_f32(data: &[u8]) -> Vec<f32> {
+    data.chunks_exact(2)
+        .map(|b| i16::from_le_bytes([b[0], b[1]]) as f32 / 32_768.0)
+        .collect()
+}
+
+// ===========================================================================
+// Shared cpal plumbing
+// ===========================================================================
+
+/// ALSA device names worth offering in the mic picker. ALSA lists every
+/// plugin and every PCM of every card (`front:`, `surround51:`, `dmix:`,
+/// `hw:`...); most are outputs, raw hardware the sound server already holds,
+/// or duplicates. `default` follows the desktop's chosen input, `pulse` and
+/// `pipewire` are the sound servers, and `sysdefault:CARD=...` is each card's
+/// own input.
+pub fn offered_input_device(name: &str) -> bool {
+    matches!(name, "default" | "pulse" | "pipewire") || name.starts_with("sysdefault:")
+}
+
+pub fn list_input_devices() -> Result<Vec<(String, bool)>> {
+    let host = cpal::default_host();
+    let default_name = host
+        .default_input_device()
+        .and_then(|d| d.name().ok())
+        .unwrap_or_default();
+    let mut out: Vec<(String, bool)> = Vec::new();
+    for device in host.input_devices().context("enumerate input devices")? {
+        if let Ok(name) = device.name() {
+            if !offered_input_device(&name) || out.iter().any(|(n, _)| *n == name) {
+                continue;
+            }
+            let is_default = !default_name.is_empty() && name == default_name;
+            out.push((name, is_default));
+        }
+    }
+    // The default first, as the other platforms list it.
+    out.sort_by_key(|(_, is_default)| !is_default);
+    Ok(out)
+}
+
+async fn forward(mut rx: mpsc::UnboundedReceiver<AudioChunk>, tx: mpsc::Sender<AudioChunk>) {
+    while let Some(chunk) = rx.recv().await {
+        if tx.send(chunk).await.is_err() {
+            break;
+        }
+    }
+}
+
+fn pick_input_config(device: &cpal::Device) -> Result<cpal::SupportedStreamConfig> {
+    let mut ranges: Vec<SupportedStreamConfigRange> = device
+        .supported_input_configs()
+        .context("enumerate input configs")?
+        .collect();
+    if ranges.is_empty() {
+        bail!("device exposes no input configs");
+    }
+    ranges.sort_by_key(|range| {
+        let fmt_penalty = if range.sample_format() == SampleFormat::F32 {
+            0
+        } else {
+            10
+        };
+        let chan_penalty = (range.channels() as i32 - TARGET_CHANNELS as i32).abs();
+        let rate_penalty = if range.min_sample_rate().0 <= TARGET_SAMPLE_RATE
+            && range.max_sample_rate().0 >= TARGET_SAMPLE_RATE
+        {
+            0
+        } else {
+            let mid = (range.min_sample_rate().0 + range.max_sample_rate().0) / 2;
+            ((mid as i64) - (TARGET_SAMPLE_RATE as i64)).abs() as i32
+        };
+        fmt_penalty + chan_penalty + rate_penalty
+    });
+    let chosen = ranges.into_iter().next().expect("ranges is not empty");
+    let rate = if chosen.min_sample_rate().0 <= TARGET_SAMPLE_RATE
+        && chosen.max_sample_rate().0 >= TARGET_SAMPLE_RATE
+    {
+        cpal::SampleRate(TARGET_SAMPLE_RATE)
+    } else {
+        chosen.max_sample_rate()
+    };
+    Ok(chosen.with_sample_rate(rate))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_capture_stream<E>(
+    device: &cpal::Device,
+    config: &StreamConfig,
+    sample_format: SampleFormat,
+    tx: mpsc::UnboundedSender<AudioChunk>,
+    stop_flag: Arc<AtomicBool>,
+    delivered: Option<Arc<AtomicU64>>,
+    signal: Option<Arc<crate::capture::mic_reopen::MicSignalClock>>,
+    generation: u32,
+    sample_rate: u32,
+    channels: u16,
+    err_fn: E,
+) -> Result<Stream>
+where
+    E: FnMut(cpal::StreamError) + Send + 'static,
+{
+    macro_rules! build_typed {
+        ($t:ty) => {{
+            let tx = tx.clone();
+            let stop_flag = stop_flag.clone();
+            let delivered = delivered.clone();
+            let signal = signal.clone();
+            device
+                .build_input_stream(
+                    config,
+                    move |data: &[$t], _info: &cpal::InputCallbackInfo| {
+                        if stop_flag.load(Ordering::Acquire) {
+                            return;
+                        }
+                        let captured_at = Instant::now();
+                        let samples: Vec<f32> = data.iter().map(|s| f32::from_sample(*s)).collect();
+                        if let Some(signal) = signal.as_ref() {
+                            signal.note(&samples);
+                        }
+                        let _ = tx.send(AudioChunk {
+                            samples,
+                            sample_rate,
+                            channels,
+                            captured_at,
+                            generation,
+                        });
+                        if let Some(delivered) = delivered.as_ref() {
+                            delivered.fetch_add(1, Ordering::Relaxed);
+                        }
+                    },
+                    err_fn,
+                    None,
+                )
+                .context("build_input_stream")?
+        }};
+    }
+    let stream = match sample_format {
+        SampleFormat::F32 => build_typed!(f32),
+        SampleFormat::I16 => build_typed!(i16),
+        SampleFormat::U16 => build_typed!(u16),
+        SampleFormat::I32 => build_typed!(i32),
+        SampleFormat::U8 => build_typed!(u8),
+        other => bail!("unsupported cpal sample format: {other:?}"),
+    };
+    Ok(stream)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wayland_sessions_are_refused_even_with_xwayland() {
+        assert_eq!(backend_for("wayland", true, true), Backend::Wayland);
+        assert_eq!(backend_for("x11", true, false), Backend::X11);
+        // A TTY or SSH session with an X server (Xvfb, forwarding) records.
+        assert_eq!(backend_for("tty", true, false), Backend::X11);
+        assert_eq!(backend_for("", true, false), Backend::X11);
+        assert_eq!(backend_for("", false, true), Backend::Wayland);
+        assert_eq!(backend_for("", false, false), Backend::NoDisplay);
+    }
+
+    #[test]
+    fn unsupported_backends_say_what_to_do() {
+        assert_eq!(unsupported_reason(Backend::X11), None);
+        let wayland = unsupported_reason(Backend::Wayland).unwrap();
+        assert!(wayland.contains("Wayland") && wayland.contains("X11"));
+        let none = unsupported_reason(Backend::NoDisplay).unwrap();
+        assert!(none.contains("DISPLAY"));
+        for reason in [wayland, none] {
+            assert!(!reason.contains("not supported on Linux yet"));
+        }
+    }
+
+    #[test]
+    fn an_area_is_local_to_its_display_and_clamped_even() {
+        // Second display at x=1920.
+        let display = (1920, 0, 1280, 1024);
+        assert_eq!(
+            area_rect(display, 100.0, 50.0, 641.0, 481.0),
+            Rect {
+                x: 2020,
+                y: 50,
+                width: 640,
+                height: 480
+            }
+        );
+        // Hanging off the right/bottom edge: clamped into the display.
+        assert_eq!(
+            area_rect(display, 1200.0, 1000.0, 500.0, 500.0),
+            Rect {
+                x: 3120,
+                y: 1000,
+                width: 80,
+                height: 24
+            }
+        );
+        // Negative origin clamps to the display's corner.
+        assert_eq!(
+            area_rect((0, 0, 1920, 1080), -10.0, -10.0, 100.0, 100.0),
+            Rect {
+                x: 0,
+                y: 0,
+                width: 100,
+                height: 100
+            }
+        );
+    }
+
+    #[test]
+    fn only_the_on_screen_part_of_a_rect_is_read() {
+        let rect = Rect {
+            x: -100,
+            y: 50,
+            width: 400,
+            height: 300,
+        };
+        let (part, ox, oy) = visible_part(rect, 1920, 1080).unwrap();
+        assert_eq!(
+            part,
+            Rect {
+                x: 0,
+                y: 50,
+                width: 300,
+                height: 300
+            }
+        );
+        assert_eq!((ox, oy), (100, 0));
+        let inside = Rect {
+            x: 10,
+            y: 10,
+            width: 20,
+            height: 20,
+        };
+        assert_eq!(visible_part(inside, 1920, 1080), Some((inside, 0, 0)));
+        assert_eq!(
+            visible_part(
+                Rect {
+                    x: 2000,
+                    y: 0,
+                    width: 10,
+                    height: 10
+                },
+                1920,
+                1080
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn a_resized_window_fits_inside_the_frame_with_bars() {
+        // Twice as wide: full width, bars top and bottom.
+        assert_eq!(fit_inside(800, 300, 400, 300), (0, 75, 400, 150));
+        // Same shape, smaller: scaled up to fill.
+        assert_eq!(fit_inside(200, 150, 400, 300), (0, 0, 400, 300));
+        // Taller: bars left and right.
+        assert_eq!(fit_inside(300, 600, 400, 300), (125, 0, 150, 300));
+    }
+
+    #[test]
+    fn the_cursor_is_drawn_at_its_hotspot_with_alpha() {
+        // 4x4 grey frame at root (10, 10); a 2x2 cursor, hotspot (1, 1), at
+        // root (12, 12): its top-left lands on frame pixel (1, 1).
+        let mut frame = vec![100u8; 4 * 4 * 4];
+        let opaque_red = 0xff_ff_00_00u32;
+        let half_white = 0x80_80_80_80u32; // premultiplied 50% white
+        let transparent = 0u32;
+        composite_cursor(
+            &mut frame,
+            4,
+            4,
+            (10, 10),
+            (12, 12),
+            (1, 1),
+            2,
+            2,
+            &[opaque_red, half_white, transparent, opaque_red],
+        );
+        let px = |x: usize, y: usize| &frame[(y * 4 + x) * 4..(y * 4 + x) * 4 + 3];
+        assert_eq!(px(1, 1), &[0, 0, 255], "opaque red over grey is red (BGR)");
+        assert_eq!(px(2, 1), &[178, 178, 178], "50% white over 100 grey");
+        assert_eq!(px(1, 2), &[100, 100, 100], "transparent leaves the frame");
+        assert_eq!(px(2, 2), &[0, 0, 255]);
+        assert_eq!(px(0, 0), &[100, 100, 100]);
+    }
+
+    #[test]
+    fn a_cursor_partly_off_the_frame_is_clipped() {
+        let mut frame = vec![0u8; 2 * 2 * 4];
+        composite_cursor(
+            &mut frame,
+            2,
+            2,
+            (0, 0),
+            (0, 0),
+            (1, 1),
+            3,
+            3,
+            &[0xffff_ffff; 9],
+        );
+        assert!(frame.iter().all(|&b| b == 255));
+    }
+
+    #[test]
+    fn s16_pcm_converts_to_unit_floats() {
+        let pcm = [0x00, 0x80, 0x00, 0x00, 0xff, 0x7f];
+        let f = s16le_to_f32(&pcm);
+        assert_eq!(f[0], -1.0);
+        assert_eq!(f[1], 0.0);
+        assert!((f[2] - 0.99997).abs() < 1e-4);
+    }
+
+    #[test]
+    fn the_mic_picker_offers_inputs_not_every_alsa_pcm() {
+        for name in ["default", "pulse", "pipewire", "sysdefault:CARD=PCH"] {
+            assert!(offered_input_device(name), "{name}");
+        }
+        for name in [
+            "hw:CARD=PCH,DEV=0",
+            "plughw:CARD=PCH,DEV=0",
+            "front:CARD=PCH,DEV=0",
+            "dmix:CARD=PCH",
+            "null",
+        ] {
+            assert!(!offered_input_device(name), "{name}");
+        }
+    }
+}
+
+/// Run against a real X server and sound server only when
+/// `CLIPY_X11_TEST_DISPLAY` names one; skipped otherwise.
+#[cfg(test)]
+mod live_tests {
+    use super::*;
+
+    fn live_display() -> Option<String> {
+        let display = std::env::var("CLIPY_X11_TEST_DISPLAY").ok()?;
+        std::env::set_var("DISPLAY", &display);
+        Some(display)
+    }
+
+    #[tokio::test]
+    async fn captures_the_primary_display_at_the_requested_rate() {
+        if live_display().is_none() {
+            return;
+        }
+        let (capturer, mut handles) = ScreenCapturer::start(30, None, None).await.expect("start");
+        assert!(handles.width >= 2 && handles.height >= 2);
+        let deadline = Instant::now() + Duration::from_secs(1);
+        let mut frames = 0;
+        while Instant::now() < deadline {
+            if let Ok(Some(frame)) =
+                tokio::time::timeout(Duration::from_millis(200), handles.video_rx.recv()).await
+            {
+                assert_eq!(frame.bgra.len(), (frame.width * frame.height * 4) as usize);
+                frames += 1;
+            }
+        }
+        capturer.stop().await.unwrap();
+        // ~30 in a second; allow for a loaded machine.
+        assert!(frames >= 20, "only {frames} frames in a second");
+    }
+
+    /// The default ALSA input (PulseAudio/PipeWire) delivers audio at its
+    /// real rate: the samples received match the time elapsed.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_default_mic_delivers_audio_in_real_time() {
+        if live_display().is_none() || std::env::var_os("CLIPY_TEST_MIC").is_none() {
+            return;
+        }
+        let (mic, mut rx) = MicCapturer::start().expect("open the default mic");
+        let started = Instant::now();
+        let mut frames = 0usize;
+        let mut chunks = 0;
+        let mut peak = 0.0f32;
+        let mut rate = 0;
+        // Timed from the first buffer: opening the stream has its own delay.
+        let mut first: Option<(Instant, usize)> = None;
+        while started.elapsed() < Duration::from_secs(3) {
+            if let Ok(Some(c)) = tokio::time::timeout(Duration::from_millis(500), rx.recv()).await {
+                let len = c.samples.len() / c.channels as usize;
+                first.get_or_insert((c.captured_at, len));
+                frames += len;
+                rate = c.sample_rate;
+                peak = c.samples.iter().fold(peak, |p, s| p.max(s.abs()));
+                chunks += 1;
+            }
+        }
+        let (first_at, first_len) = first.expect("no mic audio at all");
+        let elapsed = first_at.elapsed().as_secs_f64();
+        mic.stop().unwrap();
+        let seconds = (frames - first_len) as f64 / rate.max(1) as f64;
+        eprintln!("{chunks} chunks, {seconds:.2} s of audio in {elapsed:.2} s, peak {peak}");
+        assert!(
+            (seconds - elapsed).abs() < 0.25,
+            "{seconds:.2} s of audio in {elapsed:.2} s"
+        );
+        assert!(peak > 0.01, "the mic is silent");
+    }
+
+    #[tokio::test]
+    async fn a_closed_window_is_refused_before_the_countdown() {
+        if live_display().is_none() {
+            return;
+        }
+        let err = check_source_available(Some(&CaptureSourceDto::Window { id: 0x7fff_fff0 }))
+            .expect_err("no such window");
+        assert_eq!(
+            crate::capture::failure::of(&err).map(|f| f.reason),
+            Some("source_gone")
+        );
+    }
+}

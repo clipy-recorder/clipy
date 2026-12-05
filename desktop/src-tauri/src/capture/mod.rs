@@ -1,15 +1,24 @@
 //! Screen + audio capture facade. Platforms:
 //!   * macOS — ScreenCaptureKit (`macos`) + cpal mic (`audio`)
 //!   * Windows — Windows Graphics Capture API + WASAPI loopback (`windows`)
+//!   * Linux — X11 (XShm) + cpal/ALSA mic + PulseAudio/PipeWire monitor
+//!     (`linux`); a Wayland session is refused until its backend lands
 
 #![allow(dead_code)]
 
 /// Reject before asking for consent, opening devices or creating a take.
 pub(crate) fn ensure_supported() -> Result<(), String> {
-    if cfg!(any(target_os = "macos", target_os = "windows")) {
-        Ok(())
-    } else {
-        Err(crate::unsupported_on_this_platform("Capture"))
+    #[cfg(target_os = "linux")]
+    {
+        linux::ensure_supported()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        if cfg!(any(target_os = "macos", target_os = "windows")) {
+            Ok(())
+        } else {
+            Err(crate::unsupported_on_this_platform("Capture"))
+        }
     }
 }
 
@@ -46,6 +55,20 @@ pub mod windows_camera;
 
 #[cfg(target_os = "windows")]
 pub mod windows_camera_effects;
+
+#[cfg(target_os = "linux")]
+pub mod linux;
+
+/// The backend `recording.rs` drives on Windows and Linux: both expose the
+/// same `ScreenCapturer` / `MicSupervisor` / `LoopbackCapturer` surface, so
+/// one recording pump serves both.
+#[cfg(target_os = "linux")]
+pub use self::linux as platform;
+#[cfg(target_os = "windows")]
+pub use self::windows as platform;
+
+#[cfg(target_os = "linux")]
+pub mod linux_camera;
 
 #[cfg(target_os = "linux")]
 pub mod linux_wayland;

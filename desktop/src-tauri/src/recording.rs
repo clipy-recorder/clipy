@@ -26,7 +26,7 @@ use crate::types::{
     SourceHighlightRectDto, StudioRecordingDto, VideoOptionsDto, WebcamCaptureDto,
     EVENT_COUNTDOWN_TICK, EVENT_RECORDING_AUDIO_WARNING, EVENT_RECORDING_STATE_CHANGED,
 };
-#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 use crate::types::{EVENT_SHARE_LINK_READY, EVENT_STUDIO_RECORDING_UPDATED};
 
 // A 1080p H.264 desktop recording at the current 6 Mbps target plus audio
@@ -52,6 +52,9 @@ const SCREEN_CHARM_MICROPHONE_FILE_NAME: &str = "microphone.wav";
 const SCREEN_CHARM_MICROPHONE_ENHANCED_FILE_NAME: &str = "microphone_enhanced.wav";
 const SCREEN_CHARM_SYSTEM_AUDIO_FILE_NAME: &str = "system_audio.wav";
 const MIC_SILENCE_WARNING_MS: u64 = 5_000;
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+const LINUX_MIC_NOT_STARTED: &str = "Microphone could not be started. Check that a microphone \
+     is connected and not muted in your sound settings, or choose another input.";
 const MIC_CAPTURE_UNAVAILABLE: &str =
     "Microphone unavailable. Turn Microphone off to record without it.";
 /// How much limiter gain the mix recovers per drained audio block (80 ms), so a
@@ -119,6 +122,42 @@ fn show_region_highlight<R: Runtime>(app: &AppHandle<R>, origin: (i32, i32), cro
     let _ = window.set_always_on_top(true);
     let _ = crate::cursor_track::set_ignore_cursor_events(&window, true);
     crate::commands::exclude_window_from_capture(&window);
+    let _ = app.emit_to(
+        "source-highlight",
+        crate::commands::EVENT_SOURCE_HIGHLIGHT_STYLE,
+        "recording",
+    );
+    crate::commands::REGION_FRAME_ACTIVE.store(true, std::sync::atomic::Ordering::SeqCst);
+    let _ = window.show();
+}
+
+/// Linux (X11) counterpart. Root-window pixels are physical pixels, so the
+/// frame is placed as on Windows. X11 cannot keep a window out of a capture;
+/// the 8 px expansion keeps the stroke outside the recorded rectangle, so it
+/// is not in the take either way. Shown only under a compositing manager:
+/// without one the window's transparent middle is drawn opaque and would
+/// cover the very region being recorded.
+#[cfg(target_os = "linux")]
+fn show_region_highlight<R: Runtime>(app: &AppHandle<R>, origin: (i32, i32), crop: WinCropRect) {
+    use tauri::{Manager, PhysicalPosition, PhysicalSize};
+
+    if !crate::capture::linux::compositor_running() {
+        return;
+    }
+    let Some(window) = app.get_webview_window("source-highlight") else {
+        return;
+    };
+    let scale = window.scale_factor().unwrap_or(1.0);
+    let inset = (8.0 * scale).round() as i32;
+    let width = crop.width as i32 + inset * 2;
+    let height = crop.height as i32 + inset * 2;
+    if width < 2 || height < 2 {
+        return;
+    }
+    let _ = window.set_position(PhysicalPosition::new(origin.0 - inset, origin.1 - inset));
+    let _ = window.set_size(PhysicalSize::new(width as u32, height as u32));
+    let _ = window.set_always_on_top(true);
+    let _ = crate::cursor_track::set_ignore_cursor_events(&window, true);
     let _ = app.emit_to(
         "source-highlight",
         crate::commands::EVENT_SOURCE_HIGHLIGHT_STYLE,
@@ -215,27 +254,27 @@ use crate::upload::UploaderHandle;
 // Windows path mirrors the same lifecycle shape: WGC for video, cpal for
 // mic, cpal-loopback for system audio, all fed into the cross-platform
 // `Mp4Encoder`. `recording.rs::start_capture` has a Windows variant below.
-#[cfg(any(target_os = "windows", target_os = "macos"))]
+#[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
 use crate::capture::failure::CaptureFailure;
-#[cfg(target_os = "windows")]
-use crate::capture::windows::{
+#[cfg(any(target_os = "windows", target_os = "linux"))]
+use crate::capture::platform::{
     AudioChunk as WinAudioChunk, CropRect as WinCropRect, LoopbackCapturer as WinLoopbackCapturer,
     MicSupervisor as WinMicSupervisor, ScreenCaptureHandles as WinScreenCaptureHandles,
     ScreenCapturer as WinScreenCapturer, VideoFrame as WinVideoFrame,
 };
-#[cfg(any(target_os = "macos", target_os = "windows", test))]
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux", test))]
 use crate::encoder::SAMPLE_RATE;
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 use crate::encoder::{Config as EncoderConfig, Mp4Encoder, AUDIO_CHANNELS, VIDEO_TIME_BASE};
 use crate::upload::StreamingUploader;
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 use crate::upload::UploaderHandle;
 
 /// Live counters the capture pump updates and the start path reads: source
 /// video frames that reached the encoder, and when the last one did. The
 /// Mac first-frame guard waits on the count, and both pumps report it in the
 /// recording diagnostics (see `capture_health::CaptureHealthReport`).
-#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 struct CaptureCounters {
     started_at: Instant,
     source_video_frames: std::sync::atomic::AtomicU64,
@@ -246,7 +285,7 @@ struct CaptureCounters {
     rejected_source_frames: std::sync::atomic::AtomicU64,
 }
 
-#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 impl CaptureCounters {
     fn new(started_at: Instant) -> Self {
         Self {
@@ -550,7 +589,7 @@ struct ActiveRecording {
 
     /// Streaming uploader tailing the file. `finish()`d on stop,
     /// `abort()`d on cancel.
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
     uploader: Option<UploaderHandle>,
 
     #[cfg(target_os = "macos")]
@@ -561,11 +600,11 @@ struct ActiveRecording {
     // Windows lifecycle handles. Same shape as the macOS trio above; the
     // pump task drains the channels these own and the stop/cancel paths
     // halt them in the same order.
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
     win_screen: Option<WinScreenCapturer>,
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
     win_mic: Option<WinMicSupervisor>,
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
     win_loopback: Option<WinLoopbackCapturer>,
 }
 
@@ -857,8 +896,8 @@ impl RecordingController {
         }
         let capture_source = stamp_window_capture(capture_source, source.as_ref(), window_only);
 
-        #[cfg(target_os = "windows")]
-        if let Err(err) = crate::capture::windows::check_source_available(source.as_ref()) {
+        #[cfg(any(target_os = "windows", target_os = "linux"))]
+        if let Err(err) = crate::capture::platform::check_source_available(source.as_ref()) {
             if mode != crate::types::RecordingMode::Local {
                 let (event, reason) = crate::telemetry::classify(&err, "capture_unavailable");
                 let error_name = crate::capture::failure::of(&err)
@@ -1041,9 +1080,9 @@ impl RecordingController {
         let stopped_at = Instant::now();
         #[cfg(target_os = "macos")]
         let mic_capture_started = active.mic.is_some();
-        #[cfg(target_os = "windows")]
+        #[cfg(any(target_os = "windows", target_os = "linux"))]
         let mic_capture_started = active.win_mic.is_some();
-        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
         let mic_capture_started = false;
         // Pause-excluded elapsed for the duration fallback (probing the
         // finalized MP4 is preferred; this is the no-probe path).
@@ -1097,7 +1136,7 @@ impl RecordingController {
             // SCK teardown, so it never outlives the recording on screen.
             hide_region_highlight(app);
         }
-        #[cfg(target_os = "windows")]
+        #[cfg(any(target_os = "windows", target_os = "linux"))]
         {
             // Stop screen first so the pump's video loop drains the
             // remaining frames in the channel before being shut down.
@@ -1184,13 +1223,18 @@ impl RecordingController {
                 || (active.pause.unmuted_mic_ms() >= MIC_SILENCE_WARNING_MS
                     && !active.pause.had_mic_signal()));
         if mic_input_missing {
-            let message = crate::i18n::t(if mic_capture_started {
-                "notifications.micSilent"
-            } else if cfg!(target_os = "windows") {
-                "notifications.micNotStartedWindows"
+            let message = if cfg!(target_os = "linux") && !mic_capture_started {
+                // The catalog only has macOS and Windows wording for this.
+                LINUX_MIC_NOT_STARTED.to_string()
             } else {
-                "notifications.micNotStartedMac"
-            });
+                crate::i18n::t(if mic_capture_started {
+                    "notifications.micSilent"
+                } else if cfg!(target_os = "windows") {
+                    "notifications.micNotStartedWindows"
+                } else {
+                    "notifications.micNotStartedMac"
+                })
+            };
             tracing::warn!(recording_id = %recording_id, "recording finished without microphone input");
             let _ = app.emit(
                 EVENT_RECORDING_AUDIO_WARNING,
@@ -1266,11 +1310,11 @@ impl RecordingController {
         // Finish the streaming upload: the tail task has been shipping
         // bytes throughout. `finish()` drains anything left, runs the
         // server-side /finalize + /complete, and resolves to the share link.
-        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
         let mut instant_upload_error = None;
-        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
         let mut instant_upload_cancelled = false;
-        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
         {
             let mode = active.mode;
             match mode {
@@ -1388,7 +1432,7 @@ impl RecordingController {
 
         self.set_phase(app, RecordingPhase::Idle, None);
 
-        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
         if let Some(error) = instant_upload_error {
             // Keep the cancellation typed so callers can tell a user's own
             // cancel from a failure (the message text is unchanged).
@@ -1686,7 +1730,7 @@ impl RecordingController {
                     let _ = screen.stop().await;
                 }
             }
-            #[cfg(target_os = "windows")]
+            #[cfg(any(target_os = "windows", target_os = "linux"))]
             {
                 if let Some(screen) = active.win_screen.take() {
                     let _ = screen.stop().await;
@@ -1704,7 +1748,7 @@ impl RecordingController {
             if let Some(task) = active.pump_task.take() {
                 let _ = task.await;
             }
-            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
             if let Some(uploader) = active.uploader.take() {
                 let handle = (uploader.abort)();
                 let _ = handle.await;
@@ -5182,7 +5226,7 @@ async fn start_capture<R: Runtime>(
     Ok(())
 }
 
-#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 fn is_local_api_base(api_base: &str) -> bool {
     url::Url::parse(api_base)
         .ok()
@@ -6446,7 +6490,11 @@ fn validate_mix_frame(frame: &ffmpeg::frame::Audio) -> Result<()> {
     Ok(())
 }
 
-#[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
+#[cfg(all(
+    not(target_os = "macos"),
+    not(target_os = "windows"),
+    not(target_os = "linux")
+))]
 async fn start_capture<R: Runtime>(
     _app: &AppHandle<R>,
     _api_base: &str,
@@ -6524,7 +6572,44 @@ fn windows_mic_error_code(err: &anyhow::Error) -> &'static str {
     }
 }
 
-#[cfg(target_os = "windows")]
+// Linux wording of the Windows mic warnings above, under the same names so
+// the shared pump below reads one identifier on both. English for now: the
+// message catalog has no Linux sentences yet, so these show untranslated.
+#[cfg(target_os = "linux")]
+const WINDOWS_MIC_START_FAILED: &str = "Clipy could not start your microphone, so this \
+     recording has no mic audio. Check that a microphone is connected and not muted in your \
+     sound settings, or choose another microphone.";
+#[cfg(target_os = "linux")]
+const WINDOWS_MIC_SILENT: &str = "No microphone input detected. Check that your mic is not \
+     muted in your sound settings, or choose another input.";
+#[cfg(target_os = "linux")]
+const WINDOWS_MIC_STOPPED: &str = "No microphone input detected. Your mic stopped sending \
+     audio. Check that it is connected, or choose another input.";
+
+#[cfg(target_os = "linux")]
+fn windows_mic_silence_message(
+    reason: crate::capture::mic_silence::MicSilenceReason,
+) -> &'static str {
+    match reason {
+        crate::capture::mic_silence::MicSilenceReason::DigitalSilence => WINDOWS_MIC_SILENT,
+        crate::capture::mic_silence::MicSilenceReason::NoChunks => WINDOWS_MIC_STOPPED,
+    }
+}
+
+/// A short, PII-free reason the Linux mic did not start, for diagnostics.
+#[cfg(target_os = "linux")]
+fn windows_mic_error_code(err: &anyhow::Error) -> &'static str {
+    let message = format!("{err:#}");
+    if message.contains("requested mic device not found") {
+        "device_not_found"
+    } else if message.contains("no default input device") {
+        "no_input_device"
+    } else {
+        "start_failed"
+    }
+}
+
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 async fn start_capture<R: Runtime>(
     app: &AppHandle<R>,
     api_base: &str,
@@ -6544,6 +6629,7 @@ async fn start_capture<R: Runtime>(
 
     // Camera-only records the camera itself, not the screen.
     let (screen, handles) = match source {
+        #[cfg(target_os = "windows")]
         Some(CaptureSourceDto::Camera { device_id }) => {
             crate::capture::windows_camera::start(app, device_id, video.max_height)
                 .await
@@ -6553,6 +6639,22 @@ async fn start_capture<R: Runtime>(
                         e.context("start Windows camera capture"),
                     )
                 })?
+        }
+        #[cfg(target_os = "linux")]
+        Some(CaptureSourceDto::Camera { device_id }) => {
+            let (camera, camera_handles) =
+                start_linux_camera::<_, WinVideoFrame>(app, device_id, video).await?;
+            (
+                WinScreenCapturer::from_stop(camera.into_stop()),
+                WinScreenCaptureHandles {
+                    video_rx: camera_handles.video_rx,
+                    width: camera_handles.width,
+                    height: camera_handles.height,
+                    crop: None,
+                    capture: None,
+                    started_at: camera_handles.started_at,
+                },
+            )
         }
         _ => WinScreenCapturer::start(FPS, source, video.max_height)
             .await
@@ -7226,16 +7328,20 @@ async fn start_capture<R: Runtime>(
     // The take is running without the microphone the user asked for: say so
     // now, not only at Stop.
     if mic_error.is_some() {
+        #[cfg(target_os = "windows")]
+        let mic_start_failed = crate::i18n::t("notifications.windowsMicStartFailed");
+        #[cfg(target_os = "linux")]
+        let mic_start_failed = WINDOWS_MIC_START_FAILED.to_string();
         let _ = app.emit(
             EVENT_RECORDING_AUDIO_WARNING,
-            serde_json::json!({ "message": crate::i18n::t("notifications.windowsMicStartFailed") }),
+            serde_json::json!({ "message": mic_start_failed }),
         );
         use tauri_plugin_notification::NotificationExt;
         let _ = app
             .notification()
             .builder()
             .title(crate::edition::APP_NAME)
-            .body(crate::i18n::t("notifications.windowsMicStartFailed"))
+            .body(mic_start_failed)
             .show();
     }
 
@@ -7262,6 +7368,20 @@ async fn start_capture<R: Runtime>(
             .unwrap_or((c.x as i32, c.y as i32));
         show_region_highlight(app, origin, c);
     }
+    #[cfg(target_os = "linux")]
+    if let (Some(v), Some(CaptureSourceDto::Area { .. })) = (cursor_capture.as_ref(), source) {
+        let origin = (
+            v.screen_x.unwrap_or(v.x).round() as i32,
+            v.screen_y.unwrap_or(v.y).round() as i32,
+        );
+        let region = WinCropRect {
+            x: 0,
+            y: 0,
+            width: v.width.round() as u32,
+            height: v.height.round() as u32,
+        };
+        show_region_highlight(app, origin, region);
+    }
 
     let Some(cursor_capture) = cursor_capture else {
         crate::commands::teardown_cursor_trail_overlay(app);
@@ -7282,6 +7402,15 @@ async fn start_capture<R: Runtime>(
         }
     }
 
+    // X11 without a compositing manager has no translucent windows: the
+    // Flare layer would be drawn as an opaque sheet over the captured area,
+    // and recorded. Leave it off there.
+    #[cfg(target_os = "linux")]
+    if !crate::capture::linux::compositor_running() {
+        crate::commands::teardown_cursor_trail_overlay(app);
+        return Ok(());
+    }
+
     // Flare, as on macOS. The overlay covers the captured area on the virtual
     // desktop, in the same physical pixels the cursor is read in.
     if mode != crate::types::RecordingMode::Studio {
@@ -7300,7 +7429,7 @@ async fn start_capture<R: Runtime>(
 
 /// The captured area on the virtual desktop, in physical pixels. The
 /// viewport's `x`/`y` are local to its display; `screen_*` carry the origin.
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 fn win_screen_rect_from_capture_viewport(
     capture: crate::cursor_track::CaptureViewport,
 ) -> SourceHighlightRectDto {
@@ -7322,7 +7451,7 @@ fn win_screen_rect_from_capture_viewport(
 /// size) and the encoder's converter only changes pixel format, so without
 /// this nothing resizes. Context is cached and rebuilt when the input size
 /// changes (resolution/DPI change mid-recording).
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 struct WinVideoScaler {
     ctx: Option<ffmpeg::software::scaling::Context>,
     src: (u32, u32),
@@ -7335,10 +7464,10 @@ struct WinVideoScaler {
 // concurrently — the same property `Mp4Encoder` relies on above. The scaler is
 // constructed inside the pump task, is owned solely by it, and every call goes
 // through `&mut self` from that one task; no handle escapes.
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 unsafe impl Send for WinVideoScaler {}
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 impl WinVideoScaler {
     fn new(dst_w: u32, dst_h: u32) -> Self {
         Self {
@@ -7396,7 +7525,7 @@ impl WinVideoScaler {
 /// `unpaused_offset`). A pause before the anchor frame (a still screen sends
 /// no frame) is not on the timeline, so it is not subtracted. Callers drop
 /// samples captured inside a pause first.
-#[cfg(any(target_os = "windows", test))]
+#[cfg(any(target_os = "windows", target_os = "linux", test))]
 fn win_timeline_offset(pause: &PauseState, anchor: Instant, at: Instant) -> Duration {
     let paused = pause
         .paused_before(at)
@@ -7521,7 +7650,7 @@ mod pause_window_tests {
 /// newest setup frame is the screen as it still is, so it starts the take now.
 /// None while paused or when setup produced no frame; the pump then waits for
 /// the next frame as before.
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 fn first_frame_from_setup(
     frame: Option<WinVideoFrame>,
     now: Instant,
@@ -7536,9 +7665,38 @@ fn first_frame_from_setup(
     })
 }
 
+/// The Linux camera start site: a camera-only take records the camera, not
+/// the screen. The Linux pump calls this where the Windows pump calls
+/// `windows_camera::start` (`Some(CaptureSourceDto::Camera { device_id })`),
+/// with its own frame type as `V`, and wraps the capturer with
+/// `CameraCapturer::into_stop`. The handles carry `video_rx`, `width`,
+/// `height` and `started_at`; a camera has no crop and no screen viewport.
+#[cfg(target_os = "linux")]
+async fn start_linux_camera<R, V>(
+    app: &AppHandle<R>,
+    device_id: &str,
+    video: &VideoOptionsDto,
+) -> Result<(
+    crate::capture::linux_camera::CameraCapturer,
+    crate::capture::linux_camera::CameraHandles<V>,
+)>
+where
+    R: Runtime,
+    V: From<crate::capture::linux_camera::BgraFrame> + Send + 'static,
+{
+    crate::capture::linux_camera::start(app, device_id, video.max_height)
+        .await
+        .map_err(|e| {
+            crate::capture::failure::CaptureFailure::tag(
+                "camera_start_failed",
+                e.context("start Linux camera capture"),
+            )
+        })
+}
+
 /// Convert a WGC BGRA frame into an `ffmpeg::frame::Video` with the
 /// encoder's PTS arithmetic applied, then queue it.
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 fn queue_win_video(
     encoder: &mut Mp4Encoder,
     scaler: &mut WinVideoScaler,
@@ -7617,13 +7775,13 @@ fn queue_win_video(
 /// It also cannot clip: macOS has a peak limiter downstream as its safety
 /// ceiling and Windows does not, so the applied gain is additionally capped at
 /// whatever keeps this block's peak below full scale.
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 struct WinMicAgc {
     gain: f32,
     peak_gain: f32,
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 impl WinMicAgc {
     fn new() -> Self {
         Self {
@@ -7696,7 +7854,7 @@ impl WinMicAgc {
 /// overlapped (summing on top of existing audio) or left silence gaps. A
 /// soundcard stream is contiguous, so wall clock is used only to anchor the
 /// lane; each chunk then appends at `cursor`. Gross drift triggers a resync.
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 struct WinAudioLane {
     cursor: Option<i64>,
     label: &'static str,
@@ -7718,7 +7876,7 @@ struct WinAudioLane {
 /// `SAMPLE_RATE`. Not Windows-gated in test builds so the macOS
 /// `cargo test` in Desktop Check exercises it; only `queue_win_audio`
 /// uses it in a shipped build.
-#[cfg(any(target_os = "windows", test))]
+#[cfg(any(target_os = "windows", target_os = "linux", test))]
 struct LaneRateConverter {
     label: &'static str,
     /// Rebuilt when the device's rate changes (the cpal supervisor can
@@ -7734,13 +7892,13 @@ struct LaneRateConverter {
 /// `SAMPLE_RATE`. Same swresample approach as the macOS `MicResampler`;
 /// kept per lane so the filter history carries across callbacks and the
 /// output is continuous.
-#[cfg(any(target_os = "windows", test))]
+#[cfg(any(target_os = "windows", target_os = "linux", test))]
 struct WinLaneResampler {
     context: ffmpeg::software::resampling::Context,
     source_rate: u32,
 }
 
-#[cfg(any(target_os = "windows", test))]
+#[cfg(any(target_os = "windows", target_os = "linux", test))]
 impl WinLaneResampler {
     fn new(source_rate: u32) -> Result<Self> {
         let planar = ffmpeg::format::Sample::F32(ffmpeg::format::sample::Type::Planar);
@@ -7794,7 +7952,7 @@ impl WinLaneResampler {
 ///
 /// The two Windows audio sources are NOT the same shape, and treating them
 /// identically is what garbled system audio.
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum LanePolicy {
     /// Continuous device stream (microphone). The device runs at a fixed rate
@@ -7815,7 +7973,7 @@ enum LanePolicy {
 
 /// 250ms at 48kHz. Comfortably larger than callback jitter (sub-millisecond to
 /// a few ms), small enough that a genuine dropout is corrected promptly.
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 const AUDIO_RESYNC_THRESHOLD_SAMPLES: i64 = (SAMPLE_RATE as i64) / 4;
 
 /// 50ms at 48kHz — the point at which a `Gapped` lane treats a jump as real
@@ -7823,10 +7981,10 @@ const AUDIO_RESYNC_THRESHOLD_SAMPLES: i64 = (SAMPLE_RATE as i64) / 4;
 /// a genuine pause in rendering is hundreds of ms. Sitting well above the
 /// first and well below the second keeps ordinary jitter contiguous (no
 /// crackle) while still preserving true silences.
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 const AUDIO_GAP_THRESHOLD_SAMPLES: i64 = (SAMPLE_RATE as i64) / 20;
 
-#[cfg(any(target_os = "windows", test))]
+#[cfg(any(target_os = "windows", target_os = "linux", test))]
 impl LaneRateConverter {
     fn new(label: &'static str) -> Self {
         Self {
@@ -7899,7 +8057,7 @@ impl LaneRateConverter {
 /// stream chunk by chunk. There is no reset: the Windows pump opens one
 /// microphone per recording and never reopens it, so the room it learns
 /// cannot change device mid-take.
-#[cfg(any(target_os = "windows", test))]
+#[cfg(any(target_os = "windows", target_os = "linux", test))]
 struct LaneNoiseFilter {
     /// One per channel, or none when the filter is off.
     denoisers: Option<[crate::denoise::NoiseSuppressor; 2]>,
@@ -7909,7 +8067,7 @@ struct LaneNoiseFilter {
     muted: bool,
 }
 
-#[cfg(any(target_os = "windows", test))]
+#[cfg(any(target_os = "windows", target_os = "linux", test))]
 impl LaneNoiseFilter {
     fn new(enabled: bool) -> Self {
         Self {
@@ -7946,7 +8104,7 @@ impl LaneNoiseFilter {
     }
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 impl WinAudioLane {
     fn new(label: &'static str, policy: LanePolicy) -> Self {
         Self {
@@ -8072,7 +8230,7 @@ impl WinAudioLane {
     }
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 fn queue_win_audio(
     encoder: &mut Mp4Encoder,
     mixer: &mut WinLiveAudioMixer,
@@ -8171,7 +8329,7 @@ fn queue_win_audio(
 /// take a simpler approach because both cpal streams already share the
 /// process's wall clock. Late-arriving samples just overwrite earlier
 /// silence; gaps stay as silence.
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 struct WinLiveAudioMixer {
     /// Buffer of summed samples, planar by channel.
     channels: [std::collections::VecDeque<f32>; 2],
@@ -8195,7 +8353,7 @@ struct WinLiveAudioMixer {
     meeting_tracks: Option<crate::meetings::tracks::MeetingTracks>,
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 impl WinLiveAudioMixer {
     fn new() -> Self {
         Self {
@@ -11155,7 +11313,7 @@ mod windows_mic_warning_tests {
     }
 }
 
-#[cfg(all(test, target_os = "windows"))]
+#[cfg(all(test, any(target_os = "windows", target_os = "linux")))]
 mod still_screen_start_tests {
     use super::{first_frame_from_setup, WinVideoFrame};
     use std::time::{Duration, Instant};
@@ -11233,5 +11391,234 @@ mod take_folder_tests {
         std::fs::create_dir(&dir).unwrap();
         assert_eq!(remove_take_folder_on_error(&dir, Ok(7)).unwrap(), 7);
         assert!(dir.is_dir());
+    }
+}
+
+/// A real take on Linux through the recorder's own pieces: the X11
+/// `ScreenCapturer`, the supervised cpal mic, the PulseAudio monitor, and the
+/// pump's helpers (`first_frame_from_setup`, `queue_win_video`,
+/// `WinMicAgc`, `queue_win_audio`, `WinLiveAudioMixer`) into `Mp4Encoder`, in
+/// the order `start_capture` uses them. Only the Tauri plumbing around the
+/// pump (AppHandle, ticker, uploader) is left out.
+///
+/// Runs only when `CLIPY_X11_TEST_DISPLAY` names an X server and
+/// `CLIPY_CAPTURE_TEST_OUT` a file to write; skipped otherwise. Knobs:
+/// `CLIPY_CAPTURE_TEST_SOURCE` = `display` (default), `display:<id>`,
+/// `window:<xid>` or `area:<display id>:<x>:<y>:<w>:<h>`;
+/// `CLIPY_CAPTURE_TEST_SECONDS` (default 4); `CLIPY_CAPTURE_TEST_MIC=1` and
+/// `CLIPY_CAPTURE_TEST_SYSTEM_AUDIO=1` add the audio sources.
+#[cfg(all(test, target_os = "linux"))]
+mod linux_live_recording_tests {
+    use super::*;
+
+    fn parse_source(spec: &str) -> Option<CaptureSourceDto> {
+        let parts: Vec<&str> = spec.split(':').collect();
+        let num = |s: &str| -> u32 {
+            s.strip_prefix("0x")
+                .map(|h| u32::from_str_radix(h, 16).unwrap())
+                .unwrap_or_else(|| s.parse().unwrap())
+        };
+        match parts.as_slice() {
+            ["display"] | [] => None,
+            ["display", id] => Some(CaptureSourceDto::Display { id: num(id) }),
+            ["window", id] => Some(CaptureSourceDto::Window { id: num(id) }),
+            ["area", d, x, y, w, h] => Some(CaptureSourceDto::Area {
+                display_id: num(d),
+                x: x.parse().unwrap(),
+                y: y.parse().unwrap(),
+                width: w.parse().unwrap(),
+                height: h.parse().unwrap(),
+            }),
+            _ => panic!("bad CLIPY_CAPTURE_TEST_SOURCE {spec}"),
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn records_a_take_through_the_linux_pipeline() {
+        let (Ok(display), Ok(out)) = (
+            std::env::var("CLIPY_X11_TEST_DISPLAY"),
+            std::env::var("CLIPY_CAPTURE_TEST_OUT"),
+        ) else {
+            return;
+        };
+        std::env::set_var("DISPLAY", display);
+        let source = parse_source(
+            &std::env::var("CLIPY_CAPTURE_TEST_SOURCE").unwrap_or_else(|_| "display".into()),
+        );
+        let seconds: f64 = std::env::var("CLIPY_CAPTURE_TEST_SECONDS")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(4.0);
+        let include_mic = std::env::var("CLIPY_CAPTURE_TEST_MIC").is_ok_and(|v| v == "1");
+        let include_system =
+            std::env::var("CLIPY_CAPTURE_TEST_SYSTEM_AUDIO").is_ok_and(|v| v == "1");
+        let path = std::path::PathBuf::from(out);
+        const FPS: u32 = 30;
+
+        crate::capture::platform::check_source_available(source.as_ref()).expect("source");
+        let (screen, handles) = WinScreenCapturer::start(FPS, source.as_ref(), None)
+            .await
+            .expect("start screen capture");
+        let WinScreenCaptureHandles {
+            mut video_rx,
+            width,
+            height,
+            crop,
+            capture,
+            started_at: _,
+        } = handles;
+        eprintln!("capture {width}x{height}, viewport {capture:?}");
+
+        let (mic, mut mic_rx) = if include_mic {
+            let (m, rx, err) = tokio::task::spawn_blocking(|| WinMicSupervisor::start(None))
+                .await
+                .unwrap()
+                .expect("mic supervisor");
+            assert!(err.is_none(), "mic open failed: {err:?}");
+            (Some(m), Some(rx))
+        } else {
+            (None, None)
+        };
+        let (loopback, mut loopback_rx) = if include_system {
+            let (l, rx) = WinLoopbackCapturer::start().expect("system audio");
+            (Some(l), Some(rx))
+        } else {
+            (None, None)
+        };
+
+        let mut encoder = Mp4Encoder::open(
+            &path,
+            EncoderConfig {
+                width,
+                height,
+                fps: FPS,
+                video_bitrate_bps: crate::capture_health::video_bitrate_for_height(None),
+            },
+        )
+        .expect("open encoder");
+        encoder.enable_silence_prefill();
+        eprintln!("video encoder: {}", encoder.video_encoder_name());
+        let pause = PauseState::new();
+        let mut mixer = WinLiveAudioMixer::new();
+        let mut scaler = WinVideoScaler::new(width, height);
+        let mut mic_lane = WinAudioLane::new("mic", LanePolicy::Continuous);
+        let mut loopback_lane = WinAudioLane::new("loopback", LanePolicy::Gapped);
+        let mut agc = WinMicAgc::new();
+        let mut mixed = 0u64;
+        let (mut frames, mut mic_chunks, mut lb_chunks) = (0u64, 0u64, 0u64);
+
+        let mut setup = None;
+        while let Ok(f) = video_rx.try_recv() {
+            setup = Some(f);
+        }
+        if let Some(rx) = mic_rx.as_mut() {
+            while rx.try_recv().is_ok() {}
+        }
+        if let Some(rx) = loopback_rx.as_mut() {
+            while rx.try_recv().is_ok() {}
+        }
+        let first = match first_frame_from_setup(setup, Instant::now(), false) {
+            Some(f) => f,
+            None => video_rx.recv().await.expect("a first frame"),
+        };
+        let anchor = first.captured_at;
+        queue_win_video(&mut encoder, &mut scaler, crop, &first, anchor, &pause).unwrap();
+        frames += 1;
+
+        let deadline = tokio::time::sleep(Duration::from_secs_f64(seconds));
+        tokio::pin!(deadline);
+        loop {
+            tokio::select! {
+                biased;
+                _ = &mut deadline => break,
+                Some(mut c) = async {
+                    match mic_rx.as_mut() { Some(rx) => rx.recv().await, None => std::future::pending().await }
+                } => {
+                    pause.observe_mic_samples(&c.samples);
+                    agc.apply(&mut c.samples, c.channels);
+                    queue_win_audio(&mut encoder, &mut mixer, &mut mic_lane, 0, &c, anchor, &pause, &mut mixed, "mic").unwrap();
+                    mic_chunks += 1;
+                }
+                Some(c) = async {
+                    match loopback_rx.as_mut() { Some(rx) => rx.recv().await, None => std::future::pending().await }
+                } => {
+                    queue_win_audio(&mut encoder, &mut mixer, &mut loopback_lane, 1, &c, anchor, &pause, &mut mixed, "loopback").unwrap();
+                    lb_chunks += 1;
+                }
+                Some(f) = video_rx.recv() => {
+                    queue_win_video(&mut encoder, &mut scaler, crop, &f, anchor, &pause).unwrap();
+                    frames += 1;
+                }
+            }
+        }
+
+        // Same order as `stop`: screen first, then the audio sources, then
+        // drain what is queued.
+        screen.stop().await.unwrap();
+        if let Some(m) = mic {
+            tokio::task::spawn_blocking(move || m.stop())
+                .await
+                .unwrap()
+                .unwrap();
+        }
+        if let Some(l) = loopback {
+            l.stop().unwrap();
+        }
+        while let Ok(f) = video_rx.try_recv() {
+            queue_win_video(&mut encoder, &mut scaler, crop, &f, anchor, &pause).unwrap();
+            frames += 1;
+        }
+        if let Some(rx) = mic_rx.as_mut() {
+            while let Ok(c) = rx.try_recv() {
+                queue_win_audio(
+                    &mut encoder,
+                    &mut mixer,
+                    &mut mic_lane,
+                    0,
+                    &c,
+                    anchor,
+                    &pause,
+                    &mut mixed,
+                    "mic",
+                )
+                .unwrap();
+                mic_chunks += 1;
+            }
+        }
+        if let Some(rx) = loopback_rx.as_mut() {
+            while let Ok(c) = rx.try_recv() {
+                queue_win_audio(
+                    &mut encoder,
+                    &mut mixer,
+                    &mut loopback_lane,
+                    1,
+                    &c,
+                    anchor,
+                    &pause,
+                    &mut mixed,
+                    "loopback",
+                )
+                .unwrap();
+                lb_chunks += 1;
+            }
+        }
+        mixed += mixer.flush(&mut encoder).unwrap();
+        encoder.finish().unwrap();
+        eprintln!(
+            "frames={frames} mic_chunks={mic_chunks} loopback_chunks={lb_chunks} \
+             mixed_audio_frames={mixed} mic_level={}",
+            pause.take_mic_level()
+        );
+        assert!(
+            frames as f64 >= seconds * FPS as f64 * 0.8,
+            "only {frames} frames"
+        );
+        if include_mic {
+            assert!(mic_chunks > 0, "no mic audio");
+        }
+        if include_system {
+            assert!(lb_chunks > 0, "no system audio");
+        }
+        assert!(std::fs::metadata(&path).unwrap().len() > 0);
     }
 }
