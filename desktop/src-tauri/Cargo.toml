@@ -101,8 +101,9 @@ clipy-local-edition = { path = "crates/clipy-local-edition", optional = true }
 # clipy-local-moments' client).
 clipy-local-meetings = { path = "crates/clipy-local-meetings" }
 
-# Only the native audio capture backends open cpal streams.
-[target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
+# Only the native audio capture backends open cpal streams. Linux uses its
+# ALSA host, whose default device PipeWire and PulseAudio both serve.
+[target.'cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))'.dependencies]
 cpal = "0.15"
 
 # macOS reads the cursor through Core Graphics.
