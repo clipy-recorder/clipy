@@ -67,6 +67,9 @@ mod types;
 // `windows-capture`; system audio loopback runs through cpal's WASAPI
 // backend. Mic capture is already cross-platform via cpal.
 mod capture;
+// X11 display and window discovery for Clipy Local on Linux (#727).
+#[cfg(target_os = "linux")]
+mod linux_x11;
 // Windows only (the tests run everywhere): when hiding an overlay from
 // capture would draw it as a black box instead.
 #[cfg(any(target_os = "windows", test))]
