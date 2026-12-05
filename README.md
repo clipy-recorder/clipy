@@ -173,8 +173,8 @@ agent the [agent-readable version](https://clipy.online/video/f8lshuommnk5.arec)
 - **Runs on your machine.** The desktop app and the CLI in this repository
   build the AREC locally, with on-device transcription. Pick a model running
   on your own computer and nothing leaves it.
-- **Everywhere you record.** macOS, Windows, Linux (CLI), Chrome, iPhone and
-  Android.
+- **Everywhere you record.** macOS, Windows, Linux (the desktop app on X11,
+  and the CLI), Chrome, iPhone and Android.
 - **Bring any video.** Hand your agent a YouTube link, a Loom link or a video
   file and it gets the same agent-readable context.
 
@@ -191,6 +191,7 @@ agent the [agent-readable version](https://clipy.online/video/f8lshuommnk5.arec)
 | App | Get it |
 | --- | --- |
 | Desktop app for macOS and Windows | [Download Clipy](https://clipy.online/download), or build it from this repository (below) |
+| Clipy Local for Linux (deb, AppImage, rpm) | Build it from this repository ([below](#build-the-desktop-app)) |
 | iPhone and iPad | [App Store](https://apps.apple.com/app/clipy-screen-recorder/id6836756677) |
 | Android | [Google Play](https://play.google.com/store/apps/details?id=online.clipy.android) |
 | Chrome extension | [Chrome Web Store](https://chromewebstore.google.com/detail/clipy-screen-recorder-for/kpoeghpnpjdaglohmnemgkljahinendl) |
@@ -322,26 +323,30 @@ Node.js 18.17 or newer (`node --version`).
 
 | Method | Best for |
 | --- | --- |
-| Desktop app built from `desktop/` | A menu-bar app on macOS or a tray app on Windows that records your screen, camera and voice |
+| Desktop app built from `desktop/` | A menu-bar app on macOS or a tray app on Windows and Linux that records your screen, camera and voice |
 | CLI with `--local` | macOS, Windows and Linux, scripts and agents |
 | `clipy record --local --url <page>` | CI and servers: record a web page headlessly and keep the AREC as a build artifact |
 
 ### Build the desktop app
 
-`desktop/` is the Clipy desktop app for macOS and Windows, built with Tauri 2
-(Rust) and React. You need Rust 1.88 or newer, Node.js 20.19 or newer and
-pnpm.
+`desktop/` is the Clipy desktop app for macOS, Windows and Linux, built with
+Tauri 2 (Rust) and React. You need Rust 1.88 or newer, Node.js 20.19 or newer
+and pnpm.
 
 ```bash
 cd desktop
 pnpm install --frozen-lockfile
 pnpm setup:native-deps  # macOS, once: downloads the FFmpeg framework
 pnpm tauri:dev          # run it
-pnpm tauri:build        # build the app bundle or installer
+pnpm tauri:build        # build the app bundle, installer or Linux packages
 ```
 
-Windows needs FFmpeg 7 shared libraries; the full steps are in
-[desktop/README.md](desktop/README.md).
+Windows needs FFmpeg 7 shared libraries, and Linux needs the WebKitGTK,
+PipeWire, X11 and FFmpeg development packages; the full steps are in
+[desktop/README.md](desktop/README.md). On Linux the build makes a .deb, an
+AppImage and an .rpm. Clipy Local there records the screen, a window or a
+region on X11, the microphone and system audio, and a V4L2 camera, with
+on-device transcription and the agent bridge. Wayland: in progress.
 
 ## Drive it from an agent
 
@@ -390,13 +395,13 @@ see how `planMoments` is called.
 
 | Path | What it does |
 | --- | --- |
-| `desktop/` | The Clipy desktop app for macOS and Windows, including [meeting notes](docs/meetings.md): who said what on a call, a summary, decisions and action items, with no bot in the call. |
+| `desktop/` | The Clipy desktop app for macOS, Windows and Linux, including [meeting notes](docs/meetings.md): who said what on a call, a summary, decisions and action items, with no bot in the call. |
 | `packages/moments` | Picks the moments worth a screenshot. Rules on your machine find highlights, drawings, clicks and pauses; with a model it also finds what you pointed at while talking. |
 | `packages/config` | Settings: which model picks spoken moments and how recordings are transcribed, from a config file and env vars. |
 | `packages/capture` | Records the screen with ffmpeg on macOS, Windows and Linux, with a pointer and click sidecar where the OS allows it. |
 | `packages/transcribe` | Turns speech into timestamped segments: downloadable on-device models, or your own key for OpenAI, Groq, Deepgram, AssemblyAI, ElevenLabs, Gemini or Rev.ai. |
 | `plugins/watch` | The Claude Code plugin that lets an agent watch any video. |
-| `plugins/record` | The Claude Code plugin that records your Mac or Windows screen so you can show an agent what you mean. |
+| `plugins/record` | The Claude Code plugin that records your screen through the Clipy app (Mac, Windows) or Clipy Local (also Linux) so you can show an agent what you mean. |
 | `plugins/clipy-record` | The Record with Clipy button above the prompt in Claude Code. |
 | `plugins/gemini-watch` | The Gemini CLI extension with the same `/watch` command, generated from the Claude watch skill. |
 
