@@ -406,10 +406,60 @@ mod platform {
     }
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+#[cfg(target_os = "linux")]
+mod platform {
+    //! Capture (X11) and encoding (libx264 through linked FFmpeg) run inside
+    //! this process, so its own numbers from `/proc` cover the recorder.
+    //! WebKitGTK's web processes are separate and not counted.
+    use std::time::Duration;
+
+    /// Resident set size (`VmRSS`): the memory this process holds in RAM.
+    pub fn process_memory() -> Option<u64> {
+        let status = std::fs::read_to_string("/proc/self/status").ok()?;
+        kib_field(&status, "VmRSS:")
+    }
+
+    /// `MemTotal` and `MemAvailable` (the kernel's estimate of what can be
+    /// handed out without swapping, the nearest match to Windows'
+    /// `ullAvailPhys`).
+    pub fn system_memory() -> (Option<u64>, Option<u64>) {
+        match std::fs::read_to_string("/proc/meminfo") {
+            Ok(info) => (
+                kib_field(&info, "MemTotal:"),
+                kib_field(&info, "MemAvailable:"),
+            ),
+            Err(_) => (None, None),
+        }
+    }
+
+    pub fn process_cpu_time() -> Option<Duration> {
+        let mut usage = std::mem::MaybeUninit::<libc::rusage>::zeroed();
+        // SAFETY: getrusage writes one rusage into the buffer.
+        if unsafe { libc::getrusage(libc::RUSAGE_SELF, usage.as_mut_ptr()) } != 0 {
+            return None;
+        }
+        // SAFETY: the call succeeded.
+        let usage = unsafe { usage.assume_init() };
+        Some(timeval(usage.ru_utime) + timeval(usage.ru_stime))
+    }
+
+    fn timeval(value: libc::timeval) -> Duration {
+        Duration::from_secs(value.tv_sec.max(0) as u64)
+            + Duration::from_micros(value.tv_usec.max(0) as u64)
+    }
+
+    /// A `Name:   1234 kB` line from a `/proc` file, in bytes.
+    pub(super) fn kib_field(text: &str, name: &str) -> Option<u64> {
+        let line = text.lines().find(|line| line.starts_with(name))?;
+        let kib: u64 = line[name.len()..].split_whitespace().next()?.parse().ok()?;
+        Some(kib * 1024)
+    }
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
 mod platform {
     //! No desktop recorder ships here; the module still builds so the pure
-    //! parts above are tested on Linux CI.
+    //! parts above are tested.
     use std::time::Duration;
 
     pub fn process_memory() -> Option<u64> {
@@ -634,5 +684,33 @@ mod tests {
         state.phase = RecordingPhase::Recording;
         state.recording_id = Some("rec-2".to_string());
         assert_eq!(tick_for(&state, "rec-1"), Tick::End);
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod linux_tests {
+    use super::platform;
+
+    #[test]
+    fn proc_fields_are_read_in_bytes() {
+        let meminfo = "MemTotal:       16314356 kB\nMemFree:  1 kB\nMemAvailable:    9000000 kB\n";
+        assert_eq!(
+            platform::kib_field(meminfo, "MemTotal:"),
+            Some(16_314_356 * 1024)
+        );
+        assert_eq!(
+            platform::kib_field(meminfo, "MemAvailable:"),
+            Some(9_000_000 * 1024)
+        );
+        assert_eq!(platform::kib_field(meminfo, "SwapTotal:"), None);
+    }
+
+    #[test]
+    fn this_process_reports_real_figures() {
+        let rss = platform::process_memory().expect("VmRSS");
+        assert!(rss > 1024 * 1024, "{rss}");
+        let (total, available) = platform::system_memory();
+        assert!(total.unwrap() >= available.unwrap());
+        assert!(platform::process_cpu_time().is_some());
     }
 }
