@@ -203,6 +203,10 @@ to finish. Open the take from Clipy Local's home screen; **Show in Explorer**
 `recording.arec`. Open that AREC in Clipy Local and confirm the
 video plays and the spoken audio is present.
 
+On macOS and Linux, `scripts/agent-bridge-smoke.py` then makes a take the way
+an agent does, through the running app's agent bridge (allow the consent
+dialog the first time), and checks the MP4 and the AREC it returns.
+
 ## Test it
 
 What runs where, as `.github/workflows/ci.yml` runs it. Run everything from
