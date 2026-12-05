@@ -72,7 +72,7 @@ export function formatHotkey(hotkey: string, style: KeyStyle = hostKeyStyle): st
 
 /**
  * An app shortcut on the primary modifier, drawn the platform's way:
- * `appShortcut("Enter")` is "⌘↵" on the Mac and "Ctrl+Enter" elsewhere.
+ * `appShortcut("Enter")` is "⌘↩" on the Mac and "Ctrl+Enter" elsewhere.
  * `shift` adds Shift ("⇧⌘Z" / "Ctrl+Shift+Z").
  */
 export function appShortcut(code: string, { shift = false, style = hostKeyStyle }: { shift?: boolean; style?: KeyStyle } = {}): string {

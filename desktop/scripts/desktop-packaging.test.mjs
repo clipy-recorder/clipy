@@ -319,7 +319,8 @@ test("Linux bundles deb, AppImage and rpm with a .desktop entry, MIME type and e
   const base = readConfig("tauri.conf.json");
   const linux = readConfig("tauri.linux.conf.json");
   assert.deepEqual(linux.bundle.targets, ["deb", "appimage", "rpm"]);
-  // A fixed, space-free binary name: /usr/bin/clipy-local, clipy-local.desktop.
+  // A fixed, space-free binary name: /usr/bin/clipy-local. (The installed
+  // entry is still named after the product: "Clipy Local.desktop".)
   assert.equal(linux.mainBinaryName, "clipy-local");
 
   // .arec gets its own MIME type (a Markdown subclass), never text/markdown
