@@ -203,10 +203,12 @@ jobs:
       - name: Desktop script tests
         run: node --test scripts/*.test.mjs
 
-  # Compile check only: Clipy Local does not record on Linux yet, so there is
-  # nothing to run. Uses the distribution's FFmpeg (6.1 on Ubuntu 24.04).
+  # Builds and tests Clipy Local on Ubuntu 24.04 against the distribution's
+  # FFmpeg (6.1), like desktop/README.md tells a person to. The Rust tests run
+  # under Xvfb with a window manager and a PulseAudio server, so the live X11,
+  # capture and audio tests record a real (virtual) display.
   desktop-linux:
-    name: Clipy Local (Linux compile)
+    name: Clipy Local (Linux)
     needs: changes
     if: needs.changes.outputs.desktop == 'true'
     runs-on: ubuntu-24.04
@@ -238,32 +240,81 @@ jobs:
           workspaces: desktop/src-tauri -> target
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      # Tauri's Linux prerequisites, ALSA for cpal, and FFmpeg's development
-      # files for ffmpeg-sys-next. desktop/README.md lists the same packages.
+      # Tauri's Linux prerequisites, ALSA and PipeWire for audio, X11/XCB for
+      # capture and input, FFmpeg's development files for ffmpeg-sys-next
+      # (desktop/README.md lists the same packages), plus what the tests run
+      # against: Xvfb and Openbox for a display, PulseAudio for audio devices,
+      # and ffmpeg/ffprobe, which the encoder tests check their output with.
       - name: Install system packages
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            build-essential pkg-config libclang-dev \
+            build-essential pkg-config clang libclang-dev \
             libwebkit2gtk-4.1-dev libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev \
-            libasound2-dev \
-            libavcodec-dev libavdevice-dev libavfilter-dev libavformat-dev libavutil-dev libswresample-dev libswscale-dev
+            libasound2-dev libpipewire-0.3-dev libspa-0.2-dev \
+            libx11-dev libxcb1-dev libxi-dev libxtst-dev libxrandr-dev libxfixes-dev \
+            libavcodec-dev libavdevice-dev libavfilter-dev libavformat-dev libavutil-dev libswresample-dev libswscale-dev \
+            xvfb xauth openbox pulseaudio dbus-x11 ffmpeg
 
       - run: pnpm install --frozen-lockfile
+      - run: pnpm test
       - run: pnpm tauri:icon
-      - run: pnpm run build
+
+      - name: Window typecheck and build
+        run: |
+          pnpm exec tsc --noEmit
+          pnpm run build
 
       # Links target/native-deps (FFMPEG_DIR in .cargo/config.toml) to the
       # system FFmpeg.
       - run: node scripts/setup-native-deps.mjs
 
-      - name: Cargo check
-        working-directory: desktop/src-tauri
-        run: cargo check --locked
+      # clipy-local-stt links sherpa-onnx statically on Linux. Give its build
+      # script the verified archive so it never makes an unchecked download.
+      - name: Stage verified sherpa-onnx archive
+        run: |
+          archive_dir=$(mktemp -d)
+          archive=sherpa-onnx-v2.0.2-linux-x64-static-lib.tar.bz2
+          curl --fail --silent --show-error --location --retry 3 \
+            "https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.2/$archive" \
+            -o "$archive_dir/$archive"
+          printf '%s  %s\n' 082743c80ec9d3fd739df174b9e46ab08ac77c9f57a1d2b09977a7fd5324727d \
+            "$archive_dir/$archive" | sha256sum --check
+          printf 'SHERPA_ONNX_ARCHIVE_DIR=%s\n' "$archive_dir" >> "$GITHUB_ENV"
 
-      - name: Check the unsupported capture response
+      # A virtual 1920x1080 display with RandR, a window manager (EWMH
+      # window lists, focus), and a PulseAudio server with its null sink.
+      # CLIPY_X11_TEST_DISPLAY switches on the live X11 tests.
+      - name: Start a virtual display and audio server
+        run: |
+          Xvfb :99 -screen 0 1920x1080x24 +extension RANDR -nolisten tcp &
+          for _ in $(seq 1 50); do [ -e /tmp/.X11-unix/X99 ] && break; sleep 0.1; done
+          DISPLAY=:99 openbox &
+          pulseaudio --start --exit-idle-time=-1
+          {
+            echo "DISPLAY=:99"
+            echo "CLIPY_X11_TEST_DISPLAY=:99"
+          } >> "$GITHUB_ENV"
+
+      - name: Rust tests
         working-directory: desktop/src-tauri
-        run: cargo test --locked --lib commands::linux_capture_reports_unsupported_in_the_picker_and_preflight -- --exact
+        run: cargo test --locked --lib
+
+      - name: Validate Clipy Local's AREC (strict)
+        run: |
+          (cd scripts/vendor/arec && sha256sum -c SHA256SUMS)
+          node --test scripts/arec-validator.test.mjs
+
+      - name: Local crates
+        run: |
+          (cd src-tauri/crates/clipy-local-edition && cargo test --locked)
+          (cd src-tauri/crates/clipy-local-meetings && cargo test --locked)
+          (cd src-tauri/crates/clipy-local-moments && cargo test --locked)
+          # With its on-device engine, as the Linux app links it.
+          (cd src-tauri/crates/clipy-local-stt && cargo test --locked)
+
+      - name: Desktop script tests
+        run: node --test scripts/*.test.mjs
 
   desktop-windows:
     name: Clipy Local (Windows)
