@@ -901,9 +901,9 @@ fn poll_loop(
                 if let Some((capture, previous, last_poll)) = linux_capture_sampler.as_mut() {
                     if last_poll.elapsed() >= CAPTURE_VIEWPORT_POLL_PERIOD {
                         *last_poll = Instant::now();
-                        // A closed or unmapped window yields no bounds: keep
-                        // the last viewport, which is also what the video
-                        // shows.
+                        // A closed window yields no bounds (a minimised one
+                        // keeps its last): keep the last viewport, which is
+                        // also what the video shows.
                         if let Some(bounds) = linux_input::window_bounds(capture.window_id) {
                             let next = window_capture_viewport(
                                 bounds,
