@@ -30,7 +30,7 @@ jobs:
 
           What happens next:
           - A maintainer replies within a working day.
-          - CI runs the package tests on Linux, the desktop tests on macOS and a compile check on Windows. If something fails and you are not sure why, ask here.
+          - CI runs the package tests on Linux and builds and tests the desktop app on macOS, Windows and Linux. If something fails and you are not sure why, ask here.
           - Once it is merged, you are credited in the release notes.
 
           While you wait, come say hi or show what your agent watched in Discussions: https://github.com/${GH_REPO}/discussions"

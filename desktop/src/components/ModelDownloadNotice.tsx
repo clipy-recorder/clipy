@@ -8,7 +8,7 @@ import {
   onTranscriptionModelProgress,
   type ModelAutoDownloadDto,
 } from "../lib/bridge";
-import { isWindows } from "../lib/platform";
+import { deviceName, hasAppleSpeech } from "../lib/platform";
 
 function megabytes(bytes: number): string {
   return `${Math.round(bytes / 1_000_000)} MB`;
@@ -119,14 +119,14 @@ export function ModelDownloadNotice({
       </button>
       <p className="text-[10.5px] font-bold uppercase tracking-[0.12em] text-flash-600">{t("eyebrow")}</p>
       {kind === "finished" ? (
-        <p className="mt-1 pr-6 text-[12.5px] leading-snug text-ink-text">{t(isWindows ? "finishedWindows" : "finished", { model: model.label })}</p>
+        <p className="mt-1 pr-6 text-[12.5px] leading-snug text-ink-text">{t(hasAppleSpeech ? "finished" : "finishedWindows", { model: model.label, device: deviceName })}</p>
       ) : (
         <>
           <p className="mt-0.5 pr-6 text-[13.5px] font-semibold tracking-[-0.01em] text-ink-text">
             {t("downloadingTitle", { model: model.label })}
           </p>
           <p className="mt-0.5 text-[12px] leading-snug text-ink-secondary">
-            {paused ?? t(isWindows ? "downloadingBodyWindows" : "downloadingBody", { size: megabytes(model.sizeBytes) })}
+            {paused ?? t(hasAppleSpeech ? "downloadingBody" : "downloadingBodyWindows", { size: megabytes(model.sizeBytes), device: deviceName })}
           </p>
           <div className="mt-2 flex items-center gap-2.5">
             <div

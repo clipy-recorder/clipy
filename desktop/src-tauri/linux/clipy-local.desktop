@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Name={{name}}
+GenericName=Screen Recorder
+Comment=Record your screen, camera and voice. Recordings and their transcripts stay on this computer.
+Exec={{exec}} %U
+TryExec={{exec}}
+Icon={{icon}}
+Terminal=false
+Categories={{categories}}
+Keywords=screen;recorder;screencast;record;video;transcript;AREC;agent;
+StartupNotify=true
+StartupWMClass={{exec}}
+MimeType=text/x-arec;x-scheme-handler/clipy-local;

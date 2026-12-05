@@ -21,6 +21,7 @@ export function localEditionFeatures(features: readonly Feature[], platform: Fea
             blurb: {
               macos: englishT("whatsNew.features.agent.blurbLocal"),
               windows: englishT("whatsNew.features.agent.blurbLocal"),
+              linux: englishT("whatsNew.features.agent.blurbLocal"),
             },
           }
         : f.id === "local_ai"
@@ -30,6 +31,8 @@ export function localEditionFeatures(features: readonly Feature[], platform: Fea
               macos: "Every recording stays on this Mac: the video, a transcript and an AREC your agent can read.",
               windows:
                 "Every recording stays on this PC: the video, a transcript and an AREC your agent can read. Pick how it is transcribed in Settings.",
+              linux:
+                "Every recording stays on this computer: the video, a transcript and an AREC your agent can read. Pick how it is transcribed in Settings.",
             },
           }
         : f,

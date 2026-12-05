@@ -17,7 +17,7 @@ import {
 } from "../lib/bridge";
 import { flareOpacity, splitTrail, strokeFlarePath, trailSplitDistance, type StrokePoint } from "../lib/flareTrail";
 import { hotkeyKeycaps } from "../lib/hotkey";
-import { deviceName, isMacOS, isWindows } from "../lib/platform";
+import { byPlatform, deviceName, isMacOS } from "../lib/platform";
 import { LOCAL_EDITION, LOCAL_PROJECT_URL } from "../lib/edition";
 import {
   currentFeaturePlatform,
@@ -503,9 +503,10 @@ interface Practice {
 
 type Shortcuts = Partial<Record<RecorderShortcutAction, string>>;
 
-const DEFAULT_KEYS: Record<"annotation" | "clipboard_history" | "screenshot_area", string> = isWindows
-  ? { annotation: "Control+Alt+KeyD", clipboard_history: "Control+Shift+KeyV", screenshot_area: "Alt+Shift+Digit2" }
-  : { annotation: "Meta+Alt+KeyD", clipboard_history: "Meta+Shift+KeyV", screenshot_area: "Meta+Shift+Digit2" };
+// Mirrors recorder_actions.rs: the Mac defaults, and one set for every other system.
+const DEFAULT_KEYS: Record<"annotation" | "clipboard_history" | "screenshot_area", string> = isMacOS
+  ? { annotation: "Meta+Alt+KeyD", clipboard_history: "Meta+Shift+KeyV", screenshot_area: "Meta+Shift+Digit2" }
+  : { annotation: "Control+Alt+KeyD", clipboard_history: "Control+Shift+KeyV", screenshot_area: "Alt+Shift+Digit2" };
 
 /** The bound key, or the default when the list has not loaded. An action
  * switched off reads as "" and shows no keys. */
@@ -517,7 +518,7 @@ const PRACTICE: Record<FeatureId, (shortcuts: Shortcuts, t: WhatsNewT) => Practi
   flare: (_, t) => ({
     area: <FlarePractice />,
     how: t.rich("practice.flareHow", {
-      keys: () => <Keys keys={[isWindows ? "Ctrl" : "control"]} />,
+      keys: () => <Keys keys={[isMacOS ? "control" : "Ctrl"]} />,
       b: (chunks) => <b className="font-semibold text-ink-text">{chunks}</b>,
     }),
     doneText: t("practice.flareDone"),
@@ -525,7 +526,7 @@ const PRACTICE: Record<FeatureId, (shortcuts: Shortcuts, t: WhatsNewT) => Practi
   pointer: (_, t) => ({
     area: <PointerPractice />,
     how: t.rich("practice.pointerHow", {
-      keys: () => <Keys keys={isWindows ? ["Ctrl", "Shift"] : ["control", "shift"]} />,
+      keys: () => <Keys keys={isMacOS ? ["control", "shift"] : ["Ctrl", "Shift"]} />,
     }),
     doneText: t("practice.pointerDone"),
   }),
@@ -554,7 +555,7 @@ const PRACTICE: Record<FeatureId, (shortcuts: Shortcuts, t: WhatsNewT) => Practi
       <RecorderPractice
         steps={[
           t("practice.windowStep1"),
-          isWindows ? t("practice.windowStep2Windows") : t("practice.windowStep2Mac"),
+          isMacOS ? t("practice.windowStep2Mac") : t("practice.windowStep2Windows"),
           t("practice.startRecording"),
         ]}
       />
@@ -577,7 +578,8 @@ const PRACTICE: Record<FeatureId, (shortcuts: Shortcuts, t: WhatsNewT) => Practi
           t("practice.localStep3", { device: deviceName }),
         ] : [
           t("practice.localStep1"),
-          isWindows ? t("practice.localStep2Windows") : t("practice.localStep2Mac"),
+          // Linux transcribes on the machine, as the Mac does.
+          byPlatform({ mac: t("practice.localStep2Mac"), windows: t("practice.localStep2Windows"), linux: t("practice.localStep2Mac") }),
           t("practice.localStep3", { device: deviceName }),
         ]}
         aside={LOCAL_EDITION ? undefined : <DestinationSwitchPicture />}
@@ -747,7 +749,7 @@ function FlarePractice() {
             held ? "translate-y-0.5 shadow-[inset_0_0_0_2px_#ff4d29,0_0_0_5px_rgba(255,77,41,0.16)]" : "shadow-[inset_0_0_0_1px_rgba(10,13,22,0.14),0_2px_0_rgba(10,13,22,0.14)]"
           }`}
         >
-          {isWindows ? "Ctrl" : "control"}
+          {isMacOS ? "control" : "Ctrl"}
         </span>
         <span className={`text-[11.5px] font-semibold ${held ? "text-flash-600" : "text-ink-muted"}`}>{held ? t("practice.held") : t("practice.holdMe")}</span>
       </div>
@@ -998,7 +1000,7 @@ function PointerPractice() {
           <span>{t("practice.pointerStep2")}</span>
         </Step>
         <Step n={3}>
-          <span>{isWindows ? t("practice.pointerStep3Windows") : t("practice.pointerStep3Mac")}</span>
+          <span>{isMacOS ? t("practice.pointerStep3Mac") : t("practice.pointerStep3Windows")}</span>
         </Step>
       </div>
     </PracticeFrame>

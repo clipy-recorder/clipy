@@ -15,6 +15,12 @@
  * which is why that overlay is only passed on Windows), and the build gets
  * SHERPA_ONNX_ARCHIVE_DIR so `sherpa-onnx-sys` never downloads an unchecked
  * copy itself.
+ *
+ * On Linux, Tauri merges `src-tauri/tauri.linux.conf.json` by itself (the deb,
+ * AppImage and rpm bundles, the binary name, the `.arec` MIME type). The
+ * verified static sherpa-onnx archive is staged here, for the same reason,
+ * and a build adds the tray library to the AppImage (see
+ * appImageTrayLibraryConfig).
  */
 
 import { spawnSync } from "node:child_process";
@@ -23,7 +29,7 @@ import path, { dirname, join, resolve } from "node:path";
 import { argv, env, exit, platform } from "node:process";
 import { fileURLToPath } from "node:url";
 
-import { stageSherpaOnnx } from "./stage-sherpa-onnx.mjs";
+import { stageLinuxSherpaOnnxArchive, stageSherpaOnnx } from "./stage-sherpa-onnx.mjs";
 
 const scriptsDir = dirname(fileURLToPath(import.meta.url));
 const tauriTargetDir = resolve(scriptsDir, "..", "src-tauri", "target");
@@ -71,24 +77,37 @@ function ensureMacosFfmpegFrameworkLink() {
   symlinkSync(join("..", "native-deps", "Spacedrive.framework"), frameworkLink);
 }
 
+/** The hicolor sizes `tauri icon` does not make by default; Linux bundles
+ *  them beside 32, 64, 128, 256 and 512 (tauri.linux.conf.json). */
+const LINUX_EXTRA_ICON_SIZES = [16, 24, 48, 256];
+
 /**
  * The app icons are generated from `src-tauri/app-icon.svg`, not committed.
  * Generate them on the first run, so `pnpm tauri:dev` and `pnpm tauri:build`
- * work without running `pnpm tauri:icon` first.
+ * work without running `pnpm tauri:icon` first. On Linux the desktop's icon
+ * theme wants the small sizes too, in `icons/hicolor/`.
  */
 function ensureIcons(childEnv) {
   const icons = resolve(scriptsDir, "..", "src-tauri", "icons");
-  const needed = ["32x32.png", "128x128.png", "128x128@2x.png", "icon.icns", "icon.ico"];
-  if (needed.every((name) => existsSync(join(icons, name)))) return;
-  console.log("[tauri-local] generating the app icons from src-tauri/app-icon.svg");
-  const generated = spawnSync("tauri", ["icon", "src-tauri/app-icon.svg"], {
-    stdio: "inherit",
-    env: childEnv,
-    shell: platform === "win32",
-  });
-  if (generated.status !== 0) {
-    console.error("[tauri-local] could not generate the app icons: run `pnpm tauri:icon` and try again");
-    exit(1);
+  const tauriIcon = (args, what) => {
+    console.log(`[tauri-local] generating ${what} from src-tauri/app-icon.svg`);
+    const generated = spawnSync("tauri", ["icon", "src-tauri/app-icon.svg", ...args], {
+      stdio: "inherit",
+      env: childEnv,
+      shell: platform === "win32",
+    });
+    if (generated.status !== 0) {
+      console.error("[tauri-local] could not generate the app icons: run `pnpm tauri:icon` and try again");
+      exit(1);
+    }
+  };
+  const needed = ["32x32.png", "64x64.png", "128x128.png", "128x128@2x.png", "icon.png", "icon.icns", "icon.ico"];
+  if (!needed.every((name) => existsSync(join(icons, name)))) tauriIcon([], "the app icons");
+  if (platform === "linux") {
+    const hicolor = join(icons, "hicolor");
+    if (!LINUX_EXTRA_ICON_SIZES.every((size) => existsSync(join(hicolor, `${size}x${size}.png`)))) {
+      tauriIcon(["--png", LINUX_EXTRA_ICON_SIZES.join(","), "--output", "src-tauri/icons/hicolor"], "the Linux icon sizes");
+    }
   }
 }
 
@@ -130,6 +149,35 @@ if (platform === "win32") {
   }
 
   configs.push("--config", "src-tauri/tauri.local.windows.conf.json");
+}
+
+if (platform === "linux") {
+  try {
+    childEnv.SHERPA_ONNX_ARCHIVE_DIR = (await stageLinuxSherpaOnnxArchive()).archiveDir;
+  } catch (error) {
+    console.error(`[tauri-local] ${error.message}`);
+    exit(1);
+  }
+  if (command === "build") configs.push(...appImageTrayLibraryConfig());
+}
+
+/**
+ * The tray icon loads libayatana-appindicator3 with dlopen, so linuxdeploy
+ * never sees it and the AppImage would start without a tray on a system that
+ * lacks the library. Name it as an AppImage file (linuxdeploy then bundles
+ * what it links, too). Its folder differs between distributions (Debian's
+ * multiarch lib folder, Fedora's lib64), so ask pkg-config rather than
+ * writing a path into tauri.linux.conf.json.
+ */
+function appImageTrayLibraryConfig() {
+  const libdir = spawnSync("pkg-config", ["--variable=libdir", "ayatana-appindicator3-0.1"], { encoding: "utf8" });
+  const library = join(libdir.stdout?.trim() ?? "", "libayatana-appindicator3.so.1");
+  if (libdir.status !== 0 || !existsSync(library)) {
+    console.warn("[tauri-local] libayatana-appindicator3 not found; the AppImage will rely on the system's");
+    return [];
+  }
+  const files = { "/usr/lib/libayatana-appindicator3.so.1": library };
+  return ["--config", JSON.stringify({ bundle: { linux: { appimage: { files } } } })];
 }
 
 const result = spawnSync("tauri", [command, ...configs, ...extra, "--", ...CARGO_ARGS], {

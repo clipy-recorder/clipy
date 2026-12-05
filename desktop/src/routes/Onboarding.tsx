@@ -17,6 +17,8 @@ import {
   requestDesktopPermission,
   setLaunchAtLogin,
   getTalkSettings,
+  getDesktopSession,
+  type DesktopSessionKind,
   getTranscriptionDictionary,
   setTranscriptionDictionaryLearning,
   startModelAutoDownload,
@@ -38,7 +40,8 @@ import {
 } from "../lib/bridge";
 import { hotkeyKeycaps } from "../lib/hotkey";
 import { useDesktopT, type DesktopT } from "../lib/messages";
-import { deviceName, isMacOS, isWindows } from "../lib/platform";
+import { byPlatform, deviceName, hostPlatform, isLinux, isMacOS, isWindows } from "../lib/platform";
+import { onboardingSteps, type StepId } from "../lib/onboardingSteps";
 import { APP_NAME, LOCAL_EDITION } from "../lib/edition";
 
 /**
@@ -54,31 +57,8 @@ import { APP_NAME, LOCAL_EDITION } from "../lib/edition";
  * the last step's button.
  */
 
-type StepId =
-  | "welcome"
-  | "signin"
-  | "screen"
-  | "accessibility"
-  | "media"
-  | "transcription"
-  | "dictation"
-  | "find"
-  | "done";
-
-// The local edition has no account, so no sign-in step. Dictation is the
-// cloud edition only, where Talk and the dictionary are; on Windows it also
-// offers the recommended model's Download, to start it before the automatic
-// download that follows setup. The Transcription step is the cloud edition
-// on macOS only. It comes after the permission steps on purpose: granting
-// Screen Recording can make macOS ask for a quit and reopen, which would
-// stop a download started earlier.
-const STEPS: StepId[] = LOCAL_EDITION
-  ? isWindows
-    ? ["welcome", "media", "find", "done"]
-    : ["welcome", "screen", "accessibility", "media", "find", "done"]
-  : isWindows
-    ? ["welcome", "signin", "media", "dictation", "find", "done"]
-    : ["welcome", "signin", "screen", "accessibility", "media", "transcription", "dictation", "find", "done"];
+// Which steps each platform shows, and why: `lib/onboardingSteps.ts`.
+const STEPS: StepId[] = onboardingSteps(hostPlatform, LOCAL_EDITION);
 
 /** Talk keys with a name in `shortcuts.talk.keys`; F-keys print as themselves. */
 const NAMED_TALK_KEYS = ["option", "right_option", "control", "right_control", "fn", "right_shift"] as const;
@@ -92,14 +72,17 @@ type WindowsTalkKey = (typeof WINDOWS_TALK_KEYS)[number];
 const LOCAL_AUTH: AuthStateDto = { signed_in: false, user: null };
 
 function stepLabel(id: StepId, t: DesktopT): string {
-  if (id === "find") return t(isWindows ? "onboarding.steps.systemTray" : "onboarding.steps.menuBar");
+  if (id === "find") return t(isMacOS ? "onboarding.steps.menuBar" : "onboarding.steps.systemTray");
   return t(`onboarding.steps.${id}`);
 }
 
-/** "System Settings" on the Mac, "Windows Settings" on Windows. */
+/** "System Settings" on the Mac, "Windows Settings" on Windows, "your system settings" on Linux. */
 function settingsName(t: DesktopT): string {
-  return t(isWindows ? "onboarding.settingsName.windows" : "onboarding.settingsName.mac");
+  return t(byPlatform({ mac: "onboarding.settingsName.mac", windows: "onboarding.settingsName.windows", linux: "onboarding.settingsName.linux" }));
 }
+
+/** Launch at login: a login item on the Mac, an XDG autostart entry on Linux. */
+const OFFERS_LOGIN_ITEM = isMacOS || isLinux;
 
 const PROBE_TIMEOUT_MS = 4000;
 // Longer than the worst forced check: wait out an older probe, then run one.
@@ -129,7 +112,8 @@ function firstStepFor(
   screenBlocked: boolean,
 ): StepId {
   if (!auth.signed_in) return "welcome";
-  if (isWindows) return "media";
+  if (isLinux) return "session";
+  if (!isMacOS) return "media";
   if (!permissions) return "screen";
   if (!isGranted(permissions.screenRecording) || screenBlocked) return "screen";
   if (!isGranted(permissions.accessibility)) return "accessibility";
@@ -459,6 +443,7 @@ export default function Onboarding() {
                 onNext={next}
               />
             )}
+            {step === "session" && <SessionStep onBack={back} onNext={next} />}
             {step === "transcription" && <TranscriptionStep onBack={back} onNext={next} />}
             {step === "dictation" && <DictationStep onBack={back} onNext={next} />}
             {step === "find" && <FindStep onBack={back} onNext={next} />}
@@ -1045,7 +1030,7 @@ function MediaCard({
         <span className={`flex h-10 w-10 items-center justify-center rounded-full ${granted ? "bg-emerald-100 text-emerald-700" : "bg-surface text-ink-text shadow-[0_1px_2px_rgba(10,13,22,0.08)]"}`}>
           {icon}
         </span>
-        {granted && <GrantedBadge>{isWindows ? t("onboarding.media.allowed") : t("onboarding.media.on")}</GrantedBadge>}
+        {granted && <GrantedBadge>{isMacOS ? t("onboarding.media.on") : t("onboarding.media.allowed")}</GrantedBadge>}
       </div>
       <p className="mt-3 text-[14px] font-semibold text-ink-text">{title}</p>
       <p className="mt-0.5 text-[12px] leading-snug text-ink-secondary">{detail}</p>
@@ -1289,7 +1274,7 @@ function DictationStep({ onBack, onNext }: { onBack: () => void; onNext: () => v
   };
   const keyName =
     dictateKey && dictateKey !== "off"
-      ? isWindows && (WINDOWS_TALK_KEYS as readonly string[]).includes(dictateKey)
+      ? !isMacOS && (WINDOWS_TALK_KEYS as readonly string[]).includes(dictateKey)
         ? t(`shortcuts.talk.keysWindows.${dictateKey as WindowsTalkKey}`)
         : (NAMED_TALK_KEYS as readonly string[]).includes(dictateKey)
           ? t(`shortcuts.talk.keys.${dictateKey as NamedTalkKey}`)
@@ -1321,7 +1306,7 @@ function DictationStep({ onBack, onNext }: { onBack: () => void; onNext: () => v
       )}
       {/* Windows: Dictate needs the downloaded model, and Learn from my
           edits reads the field through macOS Accessibility only. */}
-      {isWindows ? (
+      {!isMacOS ? (
         <WindowsModelDownload />
       ) : (
         <>
@@ -1329,7 +1314,7 @@ function DictationStep({ onBack, onNext }: { onBack: () => void; onNext: () => v
           <DictationExample />
         </>
       )}
-      {!isWindows && learning !== null && (
+      {isMacOS && learning !== null && (
         <div className="mt-3 flex items-start gap-3 rounded-xl border border-subtle bg-surface px-3 py-2.5">
           <div className="min-w-0 flex-1">
             <div className="text-[13px] font-medium text-ink-text">
@@ -1418,6 +1403,61 @@ function WindowsModelDownload() {
   );
 }
 
+/** Linux only: which session Clipy runs in, read once. */
+function useDesktopSession(): DesktopSessionKind | null {
+  const [session, setSession] = useState<DesktopSessionKind | null>(null);
+  useEffect(() => {
+    if (!isLinux) return;
+    let active = true;
+    void getDesktopSession().then((kind) => active && setSession(kind));
+    return () => {
+      active = false;
+    };
+  }, []);
+  return session;
+}
+
+/**
+ * Linux, in place of the macOS permission steps: there is nothing to grant,
+ * but what happens when a take starts depends on the session. On X11 Clipy
+ * reads the screen directly. On Wayland no app may, so the desktop
+ * (xdg-desktop-portal) shows its own "share your screen" dialog and Clipy
+ * records what is picked there.
+ */
+function SessionStep({ onBack, onNext }: { onBack: () => void; onNext: () => void }) {
+  const t = useDesktopT();
+  const rich = useTranslations("desktop");
+  const session = useDesktopSession();
+  const strong = (chunks: ReactNode) => <span className="font-medium text-ink-text">{chunks}</span>;
+  return (
+    <StepLayout
+      visual={<SessionVisual session={session ?? "unknown"} />}
+      eyebrow={session === null ? undefined : t(`onboarding.session.kind.${session}`)}
+      title={t(session === "wayland" ? "onboarding.session.titleWayland" : "onboarding.session.title")}
+      footer={
+        <>
+          <BackButton onClick={onBack} />
+          <PrimaryButton onClick={onNext} autoFocus disabled={session === null}>
+            {t("onboarding.continue")}
+          </PrimaryButton>
+        </>
+      }
+    >
+      {session === null ? null : session === "x11" ? (
+        <p>{rich.rich("onboarding.session.bodyX11", { b: strong })}</p>
+      ) : session === "wayland" ? (
+        <>
+          <p>{rich.rich("onboarding.session.bodyWayland", { b: strong })}</p>
+          <p className="mt-2">{t("onboarding.session.waylandClicks")}</p>
+        </>
+      ) : (
+        <p>{rich.rich("onboarding.session.bodyUnknown", { b: strong })}</p>
+      )}
+      {session !== null && <p className="mt-2">{t("onboarding.session.devices")}</p>}
+    </StepLayout>
+  );
+}
+
 function FindStep({ onBack, onNext }: { onBack: () => void; onNext: () => void }) {
   const t = useDesktopT();
   const rich = useTranslations("desktop");
@@ -1432,8 +1472,8 @@ function FindStep({ onBack, onNext }: { onBack: () => void; onNext: () => void }
   const keys = hotkeyKeycaps(hotkey);
   return (
     <StepLayout
-      visual={isWindows ? <TrayVisual /> : <MenuBarVisual />}
-      title={isWindows ? t("onboarding.find.titleTray") : t("onboarding.find.titleMenuBar")}
+      visual={byPlatform({ mac: <MenuBarVisual />, windows: <TrayVisual />, linux: <LinuxTrayVisual /> })}
+      title={isMacOS ? t("onboarding.find.titleMenuBar") : t("onboarding.find.titleTray")}
       footer={
         <>
           <BackButton onClick={onBack} />
@@ -1461,8 +1501,14 @@ function FindStep({ onBack, onNext }: { onBack: () => void; onNext: () => void }
             key: (chunks) => <span className="font-medium text-ink-text">{chunks}</span>,
           })}
         </>
-      ) : (
+      ) : isMacOS ? (
         <>{t("onboarding.find.bodyMac")}</>
+      ) : (
+        <>
+          {rich.rich("onboarding.find.bodyLinux", {
+            item: (chunks) => <span className="font-medium text-ink-text">{chunks}</span>,
+          })}
+        </>
       )}
       {keys.length > 0 && (
         <div className="mt-3 flex items-center gap-2 text-[13px] text-ink-text">
@@ -1508,6 +1554,8 @@ function DoneStep({
   const [error, setError] = useState<string | null>(null);
   const [loginItem, setLoginItem] = useState<LoginItemStatus>("unavailable");
   const [loginBusy, setLoginBusy] = useState(false);
+  const session = useDesktopSession();
+  const sessionDetail = session === null ? undefined : t(`onboarding.session.kind.${session}`);
   // The screen grant can go stale while earlier steps skip the deep probe.
   // Confirm it again on arrival before "Open the recorder" can be pressed;
   // no answer from ScreenCaptureKit is "not confirmed", never "fine".
@@ -1534,39 +1582,48 @@ function DoneStep({
   }, [runVerify, screenGranted]);
 
   useEffect(() => {
-    if (!isMacOS) return;
+    if (!OFFERS_LOGIN_ITEM) return;
     getLoginItemStatus()
       .then(setLoginItem)
       .catch(() => setLoginItem("unavailable"));
   }, []);
 
   const signedIn = LOCAL_EDITION || Boolean(auth?.signed_in);
-  const screenReady = isWindows || (isGranted(permissions?.screenRecording) && !screenStale);
-  const clicksReady = isWindows || isGranted(permissions?.accessibility);
-  const ready = rechecked && screenConfirmed && signedIn && screenReady && clicksReady && (permissions?.ready ?? false);
+  // Only the Mac has screen and click grants. Linux has nothing to grant at
+  // all, so it never waits on the permission read either.
+  const screenReady = !isMacOS || (isGranted(permissions?.screenRecording) && !screenStale);
+  const clicksReady = !isMacOS || isGranted(permissions?.accessibility);
+  const permissionsReady = isLinux || (permissions?.ready ?? false);
+  const ready = rechecked && screenConfirmed && signedIn && screenReady && clicksReady && permissionsReady;
 
   const rows: Array<{ id: string; label: string; ok: boolean; optional?: boolean; fix: StepId; detail?: string }> = [
     { id: "signedIn", label: t("onboarding.done.rows.signedIn"), ok: signedIn, fix: "signin", detail: auth?.user?.email },
-    ...(isWindows
-      ? []
-      : [
+    ...(isMacOS
+      ? [
           { id: "screen", label: t("onboarding.done.rows.screen"), ok: screenReady, fix: "screen" as StepId },
           { id: "clicks", label: t("onboarding.done.rows.clicks"), ok: clicksReady, fix: "accessibility" as StepId },
+        ]
+      : []),
+    // Linux: no camera or mic grants exist, so no rows that could only
+    // ever read "On"; the session row says how screen sharing will go.
+    ...(isLinux
+      ? [{ id: "session", label: t("onboarding.done.rows.session"), ok: true, fix: "session" as StepId, detail: sessionDetail }]
+      : [
+          {
+            id: "camera",
+            label: t("onboarding.done.rows.camera"),
+            ok: isGranted(permissions?.camera),
+            optional: true,
+            fix: "media" as StepId,
+          },
+          {
+            id: "microphone",
+            label: t("onboarding.done.rows.microphone"),
+            ok: isGranted(permissions?.microphone),
+            optional: true,
+            fix: "media" as StepId,
+          },
         ]),
-    {
-      id: "camera",
-      label: t("onboarding.done.rows.camera"),
-      ok: isGranted(permissions?.camera),
-      optional: true,
-      fix: "media",
-    },
-    {
-      id: "microphone",
-      label: t("onboarding.done.rows.microphone"),
-      ok: isGranted(permissions?.microphone),
-      optional: true,
-      fix: "media",
-    },
   ];
   // No account in the local edition: drop the "Signed in" row.
   if (LOCAL_EDITION) rows.shift();
@@ -1677,12 +1734,12 @@ function DoneStep({
           {t("onboarding.done.screenUnconfirmed")}
         </Notice>
       )}
-      {rechecked && !isMacOS && permissions === null && (
+      {rechecked && isWindows && permissions === null && (
         <Notice action={<SecondaryButton onClick={runVerify}>{t("onboarding.permission.checkAgain")}</SecondaryButton>}>
           {t("onboarding.done.windowsUnread")}
         </Notice>
       )}
-      {isMacOS && loginItem !== "unavailable" && (
+      {OFFERS_LOGIN_ITEM && loginItem !== "unavailable" && (
         <label className="mt-3 flex cursor-pointer items-center gap-3 text-[13px] text-ink-text">
           <Switch
             checked={loginItem === "enabled"}
@@ -1947,6 +2004,74 @@ function TrayVisual() {
           <path d="M5 3l14 7-6 2-2 6z" fill="#0a0d16" stroke="#fff" strokeWidth="1.5" strokeLinejoin="round" />
         </svg>
       </span>
+    </div>
+  );
+}
+
+// A Linux top bar (GNOME's, KDE's panel is the same idea): AppIndicator
+// opens Clipy's menu on any click and never reports the click itself, so the
+// picture is the icon, its menu, and "Open Clipy" at the top of it.
+function LinuxTrayVisual() {
+  const t = useDesktopT();
+  return (
+    <div className="absolute inset-0 overflow-hidden bg-[linear-gradient(160deg,#e1e6f2_0%,#e9e1f3_55%,#f5e2da_100%)]">
+      <div className="flex h-7 items-center bg-[#1d1f24] px-3 text-[11px] font-medium text-white/90">
+        <span className="rounded-full bg-white/15 px-2 py-0.5">{t("onboarding.visuals.linuxActivities")}</span>
+        <span className="mx-auto">{t("onboarding.visuals.menuBarClock")}</span>
+        <span className="flex items-center gap-3">
+          <span className="relative flex h-5 w-6 items-center justify-center rounded bg-white/20">
+            <span className="onb-ring absolute inset-[-4px] rounded-md border-2 border-flash-500" />
+            <ClipyMark size={16} />
+          </span>
+          <WifiGlyph />
+          <BatteryGlyph />
+        </span>
+      </div>
+      <div className="onb-pop absolute right-[52px] top-9 w-[168px] rounded-lg border border-subtle bg-surface py-1.5 text-[12px] text-ink-text shadow-pop">
+        <div className="mx-1.5 rounded-md bg-flash-500 px-2.5 py-1 font-semibold text-white">{t("native.tray.openClipy")}</div>
+        <div className="mx-3 my-1 border-t border-subtle" />
+        <div className="px-4 py-1">{t("native.tray.startRecording")}</div>
+        <div className="px-4 py-1 text-ink-secondary">{t("native.tray.settings")}</div>
+      </div>
+      <div className="absolute left-6 top-14 max-w-[170px] text-[12px] font-medium leading-snug text-ink-text/80">
+        {t("onboarding.visuals.linuxTrayHint")}
+      </div>
+    </div>
+  );
+}
+
+// X11: Clipy reads the screen itself. Wayland: the desktop's own sharing
+// dialog comes first. A sketch of each, in the brand colours.
+function SessionVisual({ session }: { session: DesktopSessionKind }) {
+  const t = useDesktopT();
+  return (
+    <div className="absolute inset-0 flex items-center justify-center bg-[radial-gradient(120%_90%_at_20%_0%,#fff1ec_0%,#faf6f0_55%)]">
+      <div className="relative h-[150px] w-[250px] rounded-lg border border-subtle bg-surface shadow-pop">
+        <div className="flex h-5 items-center gap-1 border-b border-subtle px-2">
+          <span className="h-1.5 w-1.5 rounded-full bg-stone-300" />
+          <span className="h-1.5 w-1.5 rounded-full bg-stone-300" />
+          <span className="h-1.5 w-1.5 rounded-full bg-stone-300" />
+        </div>
+        {session === "wayland" ? (
+          <div className="absolute left-1/2 top-1/2 w-[170px] -translate-x-1/2 -translate-y-1/2 rounded-lg border border-subtle bg-canvas p-2.5 shadow-soft">
+            <p className="text-[11px] font-semibold text-ink-text">{t("onboarding.visuals.shareTitle")}</p>
+            <div className="mt-1.5 grid grid-cols-2 gap-1.5">
+              <span className="h-8 rounded border-2 border-flash-500 bg-row" />
+              <span className="h-8 rounded bg-row" />
+            </div>
+            <div className="mt-2 flex justify-end">
+              <span className="rounded bg-flash-500 px-2 py-0.5 text-[10px] font-semibold text-white">{t("onboarding.visuals.shareButton")}</span>
+            </div>
+          </div>
+        ) : (
+          <div className="absolute inset-3 top-7 rounded border-2 border-dashed border-flash-500/80">
+            <span className="absolute -top-2.5 left-2 flex items-center gap-1 rounded-full bg-flash-500 px-2 py-0.5 text-[10px] font-semibold text-white">
+              <span className="h-1.5 w-1.5 rounded-full bg-white" />
+              {t("onboarding.visuals.startRecording")}
+            </span>
+          </div>
+        )}
+      </div>
     </div>
   );
 }

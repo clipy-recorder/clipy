@@ -70,6 +70,9 @@ mod capture;
 // X11 display and window discovery for Clipy Local on Linux (#727).
 #[cfg(target_os = "linux")]
 mod linux_x11;
+// `.arec` files the Linux file manager hands over in argv (#727).
+#[cfg(target_os = "linux")]
+mod launch_args;
 // Windows only (the tests run everywhere): when hiding an overlay from
 // capture would draw it as a black box instead.
 #[cfg(any(target_os = "windows", test))]
@@ -162,6 +165,42 @@ fn unsupported_on_this_platform(operation: &str) -> String {
     format!("{operation} is not supported on {platform} yet.")
 }
 
+/// The desktop session for the Linux setup step: "x11", "wayland" or
+/// "unknown". Wayland changes what setup says (the desktop asks to share the
+/// screen on every take), not what it requires.
+#[tauri::command]
+fn get_desktop_session() -> &'static str {
+    #[cfg(target_os = "linux")]
+    {
+        desktop_session_kind(&linux_x11::session_type())
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        "unknown"
+    }
+}
+
+/// `XDG_SESSION_TYPE` as setup names it; "tty", "mir" and unset are unknown.
+#[cfg(any(target_os = "linux", test))]
+fn desktop_session_kind(session_type: &str) -> &'static str {
+    match session_type {
+        "x11" => "x11",
+        "wayland" => "wayland",
+        _ => "unknown",
+    }
+}
+
+/// Whether this Linux build must register `clipy-local://` itself. A deb or
+/// rpm install declares the scheme in its packaged `.desktop` entry, so
+/// writing a second handler into `~/.local/share/applications` on every launch
+/// would only add a duplicate. An AppImage, or a binary run from a build
+/// folder, has no installed entry, and registering at runtime is the only way
+/// its links open.
+#[cfg(any(target_os = "linux", test))]
+fn linux_registers_scheme_at_runtime(appimage: bool, executable: &std::path::Path) -> bool {
+    appimage || !(executable.starts_with("/usr/") || executable.starts_with("/opt/"))
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tracing_subscriber::registry()
@@ -189,6 +228,17 @@ pub fn run() {
         // instead of starting a duplicate that holds an empty pending map.
         .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
             tracing::info!("second instance args: {:?}", args);
+            // Linux: a file opened from the file manager while Clipy runs
+            // arrives here too (`Exec=clipy-local %U`). Open its viewer
+            // instead of the popover.
+            #[cfg(target_os = "linux")]
+            if launch_args::open_recordings(
+                app,
+                args.get(1..).unwrap_or_default(),
+                std::path::Path::new(&_cwd),
+            ) {
+                return;
+            }
             // On Windows/Linux a clipy:// URL arrives as an argv entry. The
             // single-instance "deep-link" feature already hands those args to
             // the deep-link plugin, which fires the `on_open_url` handler
@@ -281,6 +331,7 @@ pub fn run() {
         )
         .invoke_handler(tauri::generate_handler![
             commands::ping,
+            get_desktop_session,
             edition::get_edition,
             annotation::get_annotation_color,
             annotation::set_annotation_color,
@@ -604,8 +655,17 @@ pub fn run() {
             // a full install (LaunchServices doesn't auto-scan the temp bundle).
             // On Windows / Linux: this is the only registration mechanism.
             // Non-fatal — log and continue if registration fails.
-            if let Err(e) = app.deep_link().register(edition::DEEP_LINK_SCHEME) {
-                tracing::warn!("deep link registration failed (non-fatal): {e:#}");
+            #[cfg(target_os = "linux")]
+            let register_scheme = linux_registers_scheme_at_runtime(
+                app.env().appimage.is_some(),
+                &std::env::current_exe().unwrap_or_default(),
+            );
+            #[cfg(not(target_os = "linux"))]
+            let register_scheme = true;
+            if register_scheme {
+                if let Err(e) = app.deep_link().register(edition::DEEP_LINK_SCHEME) {
+                    tracing::warn!("deep link registration failed (non-fatal): {e:#}");
+                }
             }
 
             let handle = app.handle().clone();
@@ -626,6 +686,28 @@ pub fn run() {
                     });
                 }
             });
+
+            // Linux: the deep-link plugin reads a first launch's argv while
+            // it initialises, before the handler above exists, so a
+            // `clipy-local://` link that started Clipy would be dropped. It
+            // keeps the link as the "current" one; dispatch it now. A
+            // double-clicked `.arec` that started Clipy is in argv as well.
+            #[cfg(target_os = "linux")]
+            {
+                if let Ok(Some(urls)) = app.deep_link().get_current() {
+                    for url in urls {
+                        let handle = app.handle().clone();
+                        tauri::async_runtime::spawn(async move {
+                            if let Err(err) = edition::dispatch_deep_link(&handle, &url).await {
+                                tracing::error!("launch deep link failed: {err:#}");
+                            }
+                        });
+                    }
+                }
+                let args: Vec<String> = std::env::args().skip(1).collect();
+                let cwd = std::env::current_dir().unwrap_or_default();
+                launch_args::open_recordings(app.handle(), &args, &cwd);
+            }
 
             // Menu-bar app: main window is hidden on first launch. Show it
             // via the tray "Open Clipy" item (or left-click the tray icon).
@@ -847,4 +929,38 @@ fn set_recording_controls_visible(app: &tauri::AppHandle, visible: bool) -> anyh
     window.set_always_on_top(true)?;
     window.show()?;
     Ok(())
+}
+
+#[cfg(test)]
+mod shell_tests {
+    use super::*;
+
+    #[test]
+    fn setup_names_x11_and_wayland_and_nothing_else() {
+        assert_eq!(desktop_session_kind("x11"), "x11");
+        assert_eq!(desktop_session_kind("wayland"), "wayland");
+        assert_eq!(desktop_session_kind("tty"), "unknown");
+        assert_eq!(desktop_session_kind(""), "unknown");
+    }
+
+    #[test]
+    fn only_unpackaged_linux_builds_register_the_scheme_themselves() {
+        use std::path::Path;
+        // deb and rpm installs carry x-scheme-handler in their .desktop entry.
+        let packaged = [
+            (false, "/usr/bin/clipy-local"),
+            (false, "/opt/clipy/clipy-local"),
+        ];
+        for (appimage, exe) in packaged {
+            assert!(!linux_registers_scheme_at_runtime(appimage, Path::new(exe)));
+        }
+        // An AppImage mounts under /tmp; a dev build runs from target/.
+        let unpackaged = [
+            (true, "/tmp/.mount_x/usr/bin/clipy-local"),
+            (false, "/home/me/clipy/target/debug/clipy-local"),
+        ];
+        for (appimage, exe) in unpackaged {
+            assert!(linux_registers_scheme_at_runtime(appimage, Path::new(exe)));
+        }
+    }
 }

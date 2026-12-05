@@ -7,7 +7,7 @@ import { Icon, InlineSelect, Notice, SectionTitle, SettingRow } from "../compone
 import { MeetingSettings } from "../components/recorder/MeetingSettings";
 import { LOCAL_PROJECT_URL } from "../lib/edition";
 import { useDesktopT, type DesktopT } from "../lib/messages";
-import { deviceName, isWindows } from "../lib/platform";
+import { deviceName, hasAppleSpeech } from "../lib/platform";
 import { TRANSCRIPTION_PROVIDERS } from "./transcriptionProviders";
 import {
   cancelLocalModelDownload,
@@ -91,7 +91,8 @@ const WINDOWS_TRANSCRIPTION: TranscriptionOption[] = [
   ...PROVIDER_TRANSCRIPTION,
 ];
 
-const TRANSCRIPTION_OPTIONS = isWindows ? WINDOWS_TRANSCRIPTION : MAC_TRANSCRIPTION;
+// Windows and Linux transcribe with a downloaded model; only the Mac has Apple Speech.
+const TRANSCRIPTION_OPTIONS = hasAppleSpeech ? MAC_TRANSCRIPTION : WINDOWS_TRANSCRIPTION;
 
 function choiceOf(settings: LocalSettingsDto["transcription"]): TranscriptionChoice {
   if (settings.kind === "local") return `local:${settings.localModel ?? "english-fast"}`;
@@ -524,12 +525,12 @@ function TranscriptionSection({
   const dirty = choice !== choiceOf(stored) || (keyed && (keyDraft.trim() !== "" || replacingKey || model.trim() !== (stored.model ?? "")));
 
   const refreshModels = useCallback(() => {
-    if (!isWindows) return;
+    if (hasAppleSpeech) return;
     localModelStatus().then(setModels).catch(() => {});
   }, []);
 
   useEffect(() => {
-    if (!isWindows) return;
+    if (hasAppleSpeech) return;
     refreshModels();
     let disposed = false;
     let off: (() => void) | undefined;
@@ -633,7 +634,7 @@ function TranscriptionSection({
   return (
     <SettingRow
       title={t("local.preferences.transcription.title")}
-      subtitle={t(isWindows ? "local.preferences.transcription.windowsSubtitle" : "local.preferences.transcription.macKeySubtitle")}
+      subtitle={t(hasAppleSpeech ? "local.preferences.transcription.macKeySubtitle" : "local.preferences.transcription.windowsSubtitle", { device: deviceName })}
       trailing={
         <InlineSelect<TranscriptionChoice>
           ariaLabel={t("local.preferences.transcription.title")}
@@ -734,7 +735,7 @@ export function LocalPreferences({ version, onWhatsNew }: { version: string | nu
       )}
       <div className="px-5 pt-3">
         <Notice tone="info">
-          {t(isWindows ? "local.preferences.privacyNoticeWindows" : "local.preferences.privacyNoticeMac", { device: deviceName })}
+          {t(hasAppleSpeech ? "local.preferences.privacyNoticeMac" : "local.preferences.privacyNoticeWindows", { device: deviceName })}
         </Notice>
       </div>
 

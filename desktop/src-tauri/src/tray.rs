@@ -29,6 +29,29 @@ const POINTER_SHORTCUT: &str = "⌃⇧";
 #[cfg(not(target_os = "macos"))]
 const POINTER_SHORTCUT: &str = "Ctrl+Shift";
 
+/// Linux: AppIndicator, the tray most desktops offer, opens the menu on any
+/// click and never reports the click itself, so the popover a left-click
+/// opens elsewhere would be unreachable. The idle menu leads with
+/// "Open Clipy" there, the same action as the click. (During a take the menu
+/// already leads with Stop, which is what the click does then.)
+const CLICK_ITEM_LEADS_IDLE_MENU: bool = cfg!(target_os = "linux");
+
+/// Where "Open Clipy" sits in the idle menu: first, standing in for the
+/// click, or with the other windows below the recording items.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum OpenItemPlacement {
+    First,
+    WithWindows,
+}
+
+fn idle_open_item_placement(click_item_leads: bool) -> OpenItemPlacement {
+    if click_item_leads {
+        OpenItemPlacement::First
+    } else {
+        OpenItemPlacement::WithWindows
+    }
+}
+
 /// Gap between the menu-bar icon and the top of the popover, and the
 /// minimum breathing room we keep from a screen edge.
 const POPOVER_GAP: f64 = 6.0;
@@ -466,7 +489,12 @@ fn build_menu<R: Runtime>(
                 let _ = offer_upgrade;
                 None
             };
-            let mut items: Vec<&dyn tauri::menu::IsMenuItem<R>> = vec![&primary];
+            let placement = idle_open_item_placement(CLICK_ITEM_LEADS_IDLE_MENU);
+            let mut items: Vec<&dyn tauri::menu::IsMenuItem<R>> = Vec::new();
+            if placement == OpenItemPlacement::First {
+                items.extend([&open_window as &dyn tauri::menu::IsMenuItem<R>, &separator]);
+            }
+            items.push(&primary);
             if let Some(upgrade) = &upgrade {
                 items.push(upgrade);
             }
@@ -475,9 +503,11 @@ fn build_menu<R: Runtime>(
                 items.push(restart_update);
             }
             items.extend([&pointer as &dyn tauri::menu::IsMenuItem<R>, &separator]);
+            if placement == OpenItemPlacement::WithWindows {
+                items.push(&open_window);
+            }
             items.extend([
-                &open_window as &dyn tauri::menu::IsMenuItem<R>,
-                &local_library,
+                &local_library as &dyn tauri::menu::IsMenuItem<R>,
                 &open_recordings_folder,
                 &settings,
                 &whats_new,
@@ -820,6 +850,17 @@ mod tests {
     #[test]
     fn signed_out_tray_prompts_for_sign_in_before_recording() {
         assert_eq!(idle_primary_action(false), IdlePrimaryAction::SignIn);
+    }
+
+    #[test]
+    fn open_clipy_leads_the_idle_menu_only_where_clicks_never_arrive() {
+        assert_eq!(idle_open_item_placement(true), OpenItemPlacement::First);
+        assert_eq!(
+            idle_open_item_placement(false),
+            OpenItemPlacement::WithWindows
+        );
+        // AppIndicator on Linux swallows the click; macOS and Windows get it.
+        assert_eq!(CLICK_ITEM_LEADS_IDLE_MENU, cfg!(target_os = "linux"));
     }
 
     #[test]

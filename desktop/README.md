@@ -1,13 +1,14 @@
 # Clipy Local, the desktop app
 
-A menu-bar app for macOS and a system-tray app for Windows that records your
-screen, camera and voice and turns each take into an AREC file on your own
+A menu-bar app for macOS and a system-tray app for Windows and Linux that
+records your screen, camera and voice and turns each take into an AREC file on your own
 machine: the video, the transcript, the moments that matter and a screenshot
 of each, ready for an AI agent to read. No account, nothing uploaded.
 
 The app is called **Clipy Local** (`Clipy Local.app` on macOS, "Clipy Local"
-in the Windows Start menu, in the menu bar or tray, and in System Settings
-when macOS asks for permissions). You build it yourself from this
+in the Windows Start menu and the Linux app grid, `clipy-local` on a Linux
+command line, in the menu bar or tray, and in System Settings when macOS asks
+for permissions). You build it yourself from this
 repository. It is built with Tauri 2 (Rust) and a Vite + React window.
 
 Clipy Local is not the Clipy app. The full Clipy app, with share links anyone
@@ -28,15 +29,15 @@ Tools only, `scripts/tauri-local.mjs` and `scripts/test-rust.sh` automatically
 use `scripts/xcodebuild-cidre-shims.sh`). On Windows, use Visual Studio Build
 Tools 2022 with the **Desktop development with C++** workload and a Windows 10
 or 11 SDK. You also need LLVM 18 and FFmpeg 7 shared libraries; the
-reproducible setup is below. Linux compiles but does not record yet (see
-[Linux](#linux)).
+reproducible setup is below. On Linux, install the packages in
+[Linux](#linux) first.
 
 ```bash
 cd desktop
 pnpm install --frozen-lockfile
 pnpm setup:native-deps  # once: macOS downloads the FFmpeg framework, Linux links the system FFmpeg
 pnpm tauri:dev        # run it
-pnpm tauri:build      # build the app bundle or installer
+pnpm tauri:build      # build the app bundle, installer or Linux packages
 ```
 
 On macOS, `pnpm tauri:build` writes `Clipy Local.app` and the `.dmg` installer
@@ -95,21 +96,81 @@ The recorder encodes through FFmpeg 7.
 
 ### Linux
 
-Clipy Local compiles on Linux, and CI checks it on Ubuntu 24.04, but it does
-not record there yet: starting a recording says so. On Ubuntu 24.04, install
-Tauri's prerequisites, ALSA and FFmpeg's development files:
+Clipy Local runs on Linux as a tray app. On an X11 session it records the
+whole screen, one window or a region, the microphone and system audio
+(PipeWire or PulseAudio), and a V4L2 camera, transcribes on your computer,
+and answers the agent bridge (`clipy ... --local`). Wayland: in progress.
+CI builds and tests it on Ubuntu 24.04.
+
+**X11 and Wayland.** Clipy Local reads the screen, the pointer and clicks
+through X11. Choose an "Xorg" or "X11" session at the login screen
+(`echo $XDG_SESSION_TYPE` prints `x11`). Under a Wayland session, recording
+through the desktop's own "share your screen" dialog is in progress; until it
+lands, log in with X11 to record. Setup in the app tells you which session
+you are in.
+
+There are no permissions to grant, unlike macOS: any X11 app can read the
+screen, and the microphone and camera are ordinary devices. Your user needs
+to be able to open `/dev/video*` for the camera (the `video` group on most
+distributions).
+
+**Ubuntu 24.04 and Debian 13.** Tauri's prerequisites, ALSA, PipeWire, X11
+and FFmpeg's development files:
 
 ```bash
-sudo apt-get install libwebkit2gtk-4.1-dev libxdo-dev libssl-dev \
-  libayatana-appindicator3-dev librsvg2-dev libasound2-dev \
+sudo apt-get install build-essential pkg-config clang libclang-dev file \
+  libwebkit2gtk-4.1-dev libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev \
+  libasound2-dev libpipewire-0.3-dev libspa-0.2-dev \
+  libx11-dev libxcb1-dev libxi-dev libxtst-dev libxrandr-dev libxfixes-dev \
   libavcodec-dev libavdevice-dev libavfilter-dev libavformat-dev \
   libavutil-dev libswresample-dev libswscale-dev
-pnpm setup:native-deps
-(cd src-tauri && cargo check --locked)
 ```
 
-You also need a C toolchain, `pkg-config` and `clang` (for bindgen), which
-`build-essential`, `pkg-config` and `clang` provide.
+**Fedora 40 and later.** FFmpeg comes from `ffmpeg-free` (or RPM Fusion's
+`ffmpeg-devel`):
+
+```bash
+sudo dnf install gcc gcc-c++ pkgconf-pkg-config clang clang-devel file \
+  webkit2gtk4.1-devel libxdo-devel openssl-devel libayatana-appindicator-gtk3-devel librsvg2-devel \
+  alsa-lib-devel pipewire-devel \
+  libX11-devel libxcb-devel libXi-devel libXtst-devel libXrandr-devel libXfixes-devel \
+  ffmpeg-free-devel
+```
+
+**Build and run.** Then, from `desktop/`:
+
+```bash
+pnpm install --frozen-lockfile
+pnpm setup:native-deps   # links the system FFmpeg into src-tauri/target/native-deps/
+pnpm tauri:dev           # run it
+pnpm tauri:build         # the .deb, AppImage and .rpm
+```
+
+`pnpm tauri:build` downloads and checks the sherpa-onnx archive for
+on-device transcription itself, and writes three packages under
+`src-tauri/target/release/bundle/`:
+
+- `deb/Clipy Local_<version>_amd64.deb`: `sudo apt-get install ./Clipy\ Local_*.deb`.
+  It depends on the distribution's FFmpeg libraries, so build it on the
+  release you install it on (the packages CI builds are for Ubuntu 24.04).
+- `rpm/Clipy Local-<version>-1.x86_64.rpm`: `sudo dnf install ./Clipy\ Local-*.rpm`.
+  It requires the FFmpeg libraries it was built against by soname; build it
+  on Fedora for Fedora.
+- `appimage/Clipy Local_<version>_amd64.AppImage`: carries its own FFmpeg
+  and GTK libraries. `chmod +x` it and run it; without FUSE, add
+  `--appimage-extract-and-run`. Building the AppImage without FUSE needs
+  `APPIMAGE_EXTRACT_AND_RUN=1`.
+
+Each installs a `Clipy Local` entry in the app grid, the icons, the
+`clipy-local://` link handler and the `.arec` file type, so double-clicking a
+recording opens it in Clipy Local. Start it from the app grid or with
+`clipy-local`. On GNOME the tray icon needs the AppIndicator extension
+(installed by default on Ubuntu); the first item in its menu opens Clipy
+Local's window, which is what a click on the icon does elsewhere.
+
+On Linux Clipy Local does not download a speech model by itself yet: choose
+one in Settings, Preferences, AI and transcription, or a provider with your
+own key.
 
 ### macOS permissions
 
@@ -136,7 +197,8 @@ record a webcam.
 Install and launch the result, choose a display and microphone, and record at
 least 30 seconds while speaking. Stop the take and wait for local processing
 to finish. Open the take from Clipy Local's home screen; **Show in Explorer**
-reveals its `recording.arec`. Open that AREC in Clipy Local and confirm the
+(**Show in Finder** on macOS, **Show in folder** on Linux) reveals its
+`recording.arec`. Open that AREC in Clipy Local and confirm the
 video plays and the spoken audio is present.
 
 ## Test it
@@ -191,12 +253,19 @@ Use PowerShell for `stage-sherpa-onnx.mjs`: in Git Bash the first `tar` on
 `PATH` is GNU tar, which cannot unpack the archive from a `C:\` path.
 `scripts/test-rust.sh` is for macOS and stops with a pointer here elsewhere.
 
-**Linux.** Clipy Local does not record on Linux, so CI only compiles it and
-checks the one Linux capture response, after the Linux setup above:
+**Linux.** After the Linux setup above, stage the sherpa-onnx archive and
+run the app's Rust tests. The X11 tests need a display: `CLIPY_X11_TEST_DISPLAY`
+names one to use (they skip without it), here a virtual one:
 
 ```bash
-(cd src-tauri && cargo check --locked)
-(cd src-tauri && cargo test --locked --lib commands::linux_capture_reports_unsupported_in_the_picker_and_preflight -- --exact)
+pnpm run build
+pnpm setup:native-deps
+eval "$(node scripts/stage-sherpa-onnx.mjs --linux | grep '^SHERPA_ONNX_ARCHIVE_DIR=' | sed 's/^/export /')"
+Xvfb :99 -screen 0 1920x1080x24 +extension RANDR -nolisten tcp &
+export DISPLAY=:99 CLIPY_X11_TEST_DISPLAY=:99
+(cd src-tauri && cargo test --locked --lib)
+node --test scripts/arec-validator.test.mjs
+(cd src-tauri/crates/clipy-local-stt && cargo test --locked)
 ```
 
 For the three crates CI also runs `cargo fmt --check` and

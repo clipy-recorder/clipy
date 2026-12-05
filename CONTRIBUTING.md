@@ -152,13 +152,16 @@ pnpm test
 node --test scripts/*.test.mjs    # any OS; macOS-only tests skip elsewhere
 pnpm tauri:dev                    # run the desktop app
 pnpm exec node scripts/tauri-local.mjs build --debug --bundles app  # macOS: Local mode needs a .app bundle (pnpm tauri:dev is unbundled)
-pnpm tauri:build                  # build the app bundle or installer
+pnpm tauri:build                  # build the app bundle, installer or Linux .deb, AppImage and .rpm
 ```
 
 The app's Rust tests need each OS's native setup: `bash scripts/test-rust.sh
 --locked --lib` on macOS only, and on Windows the staging steps and
-`cargo test --locked --lib --bins` in PowerShell. On Linux, CI compiles the app
-(`cargo check --locked`) and does not run its tests. The three crates in
+`cargo test --locked --lib --bins` in PowerShell. On Linux, install the
+packages in [desktop/README.md](desktop/README.md#linux), stage the sherpa-onnx
+archive and run `cargo test --locked --lib` with an X display named in
+`CLIPY_X11_TEST_DISPLAY` (Xvfb works); the steps are under "Test it" there.
+The three crates in
 `desktop/src-tauri/crates/` run on their own, as CI runs them:
 
 ```bash
@@ -206,9 +209,8 @@ its CLI pin. A wording-only README fix does not need a version bump.
 
 - Keep each pull request to one change. Say what it does and how you tested
   it. Screenshots or a short recording help for anything visible.
-- CI runs the package tests on Linux, the desktop tests on macOS, and a
-  compile check on Windows. Run the relevant
-  ones locally first.
+- CI runs the package tests on Linux, and builds and tests the desktop app
+  on macOS, Windows and Linux. Run the relevant ones locally first.
 - Keep the privacy promise: with no model provider and on-device
   transcription, nothing leaves the machine. A change that sends data
   anywhere new needs a line in the "Where your data goes" table of the

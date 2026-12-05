@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { invoke } from "@tauri-apps/api/core";
 import { useFormatter, useTranslations } from "use-intl";
-import { deviceName, isWindows } from "../lib/platform";
+import { byPlatform, deviceName, isWindows } from "../lib/platform";
 import { LOCAL_EDITION } from "../lib/edition";
 import { onLocalRecordingRenamed, renameLocalRecording } from "../lib/bridge";
 
@@ -268,7 +268,7 @@ export default function LocalModePanel({ signedIn, listAll = false, onRetentionD
         <div className="mt-2 flex flex-wrap items-center gap-3">
           {row.arec_path && <button type="button" className="rounded-sm bg-row-hover px-2 py-1 font-semibold text-ink-text" onClick={() => void copyPath(row.arec_path!)}>{copiedPath === row.arec_path ? t("pathCopied") : t("copyArecPath")}</button>}
           <button type="button" className="text-flash-600" onClick={() => void openInLibrary(row)}>{t("open")}</button>
-          <button type="button" className="text-flash-600" onClick={() => void action("open_local_recording", row)}>{isWindows ? t("showInExplorer") : t("showInFinder")}</button>
+          <button type="button" className="text-flash-600" onClick={() => void action("open_local_recording", row)}>{t(byPlatform({ mac: "showInFinder", windows: "showInExplorer", linux: "showInFolder" }))}</button>
           {canRename && !isRenaming && <button type="button" data-focus-key={`${row.id}:rename`} className="text-flash-600" onClick={() => startRename(row)}>{t("rename")}</button>}
           {(row.stage === "failed" || row.transcript_retry) && (LOCAL_EDITION || signedIn) && <button type="button" className="text-flash-600" onClick={() => void action("retry_local_recording", row)}>{t("retry")}</button>}
           <button type="button" className="text-flash-600" onClick={() => void setKept(row)}>{row.kept ? t("stopKeeping") : t("keep")}</button>

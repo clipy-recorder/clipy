@@ -11,7 +11,7 @@ import {
   setCameraEffects,
   type CameraEffects,
 } from "../../lib/cameraEffects";
-import { isMacOS, isWindows } from "../../lib/platform";
+import { deviceName, isMacOS, isWindows } from "../../lib/platform";
 import type { CameraLookDto, WebcamLayoutDto, WebcamShapeDto, WebcamSizeDto } from "../../lib/bridge";
 import { CameraLookRows } from "./CameraLookRows";
 import { CameraViewRows } from "./CameraViewRows";
@@ -261,7 +261,7 @@ export function EffectsSheet({
               ))}
             </SwatchGrid>
             <p className="mt-3 text-[11px] leading-snug text-ink-secondary">
-              {t("cutOutNote", { device: isWindows ? "PC" : "Mac" })}
+              {t("cutOutNote", { device: deviceName })}
             </p>
           </div>
         )}

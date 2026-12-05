@@ -15,7 +15,12 @@ import {
   type TranscriptionDictionaryDto,
   type TranscriptionModelDto,
 } from "../../lib/bridge";
-import { isWindows } from "../../lib/platform";
+import { isMacOS } from "../../lib/platform";
+
+/** Apple Speech, macOS text recognition and the Accessibility reader behind
+ *  the listening limit, screen names and Learn from my edits are Mac-only;
+ *  Windows and Linux get the model-only dictionary. */
+const macDictionary = isMacOS;
 import { SettingRow, Switch } from "./ui";
 
 const FIELD =
@@ -234,7 +239,7 @@ export function TranscriptionDictionary() {
       {!open && suggestionList}
       {open && (
         <div className="space-y-3">
-          <p className="text-[12px] leading-snug text-ink-secondary">{isWindows ? t("introWindows") : t("intro")}</p>
+          <p className="text-[12px] leading-snug text-ink-secondary">{macDictionary ? t("intro") : t("introWindows")}</p>
           {model && (
             <p className="text-[12px] leading-snug text-ink-secondary" data-testid="dictionary-model-hint">
               {model.hearsDictionary
@@ -306,11 +311,11 @@ export function TranscriptionDictionary() {
           )}
           {/* Windows has no Apple Speech, so no listening limit; names from
               the screen are read with macOS text recognition. */}
-          {!isWindows && entries.length > appleLimit && (
+          {macDictionary && entries.length > appleLimit && (
             <p className="text-[12px] leading-snug text-ink-secondary">{t("overAppleLimit", { limit: appleLimit })}</p>
           )}
           {full && <p className="text-[12px] leading-snug text-ink-secondary">{t("full", { max: maxEntries })}</p>}
-          {!isWindows && <div className="flex items-start gap-3 rounded-xl bg-row px-3 py-2">
+          {macDictionary && <div className="flex items-start gap-3 rounded-xl bg-row px-3 py-2">
             <div className="min-w-0 flex-1">
               <div className="text-[14px] font-medium text-ink-text">{t("screenNames.title")}</div>
               <div className="text-[12px] leading-snug text-ink-secondary">{t("screenNames.hint")}</div>
@@ -328,7 +333,7 @@ export function TranscriptionDictionary() {
           find it. */}
       {/* Learn from my edits re-reads the field through macOS Accessibility;
           Windows has no reader yet. */}
-      {!isWindows && <div className={`flex items-start gap-3 rounded-xl bg-row px-3 py-2 ${open || suggestions.length > 0 ? "mt-3" : ""}`}>
+      {macDictionary && <div className={`flex items-start gap-3 rounded-xl bg-row px-3 py-2 ${open || suggestions.length > 0 ? "mt-3" : ""}`}>
         <div className="min-w-0 flex-1">
           <div className="text-[14px] font-medium text-ink-text">{t("learnTitle")}</div>
           <div className="text-[12px] leading-snug text-ink-secondary">{t("learnHint")}</div>

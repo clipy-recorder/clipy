@@ -22,6 +22,12 @@
  *
  * No-op on non-Windows hosts (macOS keeps Apple Speech) unless `--force`.
  * Run directly, it prints `SHERPA_ONNX_ARCHIVE_DIR=<folder>`.
+ *
+ * Linux links sherpa-onnx *statically* (the crate's `static` feature), so
+ * nothing ships beside the binary there. `stageLinuxSherpaOnnxArchive()` (or
+ * `--linux`) only puts the verified static archive in a folder for
+ * SHERPA_ONNX_ARCHIVE_DIR, so the build script never downloads an unchecked
+ * copy; `scripts/tauri-local.mjs` calls it on Linux.
  */
 
 import { spawnSync } from "node:child_process";
@@ -46,6 +52,11 @@ export const ARCHIVE_URL =
 /** What ships beside the exe. `onnxruntime_providers_shared.dll` is for GPU providers only. */
 export const DLLS = ["onnxruntime.dll", "sherpa-onnx-c-api.dll"];
 const IMPORT_LIBS = ["onnxruntime.lib", "sherpa-onnx-c-api.lib"];
+/** Linux x64, linked statically. crates/clipy-local-stt/README.md pins the same SHA-256. */
+export const LINUX_ARCHIVE = `sherpa-onnx-v${SHERPA_ONNX_VERSION}-linux-x64-static-lib.tar.bz2`;
+export const LINUX_ARCHIVE_SHA256 = "082743c80ec9d3fd739df174b9e46ab08ac77c9f57a1d2b09977a7fd5324727d";
+export const LINUX_ARCHIVE_URL =
+  `https://github.com/k2-fsa/sherpa-onnx/releases/download/v${SHERPA_ONNX_VERSION}/${LINUX_ARCHIVE}`;
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const TAURI_DIR = path.join(HERE, "..", "src-tauri");
@@ -57,20 +68,20 @@ async function sha256(file) {
   return hash.digest("hex");
 }
 
-async function verified(file) {
-  return existsSync(file) && (await sha256(file)) === ARCHIVE_SHA256;
+async function verified(file, expected = ARCHIVE_SHA256) {
+  return existsSync(file) && (await sha256(file)) === expected;
 }
 
-async function download(dest) {
+async function download(dest, { url = ARCHIVE_URL, name = ARCHIVE, expected = ARCHIVE_SHA256 } = {}) {
   const partial = `${dest}.partial-${process.pid}`;
-  const response = await fetch(ARCHIVE_URL, { redirect: "follow" });
+  const response = await fetch(url, { redirect: "follow" });
   if (!response.ok || !response.body) {
-    throw new Error(`download of ${ARCHIVE} failed (HTTP ${response.status})`);
+    throw new Error(`download of ${name} failed (HTTP ${response.status})`);
   }
   try {
     await pipeline(Readable.fromWeb(response.body), createWriteStream(partial));
-    if ((await sha256(partial)) !== ARCHIVE_SHA256) {
-      throw new Error(`checksum mismatch for the downloaded ${ARCHIVE}; nothing was staged`);
+    if ((await sha256(partial)) !== expected) {
+      throw new Error(`checksum mismatch for the downloaded ${name}; nothing was staged`);
     }
     renameSync(partial, dest);
   } finally {
@@ -165,9 +176,38 @@ export async function stageSherpaOnnx({ force = false } = {}) {
   return { archiveDir, dlls: readdirSync(destDir).sort() };
 }
 
+/**
+ * Linux: the verified static archive in a folder for SHERPA_ONNX_ARCHIVE_DIR
+ * (an existing SHERPA_ONNX_ARCHIVE_DIR must already hold it). Returns
+ * `{ archiveDir }`.
+ */
+export async function stageLinuxSherpaOnnxArchive() {
+  const targetDir = env.CARGO_TARGET_DIR ? path.resolve(env.CARGO_TARGET_DIR) : path.join(TAURI_DIR, "target");
+  const archiveDir = env.SHERPA_ONNX_ARCHIVE_DIR
+    ? path.resolve(env.SHERPA_ONNX_ARCHIVE_DIR)
+    : path.join(targetDir, "sherpa-onnx-archives");
+  const archive = path.join(archiveDir, LINUX_ARCHIVE);
+  if (!(await verified(archive, LINUX_ARCHIVE_SHA256))) {
+    if (env.SHERPA_ONNX_ARCHIVE_DIR) {
+      throw new Error(
+        `${archive} is missing or does not match the pinned SHA-256 ${LINUX_ARCHIVE_SHA256}. ` +
+          "Fix the file or unset SHERPA_ONNX_ARCHIVE_DIR to download it.",
+      );
+    }
+    mkdirSync(archiveDir, { recursive: true });
+    rmSync(archive, { force: true });
+    console.log(`[stage-sherpa-onnx] downloading ${LINUX_ARCHIVE_URL}`);
+    await download(archive, { url: LINUX_ARCHIVE_URL, name: LINUX_ARCHIVE, expected: LINUX_ARCHIVE_SHA256 });
+  }
+  console.log(`[stage-sherpa-onnx] ${LINUX_ARCHIVE} verified in ${archiveDir}`);
+  return { archiveDir };
+}
+
 if (argv[1] && path.resolve(argv[1]) === fileURLToPath(import.meta.url)) {
   try {
-    const staged = await stageSherpaOnnx({ force: argv.includes("--force") });
+    const staged = argv.includes("--linux")
+      ? await stageLinuxSherpaOnnxArchive()
+      : await stageSherpaOnnx({ force: argv.includes("--force") });
     if (staged) console.log(`SHERPA_ONNX_ARCHIVE_DIR=${staged.archiveDir}`);
   } catch (error) {
     console.error(`[stage-sherpa-onnx] ${error.message}`);
