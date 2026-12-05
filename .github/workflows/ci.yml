@@ -254,7 +254,8 @@ jobs:
             libasound2-dev libpipewire-0.3-dev libspa-0.2-dev \
             libx11-dev libxcb1-dev libxi-dev libxtst-dev libxrandr-dev libxfixes-dev \
             libavcodec-dev libavdevice-dev libavfilter-dev libavformat-dev libavutil-dev libswresample-dev libswscale-dev \
-            xvfb xauth openbox pulseaudio dbus-x11 ffmpeg
+            xvfb xauth openbox xterm x11-apps x11-utils x11-xserver-utils xdotool \
+            pulseaudio pulseaudio-utils dbus-x11 ffmpeg
 
       - run: pnpm install --frozen-lockfile
       - run: pnpm test
@@ -283,18 +284,12 @@ jobs:
           printf 'SHERPA_ONNX_ARCHIVE_DIR=%s\n' "$archive_dir" >> "$GITHUB_ENV"
 
       # A virtual 1920x1080 display with RandR, a window manager (EWMH
-      # window lists, focus), and a PulseAudio server with its null sink.
-      # CLIPY_X11_TEST_DISPLAY switches on the live X11 tests.
+      # window lists, focus), a green root with a red xterm and an xclock,
+      # and a PulseAudio server whose default output and input carry steady
+      # tones. The script prints CLIPY_X11_TEST_DISPLAY and the other
+      # variables that switch the live X11, capture and mic tests on.
       - name: Start a virtual display and audio server
-        run: |
-          Xvfb :99 -screen 0 1920x1080x24 +extension RANDR -nolisten tcp &
-          for _ in $(seq 1 50); do [ -e /tmp/.X11-unix/X99 ] && break; sleep 0.1; done
-          DISPLAY=:99 openbox &
-          pulseaudio --start --exit-idle-time=-1
-          {
-            echo "DISPLAY=:99"
-            echo "CLIPY_X11_TEST_DISPLAY=:99"
-          } >> "$GITHUB_ENV"
+        run: bash scripts/linux-live-test-env.sh >> "$GITHUB_ENV"
 
       - name: Rust tests
         working-directory: desktop/src-tauri

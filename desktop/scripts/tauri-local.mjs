@@ -77,7 +77,8 @@ function ensureMacosFfmpegFrameworkLink() {
   symlinkSync(join("..", "native-deps", "Spacedrive.framework"), frameworkLink);
 }
 
-/** The hicolor sizes `tauri icon` does not make by default; Linux bundles
+/** The hicolor sizes `tauri icon` does not make by default (`pnpm tauri:icon`
+ *  makes them too, so a plain `cargo check` finds them); Linux bundles
  *  them beside 32, 64, 128, 256 and 512 (tauri.linux.conf.json). */
 const LINUX_EXTRA_ICON_SIZES = [16, 24, 48, 256];
 
