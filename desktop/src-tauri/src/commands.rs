@@ -552,7 +552,13 @@ pub async fn request_camera_permission() -> Result<(), String> {
             .await
             .map_err(|e| format!("camera permission task failed: {e}"))?
     }
-    #[cfg(not(target_os = "macos"))]
+    // Linux has no camera prompt: access is the device node's permissions,
+    // which opening the camera reports in plain words.
+    #[cfg(target_os = "linux")]
+    {
+        Ok(())
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
         crate::capture::ensure_supported()
     }
@@ -569,7 +575,15 @@ pub async fn list_webcam_devices() -> Result<Vec<WebcamDeviceDto>, String> {
             .map_err(|e| format!("webcam device listing task failed: {e}"))?
     }
 
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    // V4L2 discovery opens each node to read its capabilities.
+    #[cfg(target_os = "linux")]
+    {
+        tauri::async_runtime::spawn_blocking(crate::capture::linux_camera::list_devices)
+            .await
+            .map_err(|e| format!("webcam device listing task failed: {e}"))
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
     {
         Err(crate::unsupported_on_this_platform("Capture"))
     }
@@ -1043,6 +1057,9 @@ pub fn get_webcam_bubble_state(app: AppHandle) -> WebcamBubbleStateDto {
         Some(device_id) => (Some(Some(device_id)), true),
         None => (requested, native),
     };
+    // A camera-only take feeds the bubble native frames too.
+    #[cfg(target_os = "linux")]
+    let native = native || crate::capture::linux_camera::is_active();
     let visible = app
         .get_webview_window("webcam")
         .and_then(|w| w.is_visible().ok())
@@ -1067,7 +1084,11 @@ pub fn get_webcam_bubble_state(app: AppHandle) -> WebcamBubbleStateDto {
             {
                 crate::capture::windows_camera::is_active()
             }
-            #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+            #[cfg(target_os = "linux")]
+            {
+                crate::capture::linux_camera::is_active()
+            }
+            #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
             {
                 false
             }

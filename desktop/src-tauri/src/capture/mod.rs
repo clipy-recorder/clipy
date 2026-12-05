@@ -66,3 +66,6 @@ pub mod linux;
 pub use self::linux as platform;
 #[cfg(target_os = "windows")]
 pub use self::windows as platform;
+
+#[cfg(target_os = "linux")]
+pub mod linux_camera;

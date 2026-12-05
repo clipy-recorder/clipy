@@ -6640,6 +6640,22 @@ async fn start_capture<R: Runtime>(
                     )
                 })?
         }
+        #[cfg(target_os = "linux")]
+        Some(CaptureSourceDto::Camera { device_id }) => {
+            let (camera, camera_handles) =
+                start_linux_camera::<_, WinVideoFrame>(app, device_id, video).await?;
+            (
+                WinScreenCapturer::from_stop(camera.into_stop()),
+                WinScreenCaptureHandles {
+                    video_rx: camera_handles.video_rx,
+                    width: camera_handles.width,
+                    height: camera_handles.height,
+                    crop: None,
+                    capture: None,
+                    started_at: camera_handles.started_at,
+                },
+            )
+        }
         _ => WinScreenCapturer::start(FPS, source, video.max_height)
             .await
             .map_err(|e| {
@@ -7647,6 +7663,35 @@ fn first_frame_from_setup(
         captured_at: now,
         ..frame
     })
+}
+
+/// The Linux camera start site: a camera-only take records the camera, not
+/// the screen. The Linux pump calls this where the Windows pump calls
+/// `windows_camera::start` (`Some(CaptureSourceDto::Camera { device_id })`),
+/// with its own frame type as `V`, and wraps the capturer with
+/// `CameraCapturer::into_stop`. The handles carry `video_rx`, `width`,
+/// `height` and `started_at`; a camera has no crop and no screen viewport.
+#[cfg(target_os = "linux")]
+async fn start_linux_camera<R, V>(
+    app: &AppHandle<R>,
+    device_id: &str,
+    video: &VideoOptionsDto,
+) -> Result<(
+    crate::capture::linux_camera::CameraCapturer,
+    crate::capture::linux_camera::CameraHandles<V>,
+)>
+where
+    R: Runtime,
+    V: From<crate::capture::linux_camera::BgraFrame> + Send + 'static,
+{
+    crate::capture::linux_camera::start(app, device_id, video.max_height)
+        .await
+        .map_err(|e| {
+            crate::capture::failure::CaptureFailure::tag(
+                "camera_start_failed",
+                e.context("start Linux camera capture"),
+            )
+        })
 }
 
 /// Convert a WGC BGRA frame into an `ffmpeg::frame::Video` with the

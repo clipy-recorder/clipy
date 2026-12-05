@@ -257,6 +257,18 @@ pub struct VideoFrame {
     pub captured_at: Instant,
 }
 
+/// A camera-only take feeds the same pump as a screen take.
+impl From<crate::capture::linux_camera::BgraFrame> for VideoFrame {
+    fn from(frame: crate::capture::linux_camera::BgraFrame) -> Self {
+        Self {
+            bgra: frame.bgra,
+            width: frame.width,
+            height: frame.height,
+            captured_at: frame.captured_at,
+        }
+    }
+}
+
 /// Interleaved f32 PCM from the mic or the system-audio monitor.
 #[derive(Debug)]
 pub struct AudioChunk {
