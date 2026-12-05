@@ -77,13 +77,13 @@ fn ordered_windows(windows: Vec<WindowInfoDto>, front_to_back: &[u32]) -> Vec<Wi
 
 #[tauri::command]
 pub async fn pick_window_interactively(app: AppHandle) -> Result<Option<u32>, String> {
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
     {
         let _ = app;
         Err(crate::unsupported_on_this_platform("Window selection"))
     }
 
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
     {
         use std::time::Duration;
         use tauri::{WebviewUrl, WebviewWindowBuilder};
@@ -114,6 +114,11 @@ pub async fn pick_window_interactively(app: AppHandle) -> Result<Option<u32>, St
             let sources = crate::capture::macos::ScreenCapturer::list_sources().await;
             #[cfg(target_os = "windows")]
             let sources = crate::capture::windows::ScreenCapturer::list_sources().await;
+            // X11 reads block; keep them off the async runtime.
+            #[cfg(target_os = "linux")]
+            let sources = tokio::task::spawn_blocking(crate::linux_x11::list_sources)
+                .await
+                .map_err(|error| format!("List windows: {error}"))?;
             let sources = sources.map_err(|error| format!("List windows: {error:#}"))?;
             if sources.displays.is_empty() || sources.windows.is_empty() {
                 return Err(
@@ -175,7 +180,8 @@ pub async fn pick_window_interactively(app: AppHandle) -> Result<Option<u32>, St
                     })
                     .map_err(|error| error.to_string())?;
                 }
-                #[cfg(target_os = "windows")]
+                // X11 display rects are root pixels, physical like Windows'.
+                #[cfg(any(target_os = "windows", target_os = "linux"))]
                 {
                     overlay
                         .set_position(tauri::PhysicalPosition::new(

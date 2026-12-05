@@ -3443,13 +3443,14 @@ mod recording_controls_tests {
     }
 }
 
-/// Place a window at a rect in PHYSICAL virtual-desktop pixels (Windows).
+/// Place a window at a rect in PHYSICAL virtual-desktop pixels (Windows, and
+/// Linux, where X11 root-window pixels are physical too).
 ///
 /// Position goes first: moving onto a display with a different DPI makes
 /// Windows rescale the window (WM_DPICHANGED), so a size set before the move
 /// would be scaled away. Sizing after the move and re-asserting the position
 /// leaves the window exactly on the rect on mixed-DPI setups.
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 pub(crate) fn place_window_physical<R: Runtime>(
     window: &tauri::WebviewWindow<R>,
     x: i32,
@@ -3467,7 +3468,7 @@ pub(crate) fn place_window_physical<R: Runtime>(
 #[tauri::command]
 pub fn show_source_highlight(app: AppHandle, rect: SourceHighlightRectDto) -> Result<(), String> {
     use tauri::Manager;
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
     use tauri::{LogicalPosition, LogicalSize};
 
     if rect.width < 2.0 || rect.height < 2.0 {
@@ -3498,11 +3499,12 @@ pub fn show_source_highlight(app: AppHandle, rect: SourceHighlightRectDto) -> Re
     // off-screen and only the top-left corner was visible.
     //
     // macOS reports logical sizes (`display_logical_size`), so it must keep
-    // using logical here.
-    #[cfg(target_os = "windows")]
+    // using logical here. Linux source geometry is X11 root pixels, which
+    // are physical, like Windows.
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
     place_window_physical(&window, x as i32, y as i32, width as u32, height as u32)
         .map_err(|e| format!("highlight placement: {e}"))?;
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
     {
         window
             .set_size(LogicalSize::new(width, height))
@@ -3723,7 +3725,7 @@ pub fn show_area_select(
     purpose: AreaSelectPurposeDto,
 ) -> Result<(), String> {
     use tauri::Manager;
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
     use tauri::{LogicalPosition, LogicalSize};
 
     tracing::info!(?rect, ?purpose, "area select overlay requested");
@@ -3739,8 +3741,9 @@ pub fn show_area_select(
     // rect is physical pixels on Windows (WGC/Win32) and logical on macOS.
     // Placing a physical rect as LOGICAL scaled it by the DPI factor, so on a
     // scaled or secondary display the overlay opened oversized and shifted,
-    // partly off the display or on the wrong one.
-    #[cfg(target_os = "windows")]
+    // partly off the display or on the wrong one. Linux rects are X11 root
+    // pixels, physical like Windows'.
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
     place_window_physical(
         &window,
         rect.x.round() as i32,
@@ -3749,7 +3752,7 @@ pub fn show_area_select(
         rect.height.round() as u32,
     )
     .map_err(|e| format!("area select placement: {e}"))?;
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
     {
         window
             .set_size(LogicalSize::new(rect.width.round(), rect.height.round()))
@@ -3805,7 +3808,8 @@ pub fn hide_area_select(app: AppHandle) -> Result<(), String> {
 /// the display DPI), and capture geometry is physical, so multiply by the
 /// overlay's scale factor. The overlay sits on exactly one display, so its
 /// own factor is that display's. macOS: both sides are logical already.
-#[cfg(target_os = "windows")]
+/// Linux: as Windows, GTK's CSS pixels are logical and X11 geometry physical.
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 fn area_select_rect_to_display_pixels(
     app: &AppHandle,
     rect: SourceHighlightRectDto,
@@ -3825,7 +3829,7 @@ fn area_select_rect_to_display_pixels(
     }
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(not(any(target_os = "windows", target_os = "linux")))]
 fn area_select_rect_to_display_pixels(
     _app: &AppHandle,
     rect: SourceHighlightRectDto,
@@ -4032,13 +4036,61 @@ fn window_at_point<'a>(
         .or_else(|| windows.iter().find(contains))
 }
 
+/// The click-to-select loop: waits out the click that opened it, then
+/// follows the pointer (calling `hover` whenever the window under it
+/// changes) until a primary click picks the window there, Escape cancels, or
+/// `timeout` passes.
+#[cfg_attr(
+    not(any(target_os = "macos", target_os = "windows", target_os = "linux")),
+    allow(dead_code)
+)]
+fn poll_window_click(
+    windows: &[WindowInfoDto],
+    front_to_back: &[u32],
+    timeout: Duration,
+    mut hover: impl FnMut(Option<&WindowInfoDto>),
+) -> Option<u32> {
+    let started = Instant::now();
+    let mut last_hovered = None;
+
+    while crate::cursor_track::current_primary_button_active() {
+        if crate::cursor_track::current_escape_key_active() {
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(16));
+    }
+
+    while started.elapsed() < timeout {
+        if crate::cursor_track::current_escape_key_active() {
+            return None;
+        }
+        let Some((x, y)) = crate::cursor_track::current_cursor_position() else {
+            std::thread::sleep(Duration::from_millis(16));
+            continue;
+        };
+        let hovered = window_at_point(windows, front_to_back, x as f64, y as f64);
+        let hovered_id = hovered.map(|window| window.id);
+        if hovered_id != last_hovered {
+            hover(hovered);
+            last_hovered = hovered_id;
+        }
+        if crate::cursor_track::current_primary_button_active() {
+            return hovered_id;
+        }
+        std::thread::sleep(Duration::from_millis(16));
+    }
+    None
+}
+
 #[tauri::command]
 pub async fn pick_window_at_click(app: AppHandle) -> Result<Option<u32>, String> {
     // The picker loop itself is platform-neutral: `window_at_point` is pure
     // rect hit-testing, and the cursor/button/escape helpers in `cursor_track`
-    // all have Windows implementations via `device_query`. Only the source
-    // enumeration differs, so gate that alone rather than the whole body.
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    // all have Windows implementations via `device_query` and Linux ones via
+    // X11 (whose primary-button and Escape reads also catch a click or tap
+    // shorter than this loop's poll). Only the source enumeration differs,
+    // so gate that alone rather than the whole body.
+    #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
     {
         let main = app
             .get_webview_window("main")
@@ -4057,7 +4109,12 @@ pub async fn pick_window_at_click(app: AppHandle) -> Result<Option<u32>, String>
             let sources = crate::capture::windows::ScreenCapturer::list_sources()
                 .await
                 .map_err(|e| format!("list windows for click selection: {e:#}"))?;
-            // Empty on Windows, and that is fine: ids there are allocated in
+            #[cfg(target_os = "linux")]
+            let sources = tokio::task::spawn_blocking(crate::linux_x11::list_sources)
+                .await
+                .map_err(|e| format!("list windows for click selection: {e}"))?
+                .map_err(|e| format!("list windows for click selection: {e:#}"))?;
+            // Linux: the EWMH stacking order. Empty on Windows, and that is fine: ids there are allocated in
             // `EnumWindows` order, which IS front-to-back, so `window_at_point`
             // already resolves overlaps to the topmost window via its
             // list-order fallback.
@@ -4065,28 +4122,11 @@ pub async fn pick_window_at_click(app: AppHandle) -> Result<Option<u32>, String>
             let app_for_poll = app.clone();
 
             tokio::task::spawn_blocking(move || {
-                let started = Instant::now();
-                let mut last_hovered = None;
-
-                while crate::cursor_track::current_primary_button_active() {
-                    if crate::cursor_track::current_escape_key_active() {
-                        return None;
-                    }
-                    std::thread::sleep(Duration::from_millis(16));
-                }
-
-                while started.elapsed() < Duration::from_secs(60) {
-                    if crate::cursor_track::current_escape_key_active() {
-                        return None;
-                    }
-                    let Some((x, y)) = crate::cursor_track::current_cursor_position() else {
-                        std::thread::sleep(Duration::from_millis(16));
-                        continue;
-                    };
-                    let hovered =
-                        window_at_point(&sources.windows, &front_to_back, x as f64, y as f64);
-                    let hovered_id = hovered.map(|window| window.id);
-                    if hovered_id != last_hovered {
+                poll_window_click(
+                    &sources.windows,
+                    &front_to_back,
+                    Duration::from_secs(60),
+                    |hovered| {
                         if let Some(window) = hovered {
                             let _ = show_source_highlight(
                                 app_for_poll.clone(),
@@ -4100,14 +4140,8 @@ pub async fn pick_window_at_click(app: AppHandle) -> Result<Option<u32>, String>
                         } else {
                             let _ = hide_source_highlight(app_for_poll.clone());
                         }
-                        last_hovered = hovered_id;
-                    }
-                    if crate::cursor_track::current_primary_button_active() {
-                        return hovered_id;
-                    }
-                    std::thread::sleep(Duration::from_millis(16));
-                }
-                None
+                    },
+                )
             })
             .await
             .map_err(|e| format!("window click selection task panicked: {e}"))
@@ -4125,7 +4159,7 @@ pub async fn pick_window_at_click(app: AppHandle) -> Result<Option<u32>, String>
             (Ok(_), Err(err)) => Err(err),
         }
     }
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
     {
         let _ = app;
         Err(crate::unsupported_on_this_platform("Capture"))
@@ -4172,6 +4206,94 @@ mod window_picker_tests {
         let windows = vec![window(30, -900.0, 50.0, 700, 500)];
         let selected = window_at_point(&windows, &[], -400.0, 300.0);
         assert_eq!(selected.map(|window| window.id), Some(30));
+    }
+
+    /// Live (`CLIPY_X11_TEST_DISPLAY` set, with `xdotool` and a window
+    /// manager): a simulated click picks the topmost window under it, and
+    /// Escape cancels. Needs two windows on that display (xterm and xclock).
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn click_to_select_picks_the_topmost_window_and_escape_cancels() {
+        use std::process::Command;
+        use std::time::Duration;
+        let Ok(display) = std::env::var("CLIPY_X11_TEST_DISPLAY") else {
+            return;
+        };
+        std::env::set_var("DISPLAY", display);
+        let xdotool = |args: &[String]| {
+            assert!(Command::new("xdotool")
+                .args(args)
+                .status()
+                .unwrap()
+                .success());
+        };
+        let args = |list: &[&str]| list.iter().map(|a| a.to_string()).collect::<Vec<_>>();
+        let pick_after = |actions: Vec<Vec<String>>| {
+            let driver = std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(300));
+                for action in actions {
+                    assert!(Command::new("xdotool")
+                        .args(&action)
+                        .status()
+                        .unwrap()
+                        .success());
+                    std::thread::sleep(Duration::from_millis(60));
+                }
+            });
+            let sources = crate::linux_x11::list_sources().unwrap();
+            let front_to_back = crate::cursor_track::window_ids_front_to_back();
+            let mut hovered = Vec::new();
+            let picked = super::poll_window_click(
+                &sources.windows,
+                &front_to_back,
+                Duration::from_secs(5),
+                |w| hovered.push(w.map(|w| w.id)),
+            );
+            driver.join().unwrap();
+            (picked, hovered)
+        };
+
+        let windows = crate::linux_x11::list_windows().unwrap();
+        let mut visible = windows.iter().filter(|w| !w.minimized);
+        let (a, b) = (
+            visible.next().unwrap().clone(),
+            visible.next().unwrap().clone(),
+        );
+        // Put B over A's middle and raise it.
+        let (px, py) = (a.x + a.width as i32 / 2, a.y + a.height as i32 / 2);
+        xdotool(&args(&[
+            "windowmove",
+            &b.id.to_string(),
+            &(px - 20).to_string(),
+            &(py - 20).to_string(),
+        ]));
+        xdotool(&args(&["windowraise", &b.id.to_string()]));
+        std::thread::sleep(Duration::from_millis(300));
+        let click_at = |x: i32, y: i32| {
+            vec![
+                args(&["mousemove", &x.to_string(), &y.to_string()]),
+                args(&["click", "1"]),
+            ]
+        };
+        // The overlap: B is on top.
+        let (picked, hovered) = pick_after(click_at(px, py));
+        assert_eq!(picked, Some(b.id), "hovered {hovered:?}");
+        assert!(hovered.contains(&Some(b.id)));
+        // Raise A: the same point now picks A.
+        xdotool(&args(&["windowraise", &a.id.to_string()]));
+        std::thread::sleep(Duration::from_millis(300));
+        let (picked, _) = pick_after(click_at(px, py));
+        assert_eq!(picked, Some(a.id));
+        // Escape, tapped faster than the loop polls, cancels.
+        let (picked, _) = pick_after(vec![args(&["key", "Escape"])]);
+        assert_eq!(picked, None);
+        // Put B back where it was.
+        xdotool(&args(&[
+            "windowmove",
+            &b.id.to_string(),
+            &b.x.to_string(),
+            &b.y.to_string(),
+        ]));
     }
 }
 
