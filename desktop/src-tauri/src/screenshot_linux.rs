@@ -475,6 +475,7 @@ mod live_tests {
         if !live() {
             return;
         }
+        let _x11 = crate::cursor_track::linux_input::live_x11_test_lock();
         let displays = crate::linux_x11::list_displays().expect("displays");
         for display in &displays {
             let shot = capture_display(display.id).expect("display shot");

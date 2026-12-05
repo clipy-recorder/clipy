@@ -952,6 +952,14 @@ pub(crate) fn send_paste_keystroke() -> bool {
     sent.is_some()
 }
 
+/// Serializes the live X11 tests across modules: they share one display,
+/// its pointer, its focus and its windows.
+#[cfg(test)]
+pub(crate) fn live_x11_test_lock() -> parking_lot::MutexGuard<'static, ()> {
+    static LOCK: Mutex<()> = parking_lot::const_mutex(());
+    LOCK.lock()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1112,9 +1120,6 @@ mod live_tests {
         Some(display)
     }
 
-    /// Serializes the tests that move the shared pointer.
-    static POINTER: Mutex<()> = parking_lot::const_mutex(());
-
     fn xdotool(args: &[&str]) {
         let status = Command::new("xdotool")
             .args(args)
@@ -1151,7 +1156,7 @@ mod live_tests {
         let Some(display) = live_display() else {
             return;
         };
-        let _pointer = POINTER.lock();
+        let _x11 = live_x11_test_lock();
         warm_up();
         assert!(monitor().is_some(), "XInput2 raw events on {display}");
         let tracker = CursorTracker::start();
@@ -1245,7 +1250,7 @@ mod live_tests {
         if live_display().is_none() {
             return;
         }
-        let _pointer = POINTER.lock();
+        let _x11 = live_x11_test_lock();
         xdotool(&["mousemove", "321", "234"]);
         settle();
         assert_eq!(
@@ -1253,6 +1258,38 @@ mod live_tests {
             Some((321, 234))
         );
         assert!(current_cursor_type().is_some());
+        // Over an xterm the displayed cursor is its I-beam, which XFixes
+        // names "xterm" when it comes from a cursor theme (as on every
+        // desktop; a bare Xvfb has none unless one is named).
+        if std::path::Path::new("/usr/share/icons/Adwaita/cursors").exists() {
+            let mut term = Command::new("xterm")
+                .env("XCURSOR_THEME", "Adwaita")
+                .args(["-geometry", "30x6+40+700", "-title", "clipy-cursor-shape"])
+                .args(["-e", "sleep", "20"])
+                .spawn()
+                .expect("xterm");
+            let mut window = None;
+            for _ in 0..50 {
+                window = crate::linux_x11::list_windows()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .find(|w| w.title == "clipy-cursor-shape");
+                if window.is_some() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            let window = window.expect("themed xterm");
+            let (x, y) = (window.x + 20, window.y + 20);
+            xdotool(&["mousemove", &x.to_string(), &y.to_string()]);
+            settle();
+            let over_text = current_cursor_type();
+            xdotool(&["mousemove", "5", "5"]);
+            settle();
+            let _ = term.kill();
+            let _ = term.wait();
+            assert_eq!(over_text.as_deref(), Some("textcursor"));
+        }
         xdotool(&["mousedown", "1"]);
         settle();
         assert!(crate::cursor_track::current_primary_button_active());

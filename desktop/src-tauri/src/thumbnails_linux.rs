@@ -112,6 +112,7 @@ mod tests {
             return;
         };
         std::env::set_var("DISPLAY", display);
+        let _x11 = crate::cursor_track::linux_input::live_x11_test_lock();
         let sources = crate::linux_x11::list_sources().expect("sources");
         for d in &sources.displays {
             let url = capture_display_thumbnail(d.id).expect("display thumbnail");

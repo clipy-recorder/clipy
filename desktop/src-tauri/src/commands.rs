@@ -4220,6 +4220,7 @@ mod window_picker_tests {
             return;
         };
         std::env::set_var("DISPLAY", display);
+        let _x11 = crate::cursor_track::linux_input::live_x11_test_lock();
         let xdotool = |args: &[String]| {
             assert!(Command::new("xdotool")
                 .args(args)

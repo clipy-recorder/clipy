@@ -2485,7 +2485,15 @@ mod linux_live_tests {
             let hint = atom("x-kde-passwordManagerHint");
             conn.set_selection_owner(window, clipboard, x11rb::CURRENT_TIME)
                 .unwrap();
-            conn.flush().unwrap();
+            // A round trip, so the server has made this the owner before
+            // anything asks it.
+            let owner = conn
+                .get_selection_owner(clipboard)
+                .unwrap()
+                .reply()
+                .unwrap()
+                .owner;
+            assert_eq!(owner, window);
             let stop = Arc::new(AtomicBool::new(false));
             let thread_stop = stop.clone();
             let thread = std::thread::spawn(move || {
@@ -2575,6 +2583,7 @@ mod linux_live_tests {
             return;
         };
         std::env::set_var("DISPLAY", &display);
+        let _x11 = crate::cursor_track::linux_input::live_x11_test_lock();
 
         let before = platform::change_count();
         let plain = Owner::start("hello from clipy\n", false);
