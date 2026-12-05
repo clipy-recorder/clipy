@@ -788,6 +788,7 @@ dependencies = [
  "ffmpeg-next",
  "fs2",
  "futures",
+ "gtk",
  "image",
  "libc",
  "objc2",

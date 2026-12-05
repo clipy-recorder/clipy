@@ -114,6 +114,10 @@ tempfile = "3"
 # X11 displays (RandR), windows (EWMH), input and screen reads for Clipy Local
 # on Linux. Already in the graph through Tauri; MIT OR Apache-2.0.
 x11rb = { version = "0.13", features = ["randr", "xfixes", "xinput", "shm", "record", "xtest"] }
+# Click-through overlays (`cursor_track::set_ignore_cursor_events`): the
+# input shape is set on the GTK window directly. Already in the graph through
+# Tauri (same version); MIT.
+gtk = "0.18"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 futures = "0.3"

@@ -411,6 +411,121 @@ pub fn list_sources() -> Result<CaptureSourcesDto> {
     Ok(CaptureSourcesDto { displays, windows })
 }
 
+// ---------- Helpers for input, paste and screenshots (appended) ----------
+
+/// `window_geometry` on a connection the caller keeps open, for callers that
+/// ask several times a second (the cursor tracker's window-follow sampler).
+pub fn window_geometry_on(
+    conn: &RustConnection,
+    root: Window,
+    id: u32,
+) -> Option<(i32, i32, u32, u32)> {
+    window_rect(conn, root, id)
+}
+
+fn intern_existing(conn: &RustConnection, name: &str) -> Option<Atom> {
+    let atom = conn
+        .intern_atom(true, name.as_bytes())
+        .ok()?
+        .reply()
+        .ok()?
+        .atom;
+    (atom != 0).then_some(atom)
+}
+
+/// The window with keyboard focus as the window manager reports it
+/// (`_NET_ACTIVE_WINDOW`), else the X input focus when no EWMH window manager
+/// runs. `None` when nothing has focus.
+pub fn active_window_on(conn: &RustConnection, root: Window) -> Option<u32> {
+    if let Some(atom) = intern_existing(conn, "_NET_ACTIVE_WINDOW") {
+        let active = property_u32s(conn, root, atom, AtomEnum::WINDOW.into());
+        if let Some(&id) = active.first() {
+            return (id != 0).then_some(id);
+        }
+    }
+    let focus = conn.get_input_focus().ok()?.reply().ok()?.focus;
+    // 0 is None, 1 is PointerRoot: neither names a window.
+    (focus > 1 && focus != root).then_some(focus)
+}
+
+/// `active_window_on` on a fresh connection.
+pub fn active_window() -> Option<u32> {
+    let (conn, screen_num) = connect().ok()?;
+    let root = conn.setup().roots[screen_num].root;
+    active_window_on(&conn, root)
+}
+
+/// `_NET_WM_PID` of a window, when its client set one.
+pub fn window_pid_on(conn: &RustConnection, id: u32) -> Option<u32> {
+    let atom = intern_existing(conn, "_NET_WM_PID")?;
+    property_u32s(conn, id, atom, AtomEnum::CARDINAL.into())
+        .first()
+        .copied()
+}
+
+/// `window_pid_on` on a fresh connection.
+pub fn window_pid(id: u32) -> Option<u32> {
+    let (conn, _) = connect().ok()?;
+    window_pid_on(&conn, id)
+}
+
+/// `WM_CLASS` of a window as (instance, class), e.g. ("xterm", "XTerm").
+pub fn window_class_on(conn: &RustConnection, id: u32) -> (String, String) {
+    let raw = property_bytes(conn, id, AtomEnum::WM_CLASS.into(), AtomEnum::STRING.into());
+    let mut parts = raw
+        .split(|&b| b == 0)
+        .map(|p| String::from_utf8_lossy(p).trim().to_string());
+    let instance = parts.next().unwrap_or_default();
+    let class = parts.next().unwrap_or_default();
+    (instance, class)
+}
+
+/// Asks the window manager to raise and focus `id` (an EWMH
+/// `_NET_ACTIVE_WINDOW` request, sent as a pager so focus-stealing prevention
+/// lets it through), or sets the input focus directly when no EWMH window
+/// manager runs. True when the request was sent; activation itself is
+/// asynchronous, so callers poll `active_window` afterwards.
+pub fn activate_window(id: u32) -> bool {
+    use x11rb::protocol::xproto::{
+        ClientMessageEvent, ConfigureWindowAux, EventMask, InputFocus, StackMode,
+    };
+    let Ok((conn, screen_num)) = connect() else {
+        return false;
+    };
+    let root = conn.setup().roots[screen_num].root;
+    let wm_check = intern_existing(&conn, "_NET_SUPPORTING_WM_CHECK")
+        .map(|atom| property_u32s(&conn, root, atom, AtomEnum::WINDOW.into()))
+        .is_some_and(|ids| !ids.is_empty());
+    let sent =
+        if let (true, Some(active)) = (wm_check, intern_existing(&conn, "_NET_ACTIVE_WINDOW")) {
+            // data: source indication 2 (pager), timestamp 0 (CurrentTime), the
+            // requester's currently active window (none).
+            let event = ClientMessageEvent::new(32, id, active, [2u32, 0, 0, 0, 0]);
+            conn.send_event(
+                false,
+                root,
+                EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY,
+                event,
+            )
+            .is_ok()
+        } else {
+            let raised = conn
+                .configure_window(id, &ConfigureWindowAux::new().stack_mode(StackMode::ABOVE))
+                .is_ok();
+            raised
+                && conn
+                    .set_input_focus(InputFocus::PARENT, id, x11rb::CURRENT_TIME)
+                    .is_ok()
+        };
+    // A round trip, so the request has reached the server (and any error for
+    // a stale id has come back) before this returns.
+    sent && conn
+        .get_input_focus()
+        .ok()
+        .and_then(|c| c.reply().ok())
+        .is_some()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
