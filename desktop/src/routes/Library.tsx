@@ -19,6 +19,7 @@ import { LOCAL_EDITION } from "../lib/edition";
 import { byPlatform, deviceName, isMacOS, isWindows } from "../lib/platform";
 import { followSystemLook } from "../lib/recorderLook";
 import { groupTranscriptLines } from "../lib/transcriptLines";
+import { useRecordingVideoSrc } from "../lib/recordingVideo";
 
 /**
  * The Local library window (`#library`): every local recording on this Mac
@@ -480,6 +481,7 @@ function RecordingDetail({ row, onChanged }: { row: LocalLibraryRowDto; onChange
   const tLocal = useTranslations("desktop.local");
   const format = useFormatter();
   const { recording, missing } = useRecording(row);
+  const videoSrc = useRecordingVideoSrc(recording?.videoPath);
   const status = statusOf(row);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const [position, setPosition] = useState(0);
@@ -662,7 +664,7 @@ function RecordingDetail({ row, onChanged }: { row: LocalLibraryRowDto; onChange
         ) : recording ? (
           <video
             ref={videoRef}
-            src={convertFileSrc(recording.videoPath)}
+            src={videoSrc}
             controls
             playsInline
             preload="metadata"

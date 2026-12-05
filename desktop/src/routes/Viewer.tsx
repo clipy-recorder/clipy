@@ -30,6 +30,7 @@ import {
   type LocalRecordingDto,
 } from "../lib/bridge";
 import { suggestedName } from "./Library";
+import { useRecordingVideoSrc } from "../lib/recordingVideo";
 
 function clock(ms: number): string {
   const total = Math.max(0, Math.round(ms / 1000));
@@ -99,6 +100,7 @@ export default function Viewer() {
   // doing that appears exactly where the behaviour was just experienced.
   const openedAutomatically = useMemo(() => params.get("auto") === "1", [params]);
   const [recording, setRecording] = useState<LocalRecordingDto | null>(null);
+  const videoSrc = useRecordingVideoSrc(recording?.videoPath);
   const [error, setError] = useState<string | null>(null);
   const [revealError, setRevealError] = useState<string | null>(null);
   const [revealing, setRevealing] = useState(false);
@@ -645,7 +647,7 @@ export default function Viewer() {
         <section className="flex min-w-0 flex-1 flex-col bg-[#0a0d16] p-6">
           <video
             ref={videoRef}
-            src={convertFileSrc(recording.videoPath)}
+            src={videoSrc}
             controls
             playsInline
             onTimeUpdate={(e) => setPosition(e.currentTarget.currentTime * 1000)}

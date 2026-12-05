@@ -153,6 +153,8 @@ on-device transcription itself, and writes three packages under
 - `deb/Clipy Local_<version>_amd64.deb`: `sudo apt-get install ./Clipy\ Local_*.deb`.
   It depends on the distribution's FFmpeg libraries, so build it on the
   release you install it on (the packages CI builds are for Ubuntu 24.04).
+  It recommends `gstreamer1.0-libav`: WebKitGTK plays the recordings in the
+  library and viewer through GStreamer, which needs it for H.264 and AAC.
 - `rpm/Clipy Local-<version>-1.x86_64.rpm`: `sudo dnf install ./Clipy\ Local-*.rpm`.
   It requires the FFmpeg libraries it was built against by soname; build it
   on Fedora for Fedora.

@@ -73,6 +73,10 @@ mod linux_x11;
 // `.arec` files the Linux file manager hands over in argv (#727).
 #[cfg(target_os = "linux")]
 mod launch_args;
+// Loopback HTTP for the library and viewer players: WebKitGTK cannot play
+// `asset://` URLs (#727).
+#[cfg(target_os = "linux")]
+mod local_media;
 // Windows only (the tests run everywhere): when hiding an overlay from
 // capture would draw it as a black box instead.
 #[cfg(any(target_os = "windows", test))]
@@ -382,6 +386,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::ping,
             get_desktop_session,
+            #[cfg(target_os = "linux")]
+            local_media::local_media_url,
             edition::get_edition,
             annotation::get_annotation_color,
             annotation::set_annotation_color,

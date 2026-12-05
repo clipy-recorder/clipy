@@ -39,7 +39,12 @@
           "libswscale7",
           "xdg-utils"
         ],
-        "recommends": ["shared-mime-info", "desktop-file-utils", "pipewire-pulse | pulseaudio"],
+        "recommends": [
+          "shared-mime-info",
+          "desktop-file-utils",
+          "pipewire-pulse | pulseaudio",
+          "gstreamer1.0-libav"
+        ],
         "section": "video",
         "desktopTemplate": "linux/clipy-local.desktop",
         "files": {
