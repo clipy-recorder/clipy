@@ -4118,7 +4118,6 @@ pub async fn pick_window_at_click(app: AppHandle) -> Result<Option<u32>, String>
 async fn linux_capture_reports_unsupported_in_the_picker_and_preflight() {
     let message = "Capture is not supported on Linux yet.";
     assert_eq!(list_capture_sources().await.unwrap_err(), message);
-    assert_eq!(crate::local::local_setup().await.unwrap_err(), message);
 }
 
 #[cfg(test)]

@@ -4971,6 +4971,13 @@ mod locale_tests {
 mod linux_take_tests {
     use super::*;
 
+    /// Local mode's setup check passes on Linux: there is no speech
+    /// permission to ask for, and no system locale is claimed.
+    #[tokio::test]
+    async fn local_setup_passes_on_linux() {
+        assert_eq!(local_setup().await.unwrap(), json!({"locale": ""}));
+    }
+
     /// A sidecar like the one a capture writes: pointer moves, one click, and
     /// a Flare (Control held past the grace, X11 keycode reported as macOS
     /// 59 by the shared detector's contract).
