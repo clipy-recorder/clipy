@@ -20,7 +20,7 @@ import {
   type WebcamLayoutDto,
   type WebcamShapeDto,
 } from "../lib/bridge";
-import { isMacOS, isWindows } from "../lib/platform";
+import { isLinux, isMacOS, isWindows } from "../lib/platform";
 import { canvasBackingSize, coverSourceRect } from "../lib/cameraCanvas";
 import { webcamShapeForLayout } from "../lib/webcamAppearance";
 import {
@@ -183,8 +183,12 @@ export default function Webcam() {
     // there, so the race that motivated the macOS ban cannot occur, and
     // getUserMedia is the ONLY frame source. WGC captures the bubble window as
     // part of the display, exactly as SCK does on macOS.
+    //
+    // Linux is native-only like macOS: Rust reads the V4L2 camera and sends
+    // its frames as `native-webcam-frame` events, and a getUserMedia call
+    // here would race it for the same device before the first frame lands.
     const reconcileBubbleState = (fallbackDeviceId: string | null) => {
-      setWebFallbackEnabled(!isMacOS);
+      setWebFallbackEnabled(!isMacOS && !isLinux);
       getWebcamBubbleState()
         .then((state) => {
           if (disposed || !state.active) return;

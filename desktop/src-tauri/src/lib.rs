@@ -156,6 +156,79 @@ use tauri_plugin_store::StoreExt;
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt, EnvFilter};
 
 /// Describe a missing native operation in the error returned to the webview.
+/// The record hotkey: start the source picker when idle, stop a running take.
+/// Shared by the global-shortcut plugin and, on Wayland, the GlobalShortcuts
+/// portal (`spawn_wayland_portal_hotkey`).
+fn toggle_recording_from_hotkey(app: tauri::AppHandle) {
+    tauri::async_runtime::spawn(async move {
+        let rec = app.state::<recording::RecordingController>();
+        let phase = rec.dto().phase;
+        match phase {
+            crate::types::RecordingPhase::Idle => {
+                if !edition::can_start_recording(&app) {
+                    tray::show_main(&app);
+                    return;
+                }
+                tray::request_source_picker(&app).await;
+            }
+            crate::types::RecordingPhase::Recording | crate::types::RecordingPhase::Paused => {
+                if let Err(err) = rec.stop(&app).await {
+                    tracing::warn!("hotkey stop failed: {err:#}");
+                }
+            }
+            // Other phases (countdown / stopping / uploading) — ignore
+            // the toggle; user shouldn't be able to interrupt those
+            // mid-flight via a global hotkey.
+            _ => {}
+        }
+    });
+}
+
+/// On Wayland the global-shortcut plugin (X11 key grabs) sees only XWayland
+/// windows, so the record hotkey is bound through the desktop's
+/// GlobalShortcuts portal instead, where there is one (GNOME 48+, KDE).
+/// Elsewhere the tray menu's record entry is the way in. The portal may ask
+/// the user to confirm, and the user may pick another key in the desktop's
+/// settings; either way presses arrive here. Runs on its own thread for the
+/// app's lifetime, holding the binding.
+#[cfg(target_os = "linux")]
+fn spawn_wayland_portal_hotkey(app: tauri::AppHandle, accelerator: String) {
+    use crate::capture::linux_global_shortcuts::{
+        global_shortcuts_available, PortalShortcut, ShortcutEvent,
+    };
+    if crate::capture::linux::backend() != crate::capture::linux::Backend::Wayland {
+        return;
+    }
+    let spawned = std::thread::Builder::new()
+        .name("clipy-portal-hotkey".into())
+        .spawn(move || {
+            if !global_shortcuts_available() {
+                tracing::info!("no GlobalShortcuts portal: record from the tray menu");
+                return;
+            }
+            let bound = PortalShortcut::bind(
+                "toggle-recording",
+                "Start or stop a recording",
+                &accelerator,
+            );
+            let (_binding, events) = match bound {
+                Ok(bound) => bound,
+                Err(err) => {
+                    tracing::warn!("portal hotkey not bound: {err}");
+                    return;
+                }
+            };
+            for event in events {
+                if event == ShortcutEvent::Activated {
+                    toggle_recording_from_hotkey(app.clone());
+                }
+            }
+        });
+    if let Err(err) = spawned {
+        tracing::warn!("portal hotkey thread: {err}");
+    }
+}
+
 fn unsupported_on_this_platform(operation: &str) -> String {
     let platform = if cfg!(target_os = "linux") {
         "Linux"
@@ -302,30 +375,7 @@ pub fn run() {
                         return;
                     }
                     if recorder_actions::handle(app, shortcut) { return; }
-                    let app = app.clone();
-                    tauri::async_runtime::spawn(async move {
-                        let rec = app.state::<recording::RecordingController>();
-                        let phase = rec.dto().phase;
-                        match phase {
-                            crate::types::RecordingPhase::Idle => {
-                                if !edition::can_start_recording(&app) {
-                                    tray::show_main(&app);
-                                    return;
-                                }
-                                tray::request_source_picker(&app).await;
-                            }
-                            crate::types::RecordingPhase::Recording
-                            | crate::types::RecordingPhase::Paused => {
-                                if let Err(err) = rec.stop(&app).await {
-                                    tracing::warn!("hotkey stop failed: {err:#}");
-                                }
-                            }
-                            // Other phases (countdown / stopping / uploading) — ignore
-                            // the toggle; user shouldn't be able to interrupt those
-                            // mid-flight via a global hotkey.
-                            _ => {}
-                        }
-                    });
+                    toggle_recording_from_hotkey(app.clone());
                 })
                 .build(),
         )
@@ -639,6 +689,8 @@ pub fn run() {
             if let Err(err) = app.global_shortcut().register(toggle_shortcut) {
                 tracing::warn!("failed to register global hotkey (may be in use): {err:#}");
             }
+            #[cfg(target_os = "linux")]
+            spawn_wayland_portal_hotkey(app.handle().clone(), saved_hotkey.clone());
 
             clipboard_history::init(app.handle());
             dictation_history::init(app.handle());
