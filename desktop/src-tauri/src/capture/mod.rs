@@ -46,3 +46,6 @@ pub mod windows_camera;
 
 #[cfg(target_os = "windows")]
 pub mod windows_camera_effects;
+
+#[cfg(target_os = "linux")]
+pub mod linux_wayland;

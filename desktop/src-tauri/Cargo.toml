@@ -114,6 +114,17 @@ tempfile = "3"
 # X11 displays (RandR), windows (EWMH), input and screen reads for Clipy Local
 # on Linux. Already in the graph through Tauri; MIT OR Apache-2.0.
 x11rb = { version = "0.13", features = ["randr", "xfixes", "xinput", "shm", "record", "xtest"] }
+# Wayland capture: the xdg-desktop-portal ScreenCast and GlobalShortcuts
+# portals (the only unprivileged route to the screen and to global keys on
+# Wayland). Built on the zbus 5 already in the graph; the async-io runtime
+# instead of the default tokio one so zbus keeps its own executor and the
+# other zbus users (notifications, single-instance) are unaffected. MIT.
+ashpd = { version = "0.13", default-features = false, features = ["async-io", "screencast", "global_shortcuts"] }
+# Consumes the portal's PipeWire video stream (SHM buffers). MIT.
+pipewire = "0.10"
+# Drives the portal's async calls from plain threads; already in the graph
+# through zbus. Apache-2.0 OR MIT.
+futures-lite = "2"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 futures = "0.3"
