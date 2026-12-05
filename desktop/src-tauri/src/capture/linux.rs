@@ -2419,17 +2419,20 @@ mod tests {
 mod live_tests {
     use super::*;
 
-    fn live_display() -> Option<String> {
+    /// The live display, held for the whole test: every live X11 test in
+    /// the crate shares one server, its windows and its pointer.
+    fn live_display() -> Option<(String, parking_lot::MutexGuard<'static, ()>)> {
         let display = std::env::var("CLIPY_X11_TEST_DISPLAY").ok()?;
+        let guard = crate::cursor_track::linux_input::live_x11_test_lock();
         std::env::set_var("DISPLAY", &display);
-        Some(display)
+        Some((display, guard))
     }
 
     #[tokio::test]
     async fn captures_the_primary_display_at_the_requested_rate() {
-        if live_display().is_none() {
+        let Some(_live) = live_display() else {
             return;
-        }
+        };
         let (capturer, mut handles) = ScreenCapturer::start(30, None, None).await.expect("start");
         assert!(handles.width >= 2 && handles.height >= 2);
         let deadline = Instant::now() + Duration::from_secs(1);
@@ -2451,9 +2454,12 @@ mod live_tests {
     /// real rate: the samples received match the time elapsed.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn the_default_mic_delivers_audio_in_real_time() {
-        if live_display().is_none() || std::env::var_os("CLIPY_TEST_MIC").is_none() {
+        if std::env::var_os("CLIPY_TEST_MIC").is_none() {
             return;
         }
+        let Some(_live) = live_display() else {
+            return;
+        };
         let (mic, mut rx) = MicCapturer::start().expect("open the default mic");
         let started = Instant::now();
         let mut frames = 0usize;
@@ -2486,9 +2492,9 @@ mod live_tests {
 
     #[tokio::test]
     async fn a_closed_window_is_refused_before_the_countdown() {
-        if live_display().is_none() {
+        let Some(_live) = live_display() else {
             return;
-        }
+        };
         let err = check_source_available(Some(&CaptureSourceDto::Window { id: 0x7fff_fff0 }))
             .expect_err("no such window");
         assert_eq!(

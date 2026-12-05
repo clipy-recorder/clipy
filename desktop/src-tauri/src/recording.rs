@@ -7281,8 +7281,31 @@ async fn start_capture<R: Runtime>(
     // Cursor tracker — see macOS construction site above for rationale. A
     // camera-only recording has no screen for the cursor to map onto.
     // Pause-aware so its stamps skip the paused time the video now cuts out.
-    let cursor_tracker = cursor_capture
-        .map(|_| crate::cursor_track::CursorTracker::start_paused_aware(Arc::clone(&pause)));
+    //
+    // On Linux a window take follows its window (the X11 backend re-reads
+    // the window's geometry every frame), so the tracker samples the
+    // window's viewport too, exactly as the macOS window take does (#596).
+    // A resized window is letterboxed into the first size; no placement is
+    // published for that yet, so the viewport stays the window itself.
+    #[cfg(target_os = "linux")]
+    let capture_timeline = match (source, cursor_capture) {
+        (Some(CaptureSourceDto::Window { id }), Some(initial)) => {
+            Some(crate::cursor_track::CaptureTimelineConfig {
+                window_id: *id,
+                initial,
+                content: Arc::new(parking_lot::Mutex::new(None)),
+            })
+        }
+        _ => None,
+    };
+    #[cfg(not(target_os = "linux"))]
+    let capture_timeline = None;
+    let cursor_tracker = cursor_capture.map(|_| {
+        crate::cursor_track::CursorTracker::start_paused_aware_with_capture_timeline(
+            Arc::clone(&pause),
+            capture_timeline,
+        )
+    });
 
     // `pause` is created above, before the pump task, so the pump holds a
     // handle and can actually honour mute/pause. The live mic arm feeds
@@ -9804,6 +9827,10 @@ mod cursor_sidecar_tests {
         // Spin up a real tracker for a tiny window so the polling thread
         // has a chance to capture at least one sample (even if the mouse
         // is idle, the start-state Move is recorded on the first poll).
+        // On Linux with a live X server the tracker reads the real pointer,
+        // so wait out the live tests that click on it.
+        #[cfg(target_os = "linux")]
+        let _live = crate::cursor_track::linux_input::live_x11_test_lock();
         let tracker = CursorTracker::start();
         std::thread::sleep(Duration::from_millis(60));
         let track = tracker.stop();
@@ -11450,6 +11477,8 @@ mod linux_live_recording_tests {
         // An X server named by CLIPY_X11_TEST_DISPLAY, or the Wayland session
         // this runs in (scripts/wayland-headless-test.sh) when
         // CLIPY_CAPTURE_TEST_WAYLAND=1.
+        let _live = std::env::var_os("CLIPY_X11_TEST_DISPLAY")
+            .map(|_| crate::cursor_track::linux_input::live_x11_test_lock());
         match std::env::var("CLIPY_X11_TEST_DISPLAY") {
             Ok(display) => std::env::set_var("DISPLAY", display),
             Err(_) if std::env::var("CLIPY_CAPTURE_TEST_WAYLAND").is_ok_and(|v| v == "1") => {

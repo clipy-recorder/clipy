@@ -571,6 +571,7 @@ mod live_tests {
         let Ok(display) = std::env::var("CLIPY_X11_TEST_DISPLAY") else {
             return;
         };
+        let _live = crate::cursor_track::linux_input::live_x11_test_lock();
         std::env::set_var("DISPLAY", display);
         let sources = list_sources().expect("list sources");
         assert!(!sources.displays.is_empty());

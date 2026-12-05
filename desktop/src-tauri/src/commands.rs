@@ -4229,6 +4229,7 @@ pub async fn pick_window_at_click(app: AppHandle) -> Result<Option<u32>, String>
 async fn linux_capture_lists_x11_sources_or_says_how_to_record() {
     let unsupported = crate::unsupported_on_this_platform("Capture");
     if let Ok(display) = std::env::var("CLIPY_X11_TEST_DISPLAY") {
+        let _live = crate::cursor_track::linux_input::live_x11_test_lock();
         std::env::set_var("DISPLAY", display);
         if crate::linux_x11::session_type() != "wayland" {
             let sources = list_capture_sources().await.expect("X11 sources");
