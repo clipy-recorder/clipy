@@ -1753,7 +1753,7 @@ fn transcribe_with_model<R: Runtime>(
 /// The model's segments, plus Apple's wherever the model reports a gap (a
 /// piece it could not transcribe), so a partial failure never loses text
 /// Apple already had. A gap note stays only where Apple had nothing either.
-#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 pub(crate) fn merge_model_transcript(
     apple: &[Value],
     model: &clipy_local_stt::Transcript,
@@ -1779,7 +1779,7 @@ pub(crate) fn merge_model_transcript(
     (segments, gaps)
 }
 
-#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 fn model_segments(segments: &[clipy_local_stt::Segment]) -> Vec<Value> {
     segments
         .iter()

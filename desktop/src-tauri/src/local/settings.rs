@@ -59,6 +59,28 @@ pub(crate) fn load_settings<R: Runtime>(app: &AppHandle<R>) -> StoredSettings {
     StoredSettings::from_value(value.as_ref(), PLATFORM)
 }
 
+/// Linux Dictate (`talk.rs`): the model Clipy Local's transcription
+/// settings use, when they are set to a model on this computer and it is
+/// installed. `None` for a provider (dictated words never leave the
+/// computer), for Off, for a model not downloaded, and in the official app.
+#[cfg(target_os = "linux")]
+pub(crate) fn local_dictation_model<R: Runtime>(
+    app: &AppHandle<R>,
+) -> Option<clipy_local_stt::LocalModelId> {
+    if crate::edition::CLOUD {
+        return None;
+    }
+    match transcription_plan(&load_settings(app)) {
+        TranscriptionPlan::Local(model) => {
+            let model = model.to_stt();
+            clipy_local_stt::model_status(model, None)
+                .installed
+                .then_some(model)
+        }
+        _ => None,
+    }
+}
+
 fn key_path<R: Runtime>(app: &AppHandle<R>) -> Option<PathBuf> {
     app.path().app_data_dir().ok().map(|dir| dir.join(KEY_FILE))
 }
