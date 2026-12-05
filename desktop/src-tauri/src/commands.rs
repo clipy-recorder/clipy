@@ -3520,6 +3520,16 @@ pub fn show_source_highlight(app: AppHandle, rect: SourceHighlightRectDto) -> Re
     if REGION_FRAME_ACTIVE.load(std::sync::atomic::Ordering::SeqCst) {
         return Ok(());
     }
+    // X11 without a compositing manager has no translucent windows: the
+    // highlight's transparent middle is drawn opaque black, so a display
+    // preview blacks out the whole screen, popover included. The recording
+    // frame and Flare skip it for the same reason.
+    #[cfg(target_os = "linux")]
+    if crate::linux_x11::session_type() != "wayland"
+        && !crate::capture::linux::compositor_running()
+    {
+        return Ok(());
+    }
 
     let window = app
         .get_webview_window("source-highlight")
