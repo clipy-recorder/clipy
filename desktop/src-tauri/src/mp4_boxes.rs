@@ -14,7 +14,7 @@
 //! as "keep it", so a damaged take that may still hold video is never
 //! deleted. The server applies the same rule at `/finalize`.
 
-use std::io::{self, Read, Seek, SeekFrom};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -104,6 +104,116 @@ pub fn scan_file(path: &Path) -> Mp4Media {
             Mp4Media::Unknown
         }
     }
+}
+
+/// Write `duration_ms` into the movie header (`mvhd`) of a finished take.
+///
+/// The encoder writes a fragmented MP4 with `empty_moov`: the `moov` goes
+/// out before any media, so its `mvhd` says the movie lasts 0, and with
+/// `skip_trailer` there is no `mfra` index either. AVFoundation and Media
+/// Foundation add up the fragments; GStreamer, which plays the Linux library
+/// and viewer through WebKitGTK, trusts the 0 and shows the length of the
+/// first fragment or so, with a seek bar to match. The `moov` keeps its size,
+/// so the field is rewritten in place. `Ok(false)` when the file has no
+/// `mvhd` where a recording keeps it.
+#[cfg(any(target_os = "linux", test))]
+pub fn set_movie_duration<F: Read + Write + Seek>(
+    file: &mut F,
+    len: u64,
+    duration_ms: u64,
+) -> io::Result<bool> {
+    let mut offset = 0u64;
+    // `ftyp`, then `moov`: a recording has a handful of boxes before it.
+    for _ in 0..8 {
+        let Some((size, header)) = box_at(file, offset, len)? else {
+            return Ok(false);
+        };
+        if &header.kind == b"moov" {
+            let end = offset + size;
+            let mut child = offset + header.len;
+            while child < end {
+                let Some((child_size, child_header)) = box_at(file, child, end)? else {
+                    return Ok(false);
+                };
+                if &child_header.kind == b"mvhd" {
+                    return write_mvhd_duration(file, child + child_header.len, duration_ms);
+                }
+                child += child_size;
+            }
+            return Ok(false);
+        }
+        offset += size;
+    }
+    Ok(false)
+}
+
+#[cfg(any(target_os = "linux", test))]
+struct BoxHeader {
+    kind: [u8; 4],
+    len: u64,
+}
+
+/// The size and header of the box at `offset`, when it fits before `end`.
+#[cfg(any(target_os = "linux", test))]
+fn box_at<F: Read + Seek>(
+    file: &mut F,
+    offset: u64,
+    end: u64,
+) -> io::Result<Option<(u64, BoxHeader)>> {
+    if end.saturating_sub(offset) < 8 {
+        return Ok(None);
+    }
+    file.seek(SeekFrom::Start(offset))?;
+    let mut head = [0u8; 8];
+    file.read_exact(&mut head)?;
+    let kind = [head[4], head[5], head[6], head[7]];
+    let (size, len) = match u32::from_be_bytes([head[0], head[1], head[2], head[3]]) {
+        1 => {
+            let mut large = [0u8; 8];
+            file.read_exact(&mut large)?;
+            (u64::from_be_bytes(large), 16)
+        }
+        0 => (end - offset, 8),
+        n => (u64::from(n), 8),
+    };
+    Ok((size >= len && size <= end - offset).then_some((size, BoxHeader { kind, len })))
+}
+
+/// `payload` is where the `mvhd` full-box version byte sits.
+#[cfg(any(target_os = "linux", test))]
+fn write_mvhd_duration<F: Read + Write + Seek>(
+    file: &mut F,
+    payload: u64,
+    duration_ms: u64,
+) -> io::Result<bool> {
+    file.seek(SeekFrom::Start(payload))?;
+    let mut version = [0u8; 4];
+    file.read_exact(&mut version)?;
+    // Creation and modification times come first: 4 bytes each in version
+    // 0, 8 in version 1. Then the timescale (4) and the duration (4 or 8).
+    let times = match version[0] {
+        0 => 8,
+        1 => 16,
+        _ => return Ok(false),
+    };
+    file.seek(SeekFrom::Start(payload + 4 + times))?;
+    let mut timescale = [0u8; 4];
+    file.read_exact(&mut timescale)?;
+    let timescale = u64::from(u32::from_be_bytes(timescale));
+    if timescale == 0 {
+        return Ok(false);
+    }
+    let duration = duration_ms.saturating_mul(timescale) / 1000;
+    if version[0] == 0 {
+        let Ok(duration) = u32::try_from(duration) else {
+            return Ok(false);
+        };
+        file.write_all(&duration.to_be_bytes())?;
+    } else {
+        file.write_all(&duration.to_be_bytes())?;
+    }
+    file.flush()?;
+    Ok(true)
 }
 
 #[cfg(test)]
@@ -213,6 +323,59 @@ mod tests {
         bytes.extend_from_slice(&4u32.to_be_bytes());
         bytes.extend_from_slice(b"free");
         assert_eq!(run(&bytes), Mp4Media::Unknown);
+    }
+
+    /// `mvhd` version 0: version/flags, two times, timescale, duration.
+    fn mvhd_v0(timescale: u32, duration: u32) -> Vec<u8> {
+        let mut payload = vec![0u8; 12];
+        payload.extend_from_slice(&timescale.to_be_bytes());
+        payload.extend_from_slice(&duration.to_be_bytes());
+        payload.extend(std::iter::repeat_n(0u8, 80));
+        let mut out = ((8 + payload.len()) as u32).to_be_bytes().to_vec();
+        out.extend_from_slice(b"mvhd");
+        out.extend(payload);
+        out
+    }
+
+    fn container(kind: &[u8; 4], children: &[Vec<u8>]) -> Vec<u8> {
+        let body: Vec<u8> = children.concat();
+        let mut out = ((8 + body.len()) as u32).to_be_bytes().to_vec();
+        out.extend_from_slice(kind);
+        out.extend(body);
+        out
+    }
+
+    #[test]
+    fn movie_duration_is_written_into_mvhd_in_place() {
+        let moov = container(b"moov", &[mvhd_v0(1000, 0), boxed(b"trak", 64)]);
+        let mut bytes = boxed(b"ftyp", 20);
+        bytes.extend(&moov);
+        bytes.extend(boxed(b"moof", 40));
+        bytes.extend(boxed(b"mdat", 500));
+        let before = bytes.clone();
+        let len = bytes.len() as u64;
+        let mut file = Cursor::new(bytes);
+        assert!(set_movie_duration(&mut file, len, 288_074).unwrap());
+        let after = file.into_inner();
+        assert_eq!(after.len(), before.len());
+        // ftyp (28) + moov header (8) + mvhd header (8) + 12 bytes + timescale.
+        let at = 28 + 8 + 8 + 16;
+        assert_eq!(after[at..at + 4], 288_074u32.to_be_bytes());
+        let mut changed = (0..after.len()).filter(|&i| after[i] != before[i]);
+        assert!(changed.all(|i| (at..at + 4).contains(&i)));
+    }
+
+    #[test]
+    fn movie_duration_needs_an_mvhd() {
+        let mut bytes = boxed(b"ftyp", 20);
+        bytes.extend(container(b"moov", &[boxed(b"trak", 64)]));
+        let len = bytes.len() as u64;
+        let before = bytes.clone();
+        let mut file = Cursor::new(bytes);
+        assert!(!set_movie_duration(&mut file, len, 1000).unwrap());
+        assert_eq!(file.into_inner(), before);
+        let mut junk = Cursor::new(vec![0xffu8; 64]);
+        assert!(!set_movie_duration(&mut junk, 64, 1000).unwrap());
     }
 
     #[test]

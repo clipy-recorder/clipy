@@ -87,6 +87,9 @@ pub struct Mp4Encoder {
     last_video_pts_us: Option<i64>,
     /// One video frame at the configured rate, in `VIDEO_TIME_BASE`.
     frame_interval_us: i64,
+    /// The file, for `write_movie_duration`.
+    #[cfg(target_os = "linux")]
+    path: std::path::PathBuf,
 }
 
 // SAFETY: ffmpeg's context types wrap raw pointers, so the compiler
@@ -283,6 +286,8 @@ impl Mp4Encoder {
             silence_prefill: false,
             last_video_pts_us: None,
             frame_interval_us: VIDEO_TIME_BASE as i64 / i64::from(cfg.fps.max(1)),
+            #[cfg(target_os = "linux")]
+            path: path.to_path_buf(),
         })
     }
 
@@ -383,7 +388,40 @@ impl Mp4Encoder {
                 return Err(anyhow!("write_trailer: {err:?}"));
             }
         }
+        #[cfg(target_os = "linux")]
+        self.write_movie_duration();
         Ok(())
+    }
+
+    /// Give the finished file its real length in `mvhd`, which `empty_moov`
+    /// left at 0 (see `mp4_boxes::set_movie_duration`). GStreamer, the
+    /// library and viewer player on Linux, reads only that. Best effort: the
+    /// take plays either way.
+    #[cfg(target_os = "linux")]
+    fn write_movie_duration(&self) {
+        let video_end_us = self
+            .last_video_pts_us
+            .map_or(0, |pts| pts.saturating_add(self.frame_interval_us));
+        let audio_end_us = self.audio.buffer.next_sample_pts.unwrap_or(0)
+            * i64::from(VIDEO_TIME_BASE)
+            / i64::from(SAMPLE_RATE);
+        let duration_ms = u64::try_from(video_end_us.max(audio_end_us) / 1000).unwrap_or(0);
+        if duration_ms == 0 {
+            return;
+        }
+        let result = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&self.path)
+            .and_then(|mut file| {
+                let len = file.metadata()?.len();
+                crate::mp4_boxes::set_movie_duration(&mut file, len, duration_ms)
+            });
+        match result {
+            Ok(true) => {}
+            Ok(false) => tracing::warn!("MP4 has no movie header to give its duration"),
+            Err(err) => tracing::warn!("could not write the MP4 duration: {err}"),
+        }
     }
 }
 
@@ -1713,6 +1751,19 @@ mod tests {
             bytes.windows(4).any(|w| w == b"moov"),
             "MP4 must contain a moov box"
         );
+        #[cfg(target_os = "linux")]
+        {
+            // `finish` gave the movie header its length (version 0 mvhd:
+            // timescale, then duration, after the two times).
+            let at = bytes.windows(4).position(|w| w == b"mvhd").expect("mvhd");
+            let word = |i: usize| u32::from_be_bytes(bytes[i..i + 4].try_into().unwrap());
+            assert_eq!(bytes[at + 4], 0, "mvhd version");
+            let duration_ms = u64::from(word(at + 20)) * 1000 / u64::from(word(at + 16));
+            assert!(
+                (900..=1100).contains(&duration_ms),
+                "mvhd duration {duration_ms} ms"
+            );
+        }
 
         // Hand the file to ffprobe — if it can demux video + audio
         // streams cleanly, we're confident the muxer output is sound.
