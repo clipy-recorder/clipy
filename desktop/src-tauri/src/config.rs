@@ -1,13 +1,15 @@
 /// Centralized desktop config: base URLs, feature flags, env-driven overrides.
 /// Kept tiny on purpose — anything user-visible belongs in the UI layer.
 
-// The server reads the OS from this to tell Mac and Windows installs apart in
+// The server reads the OS from this to tell Mac, Windows and Linux installs apart in
 // usage analytics.
 #[cfg(target_os = "macos")]
 pub const USER_AGENT: &str = concat!("Clipy-Desktop/", env!("CARGO_PKG_VERSION"), " (macos)");
 #[cfg(target_os = "windows")]
 pub const USER_AGENT: &str = concat!("Clipy-Desktop/", env!("CARGO_PKG_VERSION"), " (windows)");
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+#[cfg(target_os = "linux")]
+pub const USER_AGENT: &str = concat!("Clipy-Desktop/", env!("CARGO_PKG_VERSION"), " (linux)");
+#[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
 pub const USER_AGENT: &str = concat!("Clipy-Desktop/", env!("CARGO_PKG_VERSION"));
 
 #[derive(Clone)]

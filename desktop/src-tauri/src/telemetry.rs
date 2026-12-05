@@ -221,7 +221,11 @@ fn reported_os() -> &'static str {
     {
         "macOS"
     }
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    #[cfg(target_os = "linux")]
+    {
+        "Linux"
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
     {
         "Other"
     }

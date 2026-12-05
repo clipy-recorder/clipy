@@ -1,11 +1,12 @@
 //! Media reads for local recordings where there is no AVFoundation: the
-//! Windows side of the `duration`, `frames` and audio ops that `apple.m`
-//! serves on macOS, on the FFmpeg the app already links for encoding.
+//! Windows and Linux side of the `duration`, `frames` and audio ops that
+//! `apple.m` serves on macOS, on the FFmpeg the app already links for
+//! encoding.
 //!
 //! Compiled into every test build so the committed fixture exercises it on
-//! macOS too; only Windows uses it at runtime.
+//! macOS too; only Windows and Linux use it at runtime.
 
-#![cfg_attr(not(target_os = "windows"), allow(dead_code))]
+#![cfg_attr(not(any(target_os = "windows", target_os = "linux")), allow(dead_code))]
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};

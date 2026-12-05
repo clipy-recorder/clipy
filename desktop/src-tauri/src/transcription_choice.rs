@@ -64,6 +64,10 @@
 //! and 0.09 on 4; the 110M models are 25 to 50 times faster than real time on
 //! one desktop core. On a slow two-core laptop v2 can make a dictation wait a
 //! few seconds, which is what `english-words` in the picker is for.
+//!
+//! Linux runs the same sherpa-onnx CPU models as Windows and no whisper.cpp,
+//! so it uses the Windows choices as they are: [`recommended_windows`] and
+//! [`listed_windows`], by the user's locale (`LANG`).
 
 pub const PARAKEET_ANE_EN: &str = "parakeet-ane-en";
 pub const PARAKEET_ANE_MULTILINGUAL: &str = "parakeet-ane-multilingual";
@@ -149,7 +153,10 @@ pub fn recommended(engines: Engines, language: Option<&str>) -> Option<&'static 
 
 /// The primary subtag of a system language tag (`en` for `en-US`, `zh` for
 /// `zh-Hans-CN`), lowercase, or `None` when the tag is missing or blank.
-#[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
+#[cfg_attr(
+    not(any(target_os = "macos", target_os = "windows", target_os = "linux")),
+    allow(dead_code)
+)]
 fn primary_subtag(language: Option<&str>) -> Option<String> {
     let language = language.map(str::trim).filter(|l| !l.is_empty())?;
     Some(
@@ -163,7 +170,7 @@ fn primary_subtag(language: Option<&str>) -> Option<String> {
 
 /// Whether a system language tag (`en`, `en-US`, `en_GB`) is English. An
 /// unknown language counts as English, the language most takes are in.
-#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "windows", target_os = "linux")), allow(dead_code))]
 pub fn is_english(language: Option<&str>) -> bool {
     primary_subtag(language).is_none_or(|primary| primary == "en")
 }
@@ -171,7 +178,7 @@ pub fn is_english(language: Option<&str>) -> bool {
 /// The model Windows Settings recommends for the PC's locale (`None` when
 /// unreadable, read as English), the one that downloads by itself there:
 /// Parakeet English (0.6B v2) on an English PC, Whisper base otherwise.
-#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "windows", target_os = "linux")), allow(dead_code))]
 pub fn recommended_windows(language: Option<&str>) -> &'static str {
     if is_english(language) {
         PARAKEET_EN
@@ -182,7 +189,7 @@ pub fn recommended_windows(language: Option<&str>) -> &'static str {
 
 /// The CPU models Windows Settings offers, in order, the default included
 /// (`list` drops the repeat).
-#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "windows", target_os = "linux")), allow(dead_code))]
 const WINDOWS_MODELS: [&str; 3] = [PARAKEET_EN, ENGLISH_WORDS, MULTILINGUAL];
 
 /// The models Settings offers besides the default, in order: Parakeet
@@ -229,7 +236,7 @@ pub fn listed(engines: Engines, language: Option<&str>, in_use: Option<&str>) ->
 /// Windows Settings' rows: the model recommended for the PC's language,
 /// then the other CPU models (Parakeet English, the 110M word-list model,
 /// Whisper base), then the model in use when it is none of those.
-#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "windows", target_os = "linux")), allow(dead_code))]
 pub fn listed_windows(language: Option<&str>, in_use: Option<&str>) -> Vec<String> {
     list(Some(recommended_windows(language)), &WINDOWS_MODELS, in_use)
 }

@@ -144,14 +144,15 @@ pub(super) async fn moments<R: Runtime>(
     validate_moments(&sidecar::plan_json(&plan), duration)
 }
 
-/// Windows: wait for the seal, then transcribe with the chosen model or key.
-/// A model that is not downloaded yet is waited for (it downloads by itself,
-/// `settings::spawn_model_setup`), so the first take after installing gets
-/// its transcript. A setting the user can fix (the download failed or was
-/// turned off, no key, nothing chosen) ends the transcript with a gap that
+/// Windows and Linux: wait for the seal, then transcribe with the chosen
+/// model or key. On Windows a model that is not downloaded yet is waited for
+/// (it downloads by itself, `settings::spawn_model_setup`), so the first take
+/// after installing gets its transcript; on Linux only a download the user
+/// started is waited for. A setting the user can fix (the model is not
+/// downloaded, no key, nothing chosen) ends the transcript with a gap that
 /// says so, and Retry transcribes again once it is fixed. An engine or
 /// provider error fails the take with Retry.
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 pub(super) fn transcribe<R: Runtime>(
     app: &AppHandle<R>,
     dir: &Path,
@@ -350,13 +351,14 @@ pub(super) fn transcribe<R: Runtime>(
     }
 }
 
-/// Windows: the chosen model is not downloaded yet. Join the download that
-/// is running (or start one, unless the user turned the automatic download
-/// off) and wait for it, showing its progress on the take. `Ok(true)` once
-/// the model is installed, `Ok(false)` when it is not coming (offline, a
-/// failed or cancelled download): the take then ends with the gap that says
+/// Windows and Linux: the chosen model is not downloaded yet. Join the
+/// download that is running (or, on Windows, start one, unless the user
+/// turned the automatic download off) and wait for it, showing its progress
+/// on the take. `Ok(true)` once the model is installed, `Ok(false)` when it
+/// is not coming (offline, a failed or cancelled download, or on Linux no
+/// download the user started): the take then ends with the gap that says
 /// so. Cancelling the take leaves the download running.
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 fn wait_for_model<R: Runtime>(
     app: &AppHandle<R>,
     dir: &Path,
@@ -370,6 +372,11 @@ fn wait_for_model<R: Runtime>(
     use super::settings as local_settings;
 
     if local_settings::auto_declined(app) && !local_settings::model_download_running(model) {
+        return Ok(false);
+    }
+    // Linux downloads a model only when the user asks for one (Settings),
+    // never on its own for a take.
+    if cfg!(target_os = "linux") && !local_settings::model_download_running(model) {
         return Ok(false);
     }
     let label = model.label();

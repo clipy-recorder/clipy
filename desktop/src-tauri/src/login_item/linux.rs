@@ -1,6 +1,17 @@
+//! Launch at login on Linux: an XDG autostart entry,
+//! `$XDG_CONFIG_HOME/autostart/<identifier>.desktop` (the Desktop Application
+//! Autostart Specification), which GNOME, KDE, Xfce, Cinnamon, MATE and LXQt
+//! all start at login. Opt-in: nothing writes it until the user turns launch
+//! at login on, and turning it off removes the file.
+
 use std::fs;
 use std::io::{self, ErrorKind, Write};
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
+
+/// What the session manager shows for the entry (GNOME's Startup
+/// Applications, KDE's Autostart).
+const NAME: &str = crate::edition::APP_NAME;
 
 pub(super) fn is_enabled(entry: &Path) -> io::Result<bool> {
     let contents = match fs::read_to_string(entry) {
@@ -32,12 +43,25 @@ pub(super) fn enable(entry: &Path, executable: &Path) -> io::Result<()> {
     let directory = entry.with_file_name("");
     fs::create_dir_all(&directory)?;
     let mut file = tempfile::NamedTempFile::new_in(directory)?;
-    write!(
-        file,
-        "[Desktop Entry]\nType=Application\nName=Clipy Local\nExec={command}\n"
-    )?;
+    write!(file, "{}", entry_contents(&command))?;
+    // 0644 like every other desktop entry: it holds no secret, and some
+    // session managers read autostart entries from a helper process. The
+    // temporary file starts at 0600; the mode is set before it is renamed
+    // into place, so the entry is never seen half-written or private.
+    file.as_file()
+        .set_permissions(fs::Permissions::from_mode(0o644))?;
+    file.as_file().sync_all()?;
     file.persist(entry).map_err(|error| error.error)?;
     Ok(())
+}
+
+/// The entry: never started in a terminal, and enabled explicitly for GNOME,
+/// whose Startup Applications reads `X-GNOME-Autostart-enabled` as its
+/// on/off switch (`is_enabled` honours a `false` the user set there).
+fn entry_contents(command: &str) -> String {
+    format!(
+        "[Desktop Entry]\nType=Application\nName={NAME}\nComment=Start {NAME} when you log in\nExec={command}\nTerminal=false\nX-GNOME-Autostart-enabled=true\n"
+    )
 }
 
 pub(super) fn disable(entry: &Path) -> io::Result<()> {
@@ -81,7 +105,6 @@ fn exec_value(executable: &Path) -> io::Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
 
     #[test]
     fn toggles_autostart_in_a_new_config_directory() {
@@ -97,8 +120,13 @@ mod tests {
         assert!(is_enabled(&entry).unwrap());
         assert_eq!(
             fs::metadata(&entry).unwrap().permissions().mode() & 0o777,
-            0o600
+            0o644
         );
+        let contents = fs::read_to_string(&entry).unwrap();
+        assert!(contents.starts_with("[Desktop Entry]\nType=Application\n"));
+        assert!(contents.contains(&format!("\nName={NAME}\n")));
+        assert!(contents.contains("\nExec=/usr/bin/env -- \"/usr/bin/clipy-desktop\"\n"));
+        assert!(contents.contains("\nTerminal=false\n"));
         assert_eq!(fs::read_dir(entry.parent().unwrap()).unwrap().count(), 1);
         disable(&entry).unwrap();
         assert!(!is_enabled(&entry).unwrap());
