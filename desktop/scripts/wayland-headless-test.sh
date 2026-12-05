@@ -184,6 +184,28 @@ wait_for "xdg-desktop-portal" 10 bus_has org.freedesktop.portal.Desktop
 
 MP4="$WORK/capture.mp4"
 cd "$TAURI_DIR"
+
+echo "== a take through the app's Linux recording pipeline (capture/linux.rs)"
+TAKE="$WORK/take.mp4"
+CLIPY_CAPTURE_TEST_WAYLAND=1 CLIPY_CAPTURE_TEST_OUT="$TAKE" CLIPY_CAPTURE_TEST_SECONDS=4 \
+  cargo test --lib records_a_take_through_the_linux_pipeline -- --nocapture --test-threads=1
+ffprobe -v error -select_streams v:0 -count_frames \
+  -show_entries stream=codec_name,width,height,nb_read_frames:format=duration \
+  -of default=noprint_wrappers=1 "$TAKE" | tee "$LOGS/ffprobe-take.txt"
+grep -q "^codec_name=h264$" "$LOGS/ffprobe-take.txt"
+grep -q "^width=$WIDTH$" "$LOGS/ffprobe-take.txt"
+grep -q "^height=$HEIGHT$" "$LOGS/ffprobe-take.txt"
+take_frames="$(sed -n 's/^nb_read_frames=//p' "$LOGS/ffprobe-take.txt")"
+[ "$take_frames" -ge 90 ] || { echo "too few frames in the take: $take_frames" >&2; exit 1; }
+take_pixel="$(ffmpeg -v error -i "$TAKE" -vf "crop=2:2:$((WIDTH * 3 / 4)):$((HEIGHT * 3 / 4))" \
+  -frames:v 1 -f rawvideo -pix_fmt rgb24 - | od -An -tx1 -N3 | tr -d ' \n')"
+echo "take pixel: #$take_pixel (want ~#$COLOUR)"
+python3 - "$take_pixel" "$COLOUR" <<'EOF'
+import sys
+got, want = (bytes.fromhex(v) for v in sys.argv[1:3])
+assert all(abs(a - b) <= 12 for a, b in zip(got, want)), (got.hex(), want.hex())
+EOF
+
 echo "== capture test"
 CLIPY_WAYLAND_LIVE=1 CLIPY_WAYLAND_EXPECT_SIZE="${WIDTH}x${HEIGHT}" \
   CLIPY_WAYLAND_EXPECT_RGB="$COLOUR" CLIPY_WAYLAND_MP4="$MP4" RUST_LOG=info \

@@ -32,8 +32,11 @@
 //!     nothing has to be installed beyond the sound server itself.
 //!
 //! Wayland: an X11 client cannot read Wayland windows (they record black), so
-//! a Wayland session is refused with a clear message (`ensure_supported`).
-//! [`Backend`] is the seam a portal + PipeWire backend joins later.
+//! a Wayland session records through the ScreenCast portal and PipeWire
+//! instead (`capture::linux_wayland`), whatever XWayland offers. The desktop's
+//! own dialog picks the screen or window, so the picker shows one "Choose in
+//! the system dialog" entry there. Without a portal the session is refused
+//! with what to install ([`Backend`]).
 
 #![cfg(target_os = "linux")]
 #![allow(dead_code)]
@@ -75,27 +78,36 @@ const TARGET_CHANNELS: u16 = crate::encoder::AUDIO_CHANNELS;
 pub enum Backend {
     /// An X11 session with a reachable X server.
     X11,
-    /// A Wayland session. Not implemented yet: needs the ScreenCast portal
-    /// and PipeWire (a `linux_wayland` backend joins here).
+    /// A Wayland session with a ScreenCast portal: frames come from the
+    /// portal's PipeWire stream (`capture::linux_wayland`).
     Wayland,
+    /// A Wayland session with no ScreenCast portal on the session bus.
+    WaylandNoPortal,
     /// No display server this process can reach (started from a TTY, SSH
     /// without forwarding, or `DISPLAY` unset).
     NoDisplay,
 }
 
-pub const WAYLAND_UNSUPPORTED: &str = "Clipy cannot record a Wayland session yet. Log out, \
-     choose an \"X11\" or \"Xorg\" session on the login screen, then record again.";
+pub const WAYLAND_NO_PORTAL: &str = "Clipy records Wayland through the desktop's \
+     screen-sharing portal, and this session has none. Install xdg-desktop-portal and the \
+     backend for your desktop (xdg-desktop-portal-gnome, -kde, -wlr or -hyprland) and log in \
+     again, or choose an \"X11\" or \"Xorg\" session on the login screen.";
 pub const NO_DISPLAY: &str = "Clipy could not reach your X11 display, so it cannot record \
      the screen. Start Clipy from your desktop session (DISPLAY must be set), then try again.";
 
 /// The backend for a session type (`linux_x11::session_type`) and whether an
 /// X server answered. Pure so the decision is tested without a display.
 ///
-/// A Wayland session is refused even when XWayland answers: XWayland only
-/// sees X11 windows, so a take of a native Wayland window, or of a display,
-/// would record black where those windows are, and nothing would say so.
+/// A Wayland session never records through XWayland, even when it answers:
+/// XWayland only sees X11 windows, so a take of a native Wayland window, or
+/// of a display, would record black where those windows are. That includes
+/// a compositor started from a console, where logind says `tty` but
+/// `WAYLAND_DISPLAY` is set. Whether a portal answers is `backend`'s job.
 pub fn backend_for(session_type: &str, x11_reachable: bool, wayland_display: bool) -> Backend {
     if session_type == "wayland" {
+        return Backend::Wayland;
+    }
+    if wayland_display && session_type != "x11" {
         return Backend::Wayland;
     }
     if x11_reachable {
@@ -107,20 +119,27 @@ pub fn backend_for(session_type: &str, x11_reachable: bool, wayland_display: boo
     Backend::NoDisplay
 }
 
-/// The backend for this process's session.
+/// The backend for this process's session. A Wayland session costs one
+/// D-Bus round trip to see whether the portal answers.
 pub fn backend() -> Backend {
     let session = crate::linux_x11::session_type();
     let wayland_display = std::env::var_os("WAYLAND_DISPLAY").is_some_and(|d| !d.is_empty());
+    let wayland = session == "wayland" || (wayland_display && session != "x11");
     // Connecting is the only reliable test: DISPLAY can name a dead server.
-    let x11 = session != "wayland" && crate::linux_x11::x11_available();
-    backend_for(&session, x11, wayland_display)
+    let x11 = !wayland && crate::linux_x11::x11_available();
+    match backend_for(&session, x11, wayland_display) {
+        Backend::Wayland if !crate::capture::linux_wayland::portal_screencast_available() => {
+            Backend::WaylandNoPortal
+        }
+        other => other,
+    }
 }
 
 /// What to tell the user when `backend` cannot record, or `None` when it can.
 pub fn unsupported_reason(backend: Backend) -> Option<&'static str> {
     match backend {
-        Backend::X11 => None,
-        Backend::Wayland => Some(WAYLAND_UNSUPPORTED),
+        Backend::X11 | Backend::Wayland => None,
+        Backend::WaylandNoPortal => Some(WAYLAND_NO_PORTAL),
         Backend::NoDisplay => Some(NO_DISPLAY),
     }
 }
@@ -133,18 +152,51 @@ pub fn ensure_supported() -> Result<(), String> {
     }
 }
 
-fn ensure_x11() -> Result<()> {
-    ensure_supported().map_err(|reason| {
-        anyhow::Error::new(CaptureFailure::new("linux_backend_unavailable", reason))
-    })
+/// The backend, or the `linux_backend_unavailable` failure saying why none
+/// can record.
+fn ensure_backend() -> Result<Backend> {
+    let backend = backend();
+    match unsupported_reason(backend) {
+        None => Ok(backend),
+        Some(reason) => Err(anyhow::Error::new(CaptureFailure::new(
+            "linux_backend_unavailable",
+            reason,
+        ))),
+    }
 }
 
-/// Displays and windows for the source picker.
+fn ensure_x11() -> Result<()> {
+    ensure_backend().map(|_| ())
+}
+
+/// Displays and windows for the source picker. On Wayland the desktop's
+/// dialog picks, so there is one entry standing for it and no windows.
 pub async fn list_sources() -> Result<CaptureSourcesDto> {
-    ensure_x11()?;
+    if ensure_backend()? == Backend::Wayland {
+        return Ok(wayland_sources());
+    }
     tokio::task::spawn_blocking(crate::linux_x11::list_sources)
         .await
         .context("join X11 source listing")?
+}
+
+/// The id of the picker's only entry on Wayland. Any display id is taken as
+/// "what the user picks in the system dialog".
+pub const WAYLAND_PORTAL_DISPLAY_ID: u32 = 1;
+
+fn wayland_sources() -> CaptureSourcesDto {
+    CaptureSourcesDto {
+        displays: vec![crate::types::DisplayInfoDto {
+            id: WAYLAND_PORTAL_DISPLAY_ID,
+            name: "Choose in the system dialog".into(),
+            x: 0.0,
+            y: 0.0,
+            // Not known until the user picks; a common size keeps layouts sane.
+            width: 1920,
+            height: 1080,
+        }],
+        windows: Vec::new(),
+    }
 }
 
 /// Bounds of a display id from the picker, in root-window pixels.
@@ -178,7 +230,9 @@ fn intern(conn: &RustConnection, name: &str) -> Result<Atom> {
 /// countdown. A minimised window is restored (picking it is a clear request
 /// to record it), as on Windows; one that stays hidden is refused.
 pub fn check_source_available(source: Option<&CaptureSourceDto>) -> Result<()> {
-    ensure_x11()?;
+    if ensure_backend()? == Backend::Wayland {
+        return wayland_source_supported(source);
+    }
     match source {
         Some(CaptureSourceDto::Window { id }) => {
             if crate::linux_x11::window_geometry(*id).is_none() {
@@ -204,6 +258,27 @@ pub fn check_source_available(source: Option<&CaptureSourceDto>) -> Result<()> {
             display_bounds(*id).map(|_| ()).ok_or_else(display_gone)
         }
         _ => Ok(()),
+    }
+}
+
+/// On Wayland the portal's dialog picks a screen or a window; a window id
+/// or a region from elsewhere (an X11 id, an agent's request) can't be
+/// honoured, so it is refused rather than silently recording something else.
+fn wayland_source_supported(source: Option<&CaptureSourceDto>) -> Result<()> {
+    match source {
+        None | Some(CaptureSourceDto::Display { .. }) | Some(CaptureSourceDto::Camera { .. }) => {
+            Ok(())
+        }
+        Some(CaptureSourceDto::Window { .. }) => Err(anyhow::Error::new(CaptureFailure::new(
+            "wayland_pick_in_dialog",
+            "On Wayland, windows are picked in the system dialog. Choose \"Choose in the \
+             system dialog\", then pick the window there.",
+        ))),
+        Some(CaptureSourceDto::Area { .. }) => Err(anyhow::Error::new(CaptureFailure::new(
+            "wayland_area_unsupported",
+            "Recording part of the screen isn't available on Wayland yet. Record a screen or \
+             a window instead.",
+        ))),
     }
 }
 
@@ -325,9 +400,17 @@ impl ScreenCapturer {
         max_height: Option<u32>,
     ) -> Result<(Self, ScreenCaptureHandles)> {
         let source = source.cloned();
-        tokio::task::spawn_blocking(move || start_x11(fps, source.as_ref(), max_height))
-            .await
-            .context("join X11 capture start")?
+        tokio::task::spawn_blocking(move || {
+            // Decided per take: a portal can appear or go away while the
+            // app runs. X11 keeps its own check inside `start_x11`.
+            if backend() == Backend::Wayland {
+                start_wayland(fps, source.as_ref(), max_height)
+            } else {
+                start_x11(fps, source.as_ref(), max_height)
+            }
+        })
+        .await
+        .context("join screen capture start")?
     }
 
     pub async fn stop(mut self) -> Result<()> {
@@ -1065,6 +1148,178 @@ fn start_x11(
             started_at,
         },
     ))
+}
+
+// ===========================================================================
+// Wayland (ScreenCast portal + PipeWire)
+// ===========================================================================
+
+/// Starts a portal screencast: the desktop's dialog picks the screen or
+/// window (skipped when the last take's restore token still holds), and the
+/// stream's frames go out as BGRA `VideoFrame`s like the X11 ones. Blocks
+/// until the user has answered and the first frame arrived.
+///
+/// The take's frame size is the first frame's (even, fitted under
+/// `max_height`). A later size change (a resized window, a screen mode
+/// change) is letterboxed into it, as a resized X11 window is. When the
+/// shared surface goes away the channel closes and the pump ends the take.
+fn start_wayland(
+    fps: u32,
+    source: Option<&CaptureSourceDto>,
+    max_height: Option<u32>,
+) -> Result<(ScreenCapturer, ScreenCaptureHandles)> {
+    use crate::capture::linux_wayland::{
+        cache_restore_token, cached_restore_token, WaylandCaptureError, WaylandCaptureOptions,
+        WaylandScreenCast, WaylandSourceKind,
+    };
+    wayland_source_supported(source)?;
+    let kind = WaylandSourceKind::Any;
+    let fps = fps.clamp(1, 120);
+    let opts = WaylandCaptureOptions {
+        kind,
+        fps,
+        // Nothing draws a metadata pointer into the take yet, so the
+        // compositor paints it, as WGC, ScreenCaptureKit and the X11 path do.
+        cursor_metadata: false,
+        restore_token: cached_restore_token(kind),
+    };
+    let (cast, frames) = WaylandScreenCast::start(opts).map_err(|err| {
+        let reason = match err {
+            WaylandCaptureError::Cancelled => "wayland_share_cancelled",
+            WaylandCaptureError::PortalUnavailable(_) => "linux_backend_unavailable",
+            WaylandCaptureError::Unsupported(_) => "wayland_source_unsupported",
+            WaylandCaptureError::Portal(_) | WaylandCaptureError::PipeWire(_) => {
+                "wayland_capture_failed"
+            }
+        };
+        anyhow::Error::new(CaptureFailure::new(reason, err.to_string()))
+    })?;
+    // Portals hand out a fresh token per session; keep it for the next take
+    // (the recorder copies it into the settings).
+    cache_restore_token(kind, cast.restore_token());
+
+    let first = frames.recv_timeout(Duration::from_secs(10)).map_err(|_| {
+        anyhow::Error::new(CaptureFailure::new(
+            "wayland_capture_failed",
+            cast.end_reason()
+                .unwrap_or_else(|| "The screen-sharing portal started but sent no picture.".into()),
+        ))
+    })?;
+    let src_w = floor_even(first.width);
+    let src_h = floor_even(first.height);
+    if src_w < 2 || src_h < 2 {
+        bail!(
+            "the portal's first frame is too small: {}x{}",
+            first.width,
+            first.height
+        );
+    }
+    let (width, height) = crate::capture::output_size::fit_capture_size(src_w, src_h, max_height);
+    let origin = cast.started_at();
+
+    let (video_tx, video_rx) = mpsc::channel::<VideoFrame>(16);
+    let mut letterbox = Letterbox { ctx: None };
+    let mut convert =
+        move |frame: crate::capture::linux_wayland::WaylandFrame| -> Result<VideoFrame> {
+            let mut bgra = frame.to_bgra();
+            if (frame.width, frame.height) != (src_w, src_h) {
+                bgra = letterbox.fit(&bgra, frame.width, frame.height, src_w, src_h)?;
+            }
+            Ok(VideoFrame {
+                bgra,
+                width: src_w,
+                height: src_h,
+                captured_at: origin + frame.pts,
+            })
+        };
+    let first = convert(first)?;
+    let started_at = first.captured_at;
+    let _ = video_tx.try_send(first);
+
+    let handle = std::thread::Builder::new()
+        .name("wayland-capture-forward".into())
+        .spawn(move || {
+            let (mut sent, mut dropped, mut errors) = (1u64, 0u64, 0u64);
+            // Ends when the stream ends (the sender is dropped) or the
+            // recorder stops listening.
+            for frame in frames.iter() {
+                match convert(frame) {
+                    Ok(frame) => match video_tx.try_send(frame) {
+                        Ok(()) => sent += 1,
+                        Err(mpsc::error::TrySendError::Full(_)) => {
+                            dropped += 1;
+                            if dropped % 30 == 1 {
+                                tracing::warn!(
+                                    dropped,
+                                    "Wayland video channel full; dropping frame"
+                                );
+                            }
+                        }
+                        Err(mpsc::error::TrySendError::Closed(_)) => break,
+                    },
+                    Err(err) => {
+                        errors += 1;
+                        if errors == 1 || errors.is_multiple_of(300) {
+                            tracing::warn!(errors, "Wayland frame conversion failed: {err:#}");
+                        }
+                    }
+                }
+            }
+            tracing::info!(
+                sent,
+                dropped,
+                errors,
+                "Wayland screen capture forwarding stopped"
+            );
+        })
+        .context("spawn Wayland capture thread")?;
+    let stop_fn: Box<dyn FnOnce() + Send> = Box::new(move || {
+        if let Some(reason) = cast.end_reason() {
+            tracing::info!(reason, "Wayland screen stream had ended");
+        }
+        let dropped_in_stream = cast.frames_dropped();
+        cast.stop();
+        if handle.join().is_err() {
+            tracing::warn!("Wayland capture thread panicked");
+        }
+        tracing::info!(dropped_in_stream, "Wayland screen capture stopped");
+    });
+
+    tracing::info!(
+        src_w,
+        src_h,
+        width,
+        height,
+        fps,
+        "Wayland screen capture started"
+    );
+    Ok((
+        ScreenCapturer {
+            stop: Some(stop_fn),
+        },
+        ScreenCaptureHandles {
+            video_rx,
+            width,
+            height,
+            crop: None,
+            // Where the shared surface sits on the desktop is not known on
+            // Wayland, and the X11 pointer reads don't see Wayland windows,
+            // so no viewport for the cursor track.
+            capture: None,
+            started_at,
+        },
+    ))
+}
+
+/// Copies the portal's restore tokens between the capture code's cache and
+/// the settings store, so the next app run skips the dialog too. The
+/// recorder calls `load` before starting a take and `save` after.
+pub fn load_wayland_restore_tokens<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
+    crate::capture::linux_wayland::load_restore_tokens_from_store(app);
+}
+
+pub fn save_wayland_restore_tokens<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
+    crate::capture::linux_wayland::save_restore_tokens_to_store(app);
 }
 
 /// Reads a frame every `1/fps`, sleeping between them. When reading falls
@@ -1943,21 +2198,58 @@ mod tests {
     use super::*;
 
     #[test]
-    fn wayland_sessions_are_refused_even_with_xwayland() {
+    fn wayland_sessions_never_record_through_xwayland() {
         assert_eq!(backend_for("wayland", true, true), Backend::Wayland);
         assert_eq!(backend_for("x11", true, false), Backend::X11);
+        // An X11 session wins even with a nested Wayland socket around.
+        assert_eq!(backend_for("x11", true, true), Backend::X11);
         // A TTY or SSH session with an X server (Xvfb, forwarding) records.
         assert_eq!(backend_for("tty", true, false), Backend::X11);
         assert_eq!(backend_for("", true, false), Backend::X11);
+        // A compositor started from a console (logind says tty), XWayland up.
+        assert_eq!(backend_for("tty", true, true), Backend::Wayland);
         assert_eq!(backend_for("", false, true), Backend::Wayland);
         assert_eq!(backend_for("", false, false), Backend::NoDisplay);
     }
 
     #[test]
+    fn wayland_takes_the_dialogs_pick_and_refuses_x11_ids() {
+        let sources = wayland_sources();
+        assert_eq!(sources.displays.len(), 1);
+        assert!(sources.windows.is_empty());
+        assert!(wayland_source_supported(None).is_ok());
+        let id = sources.displays[0].id;
+        assert!(wayland_source_supported(Some(&CaptureSourceDto::Display { id })).is_ok());
+        for (source, code) in [
+            (
+                CaptureSourceDto::Window { id: 0x400001 },
+                "wayland_pick_in_dialog",
+            ),
+            (
+                CaptureSourceDto::Area {
+                    display_id: id,
+                    x: 0.0,
+                    y: 0.0,
+                    width: 10.0,
+                    height: 10.0,
+                },
+                "wayland_area_unsupported",
+            ),
+        ] {
+            let err = wayland_source_supported(Some(&source)).unwrap_err();
+            assert_eq!(
+                crate::capture::failure::of(&err).map(|f| f.reason),
+                Some(code)
+            );
+        }
+    }
+
+    #[test]
     fn unsupported_backends_say_what_to_do() {
         assert_eq!(unsupported_reason(Backend::X11), None);
-        let wayland = unsupported_reason(Backend::Wayland).unwrap();
-        assert!(wayland.contains("Wayland") && wayland.contains("X11"));
+        assert_eq!(unsupported_reason(Backend::Wayland), None);
+        let wayland = unsupported_reason(Backend::WaylandNoPortal).unwrap();
+        assert!(wayland.contains("xdg-desktop-portal") && wayland.contains("X11"));
         let none = unsupported_reason(Backend::NoDisplay).unwrap();
         assert!(none.contains("DISPLAY"));
         for reason in [wayland, none] {

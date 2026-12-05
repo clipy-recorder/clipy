@@ -1195,6 +1195,62 @@ fn copy_packed(
 /// Settings-store key holding `{kind: token}` for the portal session.
 const RESTORE_TOKENS_KEY: &str = "wayland_screencast_restore_tokens";
 
+/// The tokens of this run, so the capture code (which has no `AppHandle`)
+/// can reuse and refresh them; `load_restore_tokens_from_store` and
+/// `save_restore_tokens_to_store` move them to and from the settings.
+static TOKEN_CACHE: Mutex<Vec<(WaylandSourceKind, String)>> = Mutex::new(Vec::new());
+
+/// The cached token for `kind`.
+pub fn cached_restore_token(kind: WaylandSourceKind) -> Option<String> {
+    let cache = TOKEN_CACHE.lock().ok()?;
+    cache
+        .iter()
+        .find(|(k, _)| *k == kind)
+        .map(|(_, t)| t.clone())
+}
+
+/// Replaces (or with `None`, forgets) the cached token for `kind`.
+pub fn cache_restore_token(kind: WaylandSourceKind, token: Option<String>) {
+    if let Ok(mut cache) = TOKEN_CACHE.lock() {
+        cache.retain(|(k, _)| *k != kind);
+        if let Some(token) = token {
+            cache.push((kind, token));
+        }
+    }
+}
+
+const ALL_KINDS: [WaylandSourceKind; 3] = [
+    WaylandSourceKind::Monitor,
+    WaylandSourceKind::Window,
+    WaylandSourceKind::Any,
+];
+
+/// Fills the cache from the settings, for kinds not cached yet. Call before
+/// a take starts.
+pub fn load_restore_tokens_from_store<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
+    for kind in ALL_KINDS {
+        if cached_restore_token(kind).is_none() {
+            if let Some(token) = load_restore_token(app, kind) {
+                cache_restore_token(kind, Some(token));
+            }
+        }
+    }
+}
+
+/// Writes the cache to the settings. Call after a take started: portals
+/// hand out a new token with each session.
+pub fn save_restore_tokens_to_store<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
+    for kind in ALL_KINDS {
+        if let Some(token) = cached_restore_token(kind) {
+            if load_restore_token(app, kind).as_deref() != Some(token.as_str()) {
+                if let Err(err) = save_restore_token(app, kind, Some(&token)) {
+                    tracing::warn!("could not save the screen-sharing restore token: {err}");
+                }
+            }
+        }
+    }
+}
+
 /// The restore token saved after the last take of this kind, if any.
 pub fn load_restore_token<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
@@ -1592,6 +1648,18 @@ mod tests {
             Err(other) => panic!("unexpected error: {other:?}"),
             Ok(_) => panic!("started without a session bus"),
         }
+    }
+
+    #[test]
+    fn restore_token_cache_replaces_and_forgets() {
+        cache_restore_token(WaylandSourceKind::Window, Some("a".into()));
+        cache_restore_token(WaylandSourceKind::Window, Some("b".into()));
+        assert_eq!(
+            cached_restore_token(WaylandSourceKind::Window).as_deref(),
+            Some("b")
+        );
+        cache_restore_token(WaylandSourceKind::Window, None);
+        assert_eq!(cached_restore_token(WaylandSourceKind::Window), None);
     }
 
     #[test]
