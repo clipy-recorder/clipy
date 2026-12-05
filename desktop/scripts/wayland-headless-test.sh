@@ -210,6 +210,11 @@ got, want = (bytes.fromhex(v) for v in sys.argv[1:3])
 assert all(abs(a - b) <= 12 for a, b in zip(got, want)), (got.hex(), want.hex())
 EOF
 
+echo "== global shortcuts (the wlr portal has none: reported cleanly)"
+CLIPY_WAYLAND_LIVE=1 \
+  cargo test --lib capture::linux_global_shortcuts::live_tests \
+  -- --ignored --nocapture --test-threads=1
+
 echo "== cancel test (a chooser that picks nothing)"
 # The capture test unplugged HEADLESS-1; give the portal an output again.
 swaymsg output HEADLESS-2 resolution "${WIDTH}x${HEIGHT}" >/dev/null || true

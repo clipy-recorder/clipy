@@ -49,3 +49,6 @@ pub mod windows_camera_effects;
 
 #[cfg(target_os = "linux")]
 pub mod linux_wayland;
+
+#[cfg(target_os = "linux")]
+pub mod linux_global_shortcuts;

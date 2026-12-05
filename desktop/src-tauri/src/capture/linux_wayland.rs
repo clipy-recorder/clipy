@@ -1578,6 +1578,23 @@ mod tests {
     }
 
     #[test]
+    fn start_without_a_session_bus_is_an_error() {
+        // Only where there is no bus at all: on a desktop this would open
+        // the real share dialog.
+        let bus_socket = std::env::var_os("XDG_RUNTIME_DIR")
+            .map(|d| std::path::Path::new(&d).join("bus").exists())
+            .unwrap_or(false);
+        if std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_some() || bus_socket {
+            return;
+        }
+        match WaylandScreenCast::start(WaylandCaptureOptions::default()) {
+            Err(WaylandCaptureError::PortalUnavailable(msg)) => assert!(!msg.is_empty()),
+            Err(other) => panic!("unexpected error: {other:?}"),
+            Ok(_) => panic!("started without a session bus"),
+        }
+    }
+
+    #[test]
     fn availability_probe_never_panics() {
         // With or without a session bus, it answers.
         let _ = portal_screencast_available();
