@@ -15,7 +15,7 @@ import {
 } from "../lib/bridge";
 import { open } from "@tauri-apps/plugin-shell";
 import { useDesktopT, type DesktopT } from "../lib/messages";
-import { isWindows } from "../lib/platform";
+import { byPlatform, usesCtrlShortcuts } from "../lib/platform";
 import { markFeatureTried } from "../lib/whatsNew";
 import { LOCAL_EDITION } from "../lib/edition";
 // The drawing logic is the web editor's (clipy.online/s/<id>/edit), shared so
@@ -48,17 +48,17 @@ const DESKTOP_CHROME_THEME: EditorChromeTheme = {
   divider: "border-subtle",
 };
 
-// Windows writes shortcuts with "+" between the keys; macOS runs the symbols together.
-const MOD = isWindows ? "Ctrl+" : "⌘";
-const ENTER_KEYS = isWindows ? "Ctrl+Enter" : "⌘↵";
-const REDO_KEYS = isWindows ? "Ctrl+Shift+Z" : "⇧⌘Z";
+// Windows and Linux write shortcuts with "+" between the keys; macOS runs the symbols together.
+const MOD = usesCtrlShortcuts ? "Ctrl+" : "⌘";
+const ENTER_KEYS = usesCtrlShortcuts ? "Ctrl+Enter" : "⌘↵";
+const REDO_KEYS = usesCtrlShortcuts ? "Ctrl+Shift+Z" : "⇧⌘Z";
 
 /**
- * Ctrl+C on Windows, ⌘C on the Mac. `event.code` covers layouts whose C key
+ * Ctrl+C on Windows and Linux, ⌘C on the Mac. `event.code` covers layouts whose C key
  * types another letter (Cyrillic "с", Greek "ψ"), where native copy works.
  */
 function isCopyShortcut(event: KeyboardEvent): boolean {
-  if (!(isWindows ? event.ctrlKey : event.metaKey) || event.shiftKey || event.altKey) return false;
+  if (!(usesCtrlShortcuts ? event.ctrlKey : event.metaKey) || event.shiftKey || event.altKey) return false;
   const key = event.key.toLowerCase();
   return key === "c" || (!/^[a-z]$/.test(key) && event.code === "KeyC");
 }
@@ -725,7 +725,7 @@ function ResultNotice({ result, onDismiss }: { result: ScreenshotDto; onDismiss:
             onClick={() => void revealScreenshot(result.path).catch(() => {})}
             className="mt-0.5 text-[12px] font-medium text-[#2f5fd0] hover:underline"
           >
-            {isWindows ? t("screenshotEditor.result.showInExplorer") : t("screenshotEditor.result.showInFinder")}
+            {t(`screenshotEditor.result.${byPlatform({ mac: "showInFinder", windows: "showInExplorer", linux: "showInFolder" })}`)}
           </button>
         )}
       </div>
@@ -751,7 +751,7 @@ function hintFor(tool: EditorTool, t: DesktopT): string {
   if (tool === "crop") return t("screenshotEditor.hints.crop");
   if (tool === "cut") return t("screenshotEditor.hints.cut");
   const hint = TOOL_HINTS[tool] ?? TOOL_HINTS.default;
-  return isWindows ? hint.replace("⌘↵", ENTER_KEYS).replace("⌘D", `${MOD}D`) : hint;
+  return usesCtrlShortcuts ? hint.replace("⌘↵", ENTER_KEYS).replace("⌘D", `${MOD}D`) : hint;
 }
 
 const PRIMARY_BUTTON =

@@ -16,7 +16,7 @@ import {
   type LocalRecordingDto,
 } from "../lib/bridge";
 import { LOCAL_EDITION } from "../lib/edition";
-import { deviceName, isMacOS, isWindows } from "../lib/platform";
+import { byPlatform, deviceName, isMacOS, isWindows } from "../lib/platform";
 import { followSystemLook } from "../lib/recorderLook";
 import { groupTranscriptLines } from "../lib/transcriptLines";
 
@@ -506,7 +506,7 @@ function RecordingDetail({ row, onChanged }: { row: LocalLibraryRowDto; onChange
 
   const heading = row.title ?? t("untitled", { date: format.dateTime(new Date(row.updatedAtMs), { dateStyle: "medium", timeStyle: "short" }) });
   const done = status === "ready" || status === "failed";
-  const revealLabel = isWindows ? t("actions.showInExplorer") : t("actions.showInFinder");
+  const revealLabel = byPlatform({ mac: t("actions.showInFinder"), windows: t("actions.showInExplorer"), linux: t("actions.showInFolder") });
 
   const seek = (ms: number) => {
     const video = videoRef.current;

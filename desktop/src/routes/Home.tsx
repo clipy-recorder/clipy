@@ -121,7 +121,7 @@ import {
 } from "../lib/bridge";
 import { preferredWebcamDeviceId } from "../lib/webcamDevices";
 import { DEFAULT_WEBCAM_SHAPE, DEFAULT_WEBCAM_SIZE } from "../lib/webcamAppearance";
-import { deviceName, isMacOS, isWindows } from "../lib/platform";
+import { byPlatform, deviceName, isLinux, isMacOS, isWindows, usesCtrlShortcuts } from "../lib/platform";
 import { applyRecorderGlass, clearRecorderGlass, recorderLook, setRecorderLookAttribute } from "../lib/recorderLook";
 import { ClipyWordmark } from "../components/ClipyWordmark";
 import ProGateCard from "./ProGateCard";
@@ -166,7 +166,12 @@ function localStageLabel(status: LocalRecordingProgressDto, t: DesktopT): string
     case "recording":
       return t("home.localStage.recording");
     case "transcribing":
-      return isWindows ? t("home.localStage.transcribingWindows") : t("home.localStage.transcribingMac");
+      return byPlatform({
+        mac: t("home.localStage.transcribingMac"),
+        windows: t("home.localStage.transcribingWindows"),
+        // Linux transcribes with the downloaded model, on the machine.
+        linux: t("home.localStage.transcribingOnDevice", { device: deviceName }),
+      });
     case "selecting":
       return t("home.localStage.selecting");
     case "extracting":
@@ -840,7 +845,7 @@ export default function Home({ user, onCloud, initialLocal = false }: Props) {
       5000,
     );
     // The annotation window reports its own upload failures.
-    if (shot.uploadError && !fromEditor) setError(t("home.shot.shareFailed", { device: isWindows ? "PC" : "Mac", error: shot.uploadError }));
+    if (shot.uploadError && !fromEditor) setError(t("home.shot.shareFailed", { device: deviceName, error: shot.uploadError }));
   };
   const reportShotRef = useRef(reportShot);
   reportShotRef.current = reportShot;
@@ -1790,9 +1795,10 @@ export default function Home({ user, onCloud, initialLocal = false }: Props) {
       .catch(() => {})
       .finally(() => {
         setRecordingSettingsLoaded(true);
-        // Windows has no capture permissions, so setup is complete in the
-        // same render; otherwise the setup window opens before the check.
-        if (isWindows) setPermissionSetupComplete(true);
+        // Windows and Linux have no capture permissions to grant (on Wayland
+        // the desktop asks for each take instead), so setup is complete in
+        // the same render; otherwise the setup window opens before the check.
+        if (!isMacOS) setPermissionSetupComplete(true);
         if (cameraOnlyRef.current) {
           void refreshWebcamDevices(false);
           void listAudioInputDevices().then(setAudioDevices).catch(() => {});
@@ -2960,7 +2966,7 @@ export default function Home({ user, onCloud, initialLocal = false }: Props) {
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== "," || event.altKey || event.shiftKey) return;
-      if (isWindows ? !event.ctrlKey || event.metaKey : !event.metaKey || event.ctrlKey) return;
+      if (usesCtrlShortcuts ? !event.ctrlKey || event.metaKey : !event.metaKey || event.ctrlKey) return;
       event.preventDefault();
       settingsShortcutRef.current();
     };
@@ -3002,7 +3008,8 @@ export default function Home({ user, onCloud, initialLocal = false }: Props) {
                 { value: "screenshot", icon: "photo", label: t("home.takeScreenshot") },
                 // Talk to your agent and its history: macOS, and the
                 // official Windows app (Clipy Local on Windows has no keys).
-                ...(isWindows && LOCAL_EDITION ? [] : [{ value: "transcribe", icon: "mic", label: t("home.transcribe") }]),
+                // Talk is not built on Linux yet.
+                ...((isWindows && LOCAL_EDITION) || isLinux ? [] : [{ value: "transcribe", icon: "mic", label: t("home.transcribe") }]),
               ] as Array<{ value: CaptureMode; icon: "video" | "photo" | "mic"; label: string }>
             ).map((m) => (
               <button
@@ -3205,9 +3212,9 @@ export default function Home({ user, onCloud, initialLocal = false }: Props) {
         )}
 
         {/* The default transcription model downloading by itself:
-            progress and Cancel, then one "now uses" note. Mac and
-            Windows, official app, idle only. */}
-        {!LOCAL_EDITION && (isMacOS || isWindows) && phase === "idle" && captureSetupComplete && !gated && !startingRecording && activePanel === null && (
+            progress and Cancel, then one "now uses" note. Mac, Windows
+            and Linux, official app, idle only. */}
+        {!LOCAL_EDITION && (isMacOS || isWindows || isLinux) && phase === "idle" && captureSetupComplete && !gated && !startingRecording && activePanel === null && (
           <ModelDownloadNotice onError={setError} onLayoutChange={scheduleFit} />
         )}
 
@@ -3329,7 +3336,7 @@ export default function Home({ user, onCloud, initialLocal = false }: Props) {
                   </button>
                 ) : (
                   <button type="button" onClick={() => void revealScreenshot(lastShot.path).catch(() => {})} className="font-medium text-sheet-link hover:underline">
-                    {isWindows ? t("home.shot.showInFolder") : t("home.shot.showInFinder")}
+                    {isMacOS ? t("home.shot.showInFinder") : t("home.shot.showInFolder")}
                   </button>
                 )}
               </div>

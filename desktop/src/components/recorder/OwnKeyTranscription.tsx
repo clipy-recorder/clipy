@@ -9,7 +9,7 @@ import {
   type TranscriptionKind,
 } from "../../edition-local/settings-api";
 import { TRANSCRIPTION_PROVIDERS, transcriptionProvider } from "../../edition-local/transcriptionProviders";
-import { isWindows } from "../../lib/platform";
+import { hasAppleSpeech } from "../../lib/platform";
 import { InlineSelect, SettingRow } from "./ui";
 
 type Choice = TranscriptionKind | "off";
@@ -75,7 +75,7 @@ export function OwnKeyTranscription() {
           ? { kind: provider.kind, localModel: null, model: model.trim() || null, apiKey }
           : // Off: the built-in engine. These are only the local settings'
             // own defaults; the speech model above is what runs.
-            isWindows
+            !hasAppleSpeech
             ? { kind: "local", localModel: "english-fast", model: null, apiKey: { action: "keep" } }
             : { kind: "apple", localModel: null, model: null, apiKey: { action: "keep" } },
       });

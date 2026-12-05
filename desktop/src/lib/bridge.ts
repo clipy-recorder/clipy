@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { LOCAL_EDITION } from "./edition";
+import { isLinux } from "./platform";
 
 /**
  * Typed wrappers around Rust-side `#[tauri::command]` handlers.
@@ -1003,8 +1004,29 @@ export interface DesktopPermissionsDto {
   ready: boolean;
 }
 
+/** Linux has nothing to grant: X11 lets any app read the screen and the
+ *  input devices are plain ALSA/PipeWire and V4L2, and on Wayland the desktop
+ *  asks in its own "share your screen" dialog on every take. */
+export const LINUX_PERMISSIONS: DesktopPermissionsDto = {
+  screenRecording: "notNeeded",
+  accessibility: "notNeeded",
+  microphone: "notNeeded",
+  camera: "notNeeded",
+  ready: true,
+};
+
 export function checkDesktopPermissions(): Promise<DesktopPermissionsDto> {
-  return invoke<DesktopPermissionsDto>("check_desktop_permissions");
+  const check = invoke<DesktopPermissionsDto>("check_desktop_permissions");
+  // A Linux build whose Rust side does not answer this yet must not keep the
+  // recorder behind a setup screen that has nothing to set up.
+  return isLinux ? check.catch(() => LINUX_PERMISSIONS) : check;
+}
+
+/** The desktop session the app runs in, for the Linux setup step. */
+export type DesktopSessionKind = "x11" | "wayland" | "unknown";
+
+export function getDesktopSession(): Promise<DesktopSessionKind> {
+  return invoke<DesktopSessionKind>("get_desktop_session").catch(() => "unknown" as const);
 }
 
 /** Deep probe: whether ScreenCaptureKit will actually serve content. Can be

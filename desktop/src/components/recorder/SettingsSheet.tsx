@@ -24,7 +24,7 @@ import {
 } from "../../lib/bridge";
 import { formatHotkey } from "../../lib/hotkey";
 import { showWhatsNewWindow } from "../../lib/whatsNew";
-import { deviceName, isMacOS, isWindows } from "../../lib/platform";
+import { deviceName, isLinux, isMacOS, isWindows, osName } from "../../lib/platform";
 import { LOCALES, LOCALE_INFO, useLanguageChoice, type LanguageChoice } from "../../lib/i18n";
 import LocalModePanel from "../LocalModePanel";
 import { PlanRow } from "../UpgradePrompt";
@@ -453,7 +453,7 @@ export function SettingsSheet(p: SettingsSheetProps) {
             </SettingRow>
             <SettingRow
               title={t("setup.title")}
-              subtitle={t("setup.subtitle", { os: isWindows ? "Windows" : "macOS" })}
+              subtitle={t("setup.subtitle", { os: osName })}
             >
               <button type="button" onClick={() => act(p.onSetupGuide)} className="rounded-lg bg-row px-2.5 py-1 text-[12px] font-medium text-ink-text hover:bg-row-hover">
                 {t("setup.open")}
@@ -524,7 +524,7 @@ export function SettingsSheet(p: SettingsSheetProps) {
             <SectionTitle>{t("sections.language")}</SectionTitle>
             <SettingRow
               title={t("language.title")}
-              subtitle={t("language.subtitle", { os: isWindows ? "Windows" : "macOS" })}
+              subtitle={t("language.subtitle", { os: osName })}
               trailing={
                 <InlineSelect<string>
                   ariaLabel={t("language.label")}
@@ -548,7 +548,9 @@ export function SettingsSheet(p: SettingsSheetProps) {
                     ? t("launchAtLogin.approval")
                     : loginItem === "unavailable"
                       ? t("launchAtLogin.unavailable")
-                      : t("launchAtLogin.subtitle")
+                      : isLinux
+                        ? t("launchAtLogin.subtitleLinux")
+                        : t("launchAtLogin.subtitle")
                 }
                 trailing={
                   <Switch
@@ -561,11 +563,14 @@ export function SettingsSheet(p: SettingsSheetProps) {
                 }
               />
             )}
-            <SettingRow
-              title={t("showInDock.title")}
-              subtitle={t("showInDock.subtitle")}
-              trailing={<Switch checked={p.showInDock} busy={saving === "dock"} onChange={(v) => void guarded("dock", () => p.onShowInDock(v))} label={t("showInDock.title")} />}
-            />
+            {/* Linux has no Dock, and the setting changes nothing there. */}
+            {!isLinux && (
+              <SettingRow
+                title={t("showInDock.title")}
+                subtitle={t("showInDock.subtitle")}
+                trailing={<Switch checked={p.showInDock} busy={saving === "dock"} onChange={(v) => void guarded("dock", () => p.onShowInDock(v))} label={t("showInDock.title")} />}
+              />
+            )}
             {loginItemError && <p role="alert" className="px-5 pt-2 text-[12px] text-flash-600">{loginItemError}</p>}
 
             <SectionTitle>{t("sections.recording")}</SectionTitle>

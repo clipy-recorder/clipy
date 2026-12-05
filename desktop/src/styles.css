@@ -1106,20 +1106,23 @@ a.cursor-target-zone {
   box-shadow: none !important;
 }
 
-/* Windows: soften the camera bubble's shadow.
+/* Windows and Linux: soften the camera bubble's shadow.
  *
- * WGC captures the bubble window as part of the display, so the shadow is
- * baked into the recording rather than just being on-screen chrome. macOS has
- * dedicated work to keep that halo out of the capture; Windows has none, so
- * the macOS-tuned depth reads as a heavy dark ring around the camera in the
- * final video. Scoped so macOS keeps its original treatment. */
-[data-os="windows"] .webcam-layout-bubble {
+ * WGC (and X11 screen capture on Linux) captures the bubble window as part of
+ * the display, so the shadow is baked into the recording rather than just
+ * being on-screen chrome. macOS has dedicated work to keep that halo out of
+ * the capture; Windows and Linux have none, so the macOS-tuned depth reads as
+ * a heavy dark ring around the camera in the final video. Scoped so macOS
+ * keeps its original treatment. */
+[data-os="windows"] .webcam-layout-bubble,
+[data-os="linux"] .webcam-layout-bubble {
   box-shadow:
     0 4px 10px -4px rgba(7, 10, 18, 0.42),
     inset 0 1px 0 rgba(255, 255, 255, 0.14);
 }
 
-[data-os="windows"] .webcam-layout-bubble[data-webcam-shape="square"] {
+[data-os="windows"] .webcam-layout-bubble[data-webcam-shape="square"],
+[data-os="linux"] .webcam-layout-bubble[data-webcam-shape="square"] {
   box-shadow:
     0 6px 14px -6px rgba(7, 10, 18, 0.48),
     0 0 0 1px rgba(255, 255, 255, 0.1),

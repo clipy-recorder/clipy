@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import { hostPlatform } from "./platform";
+import { byPlatform, hostPlatform } from "./platform";
 import { englishT, type DesktopT } from "./messages";
 import { LOCAL_EDITION } from "./edition";
 import { localEditionFeatures } from "../edition-local/whatsNewLocal";
@@ -36,7 +36,7 @@ export const FEATURE_IDS = [
 ] as const;
 
 export type FeatureId = (typeof FEATURE_IDS)[number];
-export type FeaturePlatform = "macos" | "windows";
+export type FeaturePlatform = "macos" | "windows" | "linux";
 
 export interface Feature {
   id: FeatureId;
@@ -52,8 +52,9 @@ export interface Feature {
 }
 
 /** A feature's words, from `desktop.whatsNew.features.<id>` in the catalog:
- *  `blurb` when both platforms read the same, else `blurbMac` and
- *  `blurbWindows`. */
+ *  `blurb` when every platform reads the same, else `blurbMac`,
+ *  `blurbWindows` and `blurbLinux` (Linux falls back to the Windows line where
+ *  it has none of its own). */
 function featureWords(id: FeatureId, t: DesktopT): Pick<Feature, "title" | "label" | "blurb"> {
   const base = `whatsNew.features.${id}`;
   const shared = PLATFORM_BLURBS.has(id) ? null : t(`${base}.blurb`);
@@ -63,12 +64,16 @@ function featureWords(id: FeatureId, t: DesktopT): Pick<Feature, "title" | "labe
     blurb: {
       macos: shared ?? t(`${base}.blurbMac`),
       windows: shared ?? t(`${base}.blurbWindows`),
+      linux: shared ?? t(LINUX_BLURBS.has(id) ? `${base}.blurbLinux` : `${base}.blurbWindows`),
     },
   };
 }
 
 /** Features whose sentence differs per platform. */
 const PLATFORM_BLURBS = new Set<FeatureId>(["clipboard", "window_recording", "local_ai"]);
+/** Of those, the ones whose Windows line is wrong on Linux ("this PC", the
+ *  Windows server transcript). */
+const LINUX_BLURBS = new Set<FeatureId>(["clipboard", "local_ai"]);
 
 /** Order, ids and release versions. The words are in the catalog. */
 const FEATURE_RELEASES: ReadonlyArray<Pick<Feature, "id" | "addedIn">> = [
@@ -90,6 +95,9 @@ const FEATURE_RELEASES: ReadonlyArray<Pick<Feature, "id" | "addedIn">> = [
 /** The catalog in English (what tests and non-React callers see). */
 export const FEATURES: readonly Feature[] = FEATURE_RELEASES.map((release) => ({
   ...release,
+  // Linux builds start from the Windows feature set and its release
+  // versions; none of them is "new" to someone who installed Linux later.
+  addedIn: { ...release.addedIn, ...(release.addedIn.windows ? { linux: release.addedIn.windows } : {}) },
   ...featureWords(release.id, englishT),
 }));
 
@@ -100,7 +108,7 @@ export function localizeFeature(feature: Feature, t: DesktopT): Feature {
   if (LOCAL_EDITION && feature.id === "local_ai") return { ...feature, ...words, blurb: feature.blurb };
   if (LOCAL_EDITION && feature.id === "agent") {
     const blurb = t("whatsNew.features.agent.blurbLocal");
-    return { ...feature, ...words, blurb: { macos: blurb, windows: blurb } };
+    return { ...feature, ...words, blurb: { macos: blurb, windows: blurb, linux: blurb } };
   }
   return { ...feature, ...words };
 }
@@ -111,7 +119,7 @@ export function localizeFeature(feature: Feature, t: DesktopT): Feature {
 export const UNKNOWN_PREVIOUS_BASELINE = "0.1.71";
 
 export function currentFeaturePlatform(): FeaturePlatform {
-  return hostPlatform === "windows" ? "windows" : "macos";
+  return byPlatform({ mac: "macos", windows: "windows", linux: "linux" }, hostPlatform);
 }
 
 function versionParts(version: string): number[] {

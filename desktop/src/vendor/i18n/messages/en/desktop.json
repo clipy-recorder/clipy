@@ -155,6 +155,7 @@
     "openRecordingsFolder": "Open recordings folder",
     "showInExplorer": "Show in Explorer",
     "showInFinder": "Show in Finder",
+    "showInFolder": "Show in folder",
     "retry": "Retry",
     "stopKeeping": "Stop keeping",
     "keep": "Keep",
@@ -230,7 +231,7 @@
         "title": "Transcription",
         "saveLabel": "{action} transcription",
         "macSubtitle": "On this Mac with Apple Speech, while you record. The audio never leaves this Mac.",
-        "windowsSubtitle": "A downloaded model transcribes on this PC. A provider key sends the audio to that provider instead.",
+        "windowsSubtitle": "A downloaded model transcribes on this {device}. A provider key sends the audio to that provider instead.",
         "macKeySubtitle": "Apple Speech transcribes on this Mac while you record, and the audio stays here. A provider key sends the audio to that provider instead.",
         "apple": "On this Mac (Apple Speech)",
         "englishFast": "English, fast (download, about 104 MB)",
@@ -386,7 +387,8 @@
       "title": "Launch at login",
       "approval": "Allow Clipy in System Settings → General → Login Items to finish.",
       "unavailable": "Move Clipy to Applications to use launch at login.",
-      "subtitle": "Keep Clipy ready in the menu bar"
+      "subtitle": "Keep Clipy ready in the menu bar",
+      "subtitleLinux": "Keep Clipy ready in the system tray"
     },
     "showInDock": {
       "title": "Show in Dock",
@@ -521,7 +523,7 @@
         },
         "introWindows": "The recommended English model listens for these words while you talk, and every local transcript spells them exactly as you typed them."
       },
-      "introWindows": "Clipy downloads its recommended open-source model by itself, then transcribes your Local recordings and dictation on this PC, so the audio never leaves it. You can pick another model below. Until a model is ready, or with Clipy (online), Clipy transcribes each Local recording after you stop."
+      "introWindows": "Clipy downloads its recommended open-source model by itself, then transcribes your Local recordings and dictation on this {device}, so the audio never leaves it. You can pick another model below. Until a model is ready, or with Clipy (online), Clipy transcribes each Local recording after you stop."
     },
     "meetings": {
       "title": "Meeting notes",
@@ -733,6 +735,7 @@
       "recording": "Recording locally…",
       "transcribingWindows": "Transcribing through Clipy…",
       "transcribingMac": "Transcribing on this Mac…",
+      "transcribingOnDevice": "Transcribing on this {device}…",
       "selecting": "Picking key moments…",
       "extracting": "Generating AREC…",
       "readyCopied": "AREC ready · path copied",
@@ -1085,6 +1088,7 @@
   "viewer": {
     "notOnMac": "This recording is not on this Mac.",
     "notOnPC": "This recording is not on this PC.",
+    "notOnDevice": "This recording is not on this {device}.",
     "loading": "Opening recording…",
     "recordedFrom": "Recording from {date}",
     "untitled": "Local recording",
@@ -1096,12 +1100,14 @@
     "clicks": "{count, plural, one {# click} other {# clicks}}",
     "onThisMac": "on this Mac",
     "onThisPC": "on this PC",
+    "onThisDevice": "on this {device}",
     "processingFailed": "Processing failed",
     "preparing": "Preparing…",
     "copied": "Copied",
     "copyArecPath": "Copy AREC path",
     "showInFinder": "Show in Finder",
     "showInExplorer": "Show in Explorer",
+    "showInFolder": "Show in folder",
     "autoOff": "Recordings won't open by themselves any more. The AREC path is still copied when one is ready. Turn the window back on in Settings → Preferences.",
     "autoOpened": "Clipy opened this for you because the recording finished.",
     "gotIt": "Got it",
@@ -1195,6 +1201,7 @@
       "exporting": "Exporting…",
       "showInFinder": "Show in Finder",
       "showInExplorer": "Show in Explorer",
+      "showInFolder": "Show in folder",
       "keep": "Keep",
       "stopKeeping": "Stop keeping",
       "keepHint": "Kept recordings never clear by themselves.",
@@ -1251,7 +1258,8 @@
         "title": "Clipboard history",
         "label": "Clipboard history",
         "blurbMac": "Everything you copy, one shortcut away. It stays on this Mac and is never uploaded.",
-        "blurbWindows": "Everything you copy, one shortcut away. It stays on this PC and is never uploaded."
+        "blurbWindows": "Everything you copy, one shortcut away. It stays on this PC and is never uploaded.",
+        "blurbLinux": "Everything you copy, one shortcut away. It stays on this computer and is never uploaded."
       },
       "window_recording": {
         "title": "Record one window",
@@ -1293,7 +1301,8 @@
         "title": "Local AI",
         "label": "Local AI",
         "blurbMac": "Keep a recording on this Mac. Your recording stays local, and Clipy writes the transcript and an AREC your agent can read.",
-        "blurbWindows": "Keep a recording on this PC. The video never leaves it; the audio is transcribed on Clipy's server and deleted there."
+        "blurbWindows": "Keep a recording on this PC. The video never leaves it; the audio is transcribed on Clipy's server and deleted there.",
+        "blurbLinux": "Keep a recording on this computer. Your recording stays local, and Clipy writes the transcript and an AREC your agent can read."
       },
       "agent": {
         "title": "Let your agent record",
@@ -1422,6 +1431,7 @@
       "screen": "Screen recording",
       "accessibility": "Accessibility",
       "media": "Camera and mic",
+      "session": "Screen sharing",
       "transcription": "Transcription",
       "dictation": "Dictation",
       "menuBar": "Menu bar",
@@ -1430,7 +1440,8 @@
     },
     "settingsName": {
       "mac": "System Settings",
-      "windows": "Windows Settings"
+      "windows": "Windows Settings",
+      "linux": "your system settings"
     },
     "sidebar": {
       "label": "Setup steps",
@@ -1508,6 +1519,20 @@
       "allowLabel": "Allow {name}",
       "openSettingsLabel": "Open settings for {name}"
     },
+    "session": {
+      "kind": {
+        "x11": "X11 session",
+        "wayland": "Wayland session",
+        "unknown": "Session not detected"
+      },
+      "title": "Nothing to allow on Linux",
+      "titleWayland": "Your desktop asks before each recording",
+      "bodyX11": "You are on an <b>X11</b> session, so Clipy can record the screen, a window or an area you pick without asking for anything. It only captures while you record.",
+      "bodyWayland": "You are on a <b>Wayland</b> session. Wayland lets no app read the screen by itself, so when you start a recording your desktop shows its own <b>Share your screen</b> dialog. Pick the screen or window there, and Clipy records it.",
+      "waylandClicks": "Recordings on Wayland may not show your clicks yet. Log in to an X11 session (\"Ubuntu on Xorg\", or \"Plasma (X11)\") to get click markers.",
+      "bodyUnknown": "Clipy could not tell which session this is. On <b>X11</b> it records the screen directly. On <b>Wayland</b> your desktop shows its own <b>Share your screen</b> dialog when a recording starts, and Clipy records what you pick there.",
+      "devices": "The microphone and camera need no permission on Linux. Turn them on in the recorder when you want them."
+    },
     "transcription": {
       "eyebrow": "Optional",
       "title": "Transcription on this Mac",
@@ -1545,6 +1570,7 @@
       "gotIt": "Got it",
       "bodyMac": "Click the Clipy icon at the top of your screen to record. There is no window to keep open. Clipy waits up there until you need it.",
       "bodyWindows": "Click the Clipy icon next to the clock to record. If it is not there, click the <key>^</key> arrow: Windows hides new icons there. Drag Clipy onto the taskbar, or switch it on in Taskbar settings so it always shows.",
+      "bodyLinux": "Click the Clipy icon in the top bar or the system tray, then choose <item>Open Clipy</item> to record. On GNOME, tray icons need the AppIndicator extension, which Ubuntu includes.",
       "shortcut": "Once setup is done, start and stop from anywhere with"
     },
     "done": {
@@ -1563,7 +1589,8 @@
         "screen": "Screen recording",
         "clicks": "Click tracking",
         "camera": "Camera",
-        "microphone": "Microphone"
+        "microphone": "Microphone",
+        "session": "Screen sharing"
       },
       "off": "Off",
       "needsOk": "Needs your OK",
@@ -1595,6 +1622,10 @@
       "trayHint": "Windows tucks new icons behind <key>^</key>. Drag Clipy onto the taskbar to keep it one click away.",
       "trayTime": "9:41 AM",
       "trayDay": "Tuesday",
+      "linuxActivities": "Activities",
+      "linuxTrayHint": "On most Linux desktops a click on a tray icon opens its menu. Choose Open Clipy there.",
+      "shareTitle": "Share your screen",
+      "shareButton": "Share",
       "startRecording": "Start recording",
       "dictation": {
         "before": "Ship the update to",
@@ -1725,6 +1756,7 @@
       "openInBrowser": "Open in browser",
       "showInExplorer": "Show in Explorer",
       "showInFinder": "Show in Finder",
+      "showInFolder": "Show in folder",
       "dismiss": "Dismiss"
     },
     "hints": {
@@ -1776,14 +1808,14 @@
     "eyebrow": "Transcription",
     "downloadingTitle": "Downloading {model}",
     "downloadingBody": "Clipy's recommended transcription model ({size}). It runs on this Mac, so your audio never leaves it.",
-    "downloadingBodyWindows": "Clipy's recommended transcription model ({size}). It runs on this PC, so your audio never leaves it.",
+    "downloadingBodyWindows": "Clipy's recommended transcription model ({size}). It runs on this {device}, so your audio never leaves it.",
     "percent": "{percent}%",
     "pausedBusy": "Paused while you record. It picks up again afterwards.",
     "pausedNetwork": "Paused until you are back on Wi-Fi.",
     "pausedDisk": "Paused. It needs about {size} free.",
     "retrying": "The download stopped. Clipy tries again in a moment.",
     "finished": "Transcription now uses {model} on this Mac. Change in Settings.",
-    "finishedWindows": "Transcription now uses {model} on this PC. Change in Settings.",
+    "finishedWindows": "Transcription now uses {model} on this {device}. Change in Settings.",
     "cancel": "Cancel",
     "hide": "Hide",
     "dismiss": "Dismiss"

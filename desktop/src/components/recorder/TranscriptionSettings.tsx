@@ -12,7 +12,11 @@ import {
   type TranscriptionModelDto,
   type TranscriptionSettingsDto,
 } from "../../lib/bridge";
-import { isWindows } from "../../lib/platform";
+import { deviceName, hasAppleSpeech } from "../../lib/platform";
+
+/** Windows and Linux have no Apple Speech: a downloaded model is the engine,
+ *  with one-click Delete and the engine menu (the Windows layout). */
+const pcLayout = !hasAppleSpeech;
 import { InlineSelect, SectionTitle, SettingRow } from "./ui";
 
 const APPLE = "apple";
@@ -117,7 +121,7 @@ export function TranscriptionSettings({ heading }: { heading?: string } = {}) {
 
   const remove = useCallback(async (model: string) => {
     setError(null);
-    if (isWindows) {
+    if (pcLayout) {
       try {
         setSettings(await deleteTranscriptionModel(model));
       } catch (err) {
@@ -139,7 +143,7 @@ export function TranscriptionSettings({ heading }: { heading?: string } = {}) {
   if (!settings?.supported) return null;
   const installed = settings.models.filter((model) => model.installed);
   const engines = [
-    { value: APPLE, label: isWindows ? t("engine.builtInWindows") : t("engine.apple") },
+    { value: APPLE, label: pcLayout ? t("engine.builtInWindows") : t("engine.apple") },
     ...installed.map((model) => ({ value: model.id, label: model.label })),
   ];
   const recommended = settings.models.filter((model) => model.recommended);
@@ -164,7 +168,7 @@ export function TranscriptionSettings({ heading }: { heading?: string } = {}) {
         ? t("model.needsDictionary", { size: megabytes(extra) })
         : model.installed
           ? t("model.installed", {
-              size: megabytes(isWindows ? model.sizeBytes : (model.diskBytes ?? model.sizeBytes)),
+              size: megabytes(pcLayout ? model.sizeBytes : (model.diskBytes ?? model.sizeBytes)),
             })
           : t("model.size", { size: megabytes(model.sizeBytes) });
     // Windows keeps one-click Delete and the engine menu, and shows each
@@ -183,7 +187,7 @@ export function TranscriptionSettings({ heading }: { heading?: string } = {}) {
           {t("model.download")}
         </button>
       );
-    } else if (isWindows) {
+    } else if (pcLayout) {
       // One click deletes; the engine menu above chooses.
       trailing = (
         <button type="button" onClick={() => void remove(model.id)} className={LINK}>
@@ -235,7 +239,7 @@ export function TranscriptionSettings({ heading }: { heading?: string } = {}) {
             model.label,
             <>
               {model.recommended && <Badge tone="flash">{t("recommended")}</Badge>}
-              {active && !isWindows && <Badge tone="ok">{t("inUse")}</Badge>}
+              {active && !pcLayout && <Badge tone="ok">{t("inUse")}</Badge>}
             </>,
           )}
           subtitle={subtitle}
@@ -268,13 +272,13 @@ export function TranscriptionSettings({ heading }: { heading?: string } = {}) {
     <>
       <SectionTitle>{heading ?? t("title")}</SectionTitle>
       <p className="px-5 pb-1 text-[12px] leading-snug text-ink-secondary">
-        {isWindows ? t("introWindows") : t("intro")}
+        {pcLayout ? t("introWindows", { device: deviceName }) : t("intro")}
       </p>
       <SettingRow
         title={t("engine.title")}
         subtitle={
           settings.engine === APPLE
-            ? isWindows
+            ? pcLayout
               ? t("engine.builtInWindowsHint")
               : t("engine.appleHint")
             : t("engine.modelHint")
@@ -288,7 +292,7 @@ export function TranscriptionSettings({ heading }: { heading?: string } = {}) {
           />
         }
       />
-      {isWindows ? (
+      {pcLayout ? (
         settings.models.map(modelRow)
       ) : (
         <>
