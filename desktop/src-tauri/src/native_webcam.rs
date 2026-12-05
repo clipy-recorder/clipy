@@ -1,4 +1,4 @@
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 use std::{
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -13,15 +13,15 @@ use std::{
 use cap_camera_ffmpeg::CapturedFrameExt;
 #[cfg(target_os = "macos")]
 use ffmpeg::{format::Pixel, frame, software};
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 use serde::Serialize;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 use tauri::Emitter;
 use tauri::{AppHandle, Runtime};
 
 pub const EVENT_NATIVE_WEBCAM_START: &str = "native-webcam-start";
 pub const EVENT_NATIVE_WEBCAM_STOP: &str = "native-webcam-stop";
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 pub const EVENT_NATIVE_WEBCAM_FRAME: &str = "native-webcam-frame";
 
 /// Preview budget, as a bounding box the scaled frame must fit inside.
@@ -48,12 +48,13 @@ const PREVIEW_MAX_HEIGHT: u32 = 540;
 const PREVIEW_MIN_FRAME_INTERVAL: Duration = Duration::from_micros(33_333);
 #[cfg(target_os = "macos")]
 const PREVIEW_FRAME_JITTER: Duration = Duration::from_millis(1);
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 const CAMERA_START_TIMEOUT: Duration = Duration::from_secs(12);
 
-/// A preview frame for the event bridge, which only the Windows camera
-/// recorder still uses. macOS sends raw frames over `camera_preview_ws`.
-#[cfg(target_os = "windows")]
+/// A preview frame for the event bridge, which the Windows camera recorder
+/// and every Linux camera session use. macOS sends raw frames over
+/// `camera_preview_ws`.
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NativeWebcamFrameDto {
@@ -62,9 +63,10 @@ pub struct NativeWebcamFrameDto {
     height: u32,
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 impl NativeWebcamFrameDto {
-    /// A preview frame from the Windows camera recorder, already JPEG-encoded.
+    /// A preview frame from the Windows or Linux camera reader, already
+    /// JPEG-encoded.
     pub(crate) fn from_jpeg(jpeg: &[u8], width: u32, height: u32) -> Self {
         use base64::Engine;
         Self {
@@ -78,13 +80,13 @@ impl NativeWebcamFrameDto {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 struct NativeWebcamSession {
     stop_tx: Sender<()>,
     worker: Option<JoinHandle<()>>,
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 impl Drop for NativeWebcamSession {
     fn drop(&mut self) {
         let _ = self.stop_tx.send(());
@@ -107,12 +109,12 @@ impl Drop for NativeWebcamSession {
 /// only if no other operation bumped the generation in between. A
 /// superseded start tears down its own fresh session and touches nothing
 /// else — the superseding operation owns the shared state.
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 struct WebcamLifecycle {
     state: parking_lot::Mutex<LifecycleState>,
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 struct LifecycleState {
     generation: u64,
     recording_epoch: u64,
@@ -120,7 +122,7 @@ struct LifecycleState {
     session: Option<NativeWebcamSession>,
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 impl WebcamLifecycle {
     fn new() -> Self {
         Self {
@@ -249,30 +251,30 @@ impl WebcamLifecycle {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 static NATIVE_WEBCAM_LIFECYCLE: OnceLock<WebcamLifecycle> = OnceLock::new();
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 static CAMERA_DEVICE_GATE: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 pub(crate) fn lock_camera_device() -> parking_lot::MutexGuard<'static, ()> {
     CAMERA_DEVICE_GATE.lock()
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 pub(crate) struct RecordingCameraReservation {
     previous_preview: Option<NativeWebcamSession>,
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 impl RecordingCameraReservation {
     pub(crate) fn stop_previous_preview(&mut self) {
         drop(self.previous_preview.take());
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 impl Drop for RecordingCameraReservation {
     fn drop(&mut self) {
         self.stop_previous_preview();
@@ -280,7 +282,7 @@ impl Drop for RecordingCameraReservation {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 pub(crate) fn reserve_camera_recording() -> Result<RecordingCameraReservation, String> {
     Ok(RecordingCameraReservation {
         previous_preview: lifecycle().reserve_recording()?,
@@ -288,45 +290,45 @@ pub(crate) fn reserve_camera_recording() -> Result<RecordingCameraReservation, S
 }
 
 pub(crate) fn begin_preview_request() -> u64 {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     {
         lifecycle().begin_request()
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
         0
     }
 }
 
 pub(crate) fn preview_request_token() -> u64 {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     {
         lifecycle().request_token()
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
         0
     }
 }
 
 pub(crate) fn try_begin_preview_request(expected: u64) -> Option<u64> {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     {
         lifecycle().try_begin_request(expected)
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
         (expected == 0).then_some(0)
     }
 }
 
 pub(crate) fn preview_request_is_current(token: u64) -> bool {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     {
         let state = lifecycle().state.lock();
         !state.recording_reserved && state.recording_epoch == token
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
         let _ = token;
         true
@@ -334,28 +336,28 @@ pub(crate) fn preview_request_is_current(token: u64) -> bool {
 }
 
 pub(crate) fn preview_cleanup_is_current(token: u64) -> bool {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     {
         lifecycle().cleanup_is_current(token)
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
         let _ = token;
         true
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 fn lifecycle() -> &'static WebcamLifecycle {
     NATIVE_WEBCAM_LIFECYCLE.get_or_init(WebcamLifecycle::new)
 }
 
 pub fn native_webcam_active() -> bool {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     {
         lifecycle().is_active()
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
         false
     }
@@ -379,7 +381,7 @@ pub fn start_native_webcam<R: Runtime + 'static>(
     device_id: Option<String>,
     request_token: u64,
 ) -> Result<NativeWebcamStartOutcome, String> {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     {
         // Claim the generation and take the old session in one lock
         // acquisition — snapshotting after a separate stop call would leave
@@ -463,7 +465,7 @@ pub fn start_native_webcam<R: Runtime + 'static>(
             }
         }
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
         let _ = (app, device_id, request_token);
         Ok(NativeWebcamStartOutcome::Started)
@@ -471,11 +473,11 @@ pub fn start_native_webcam<R: Runtime + 'static>(
 }
 
 pub fn stop_native_webcam<R: Runtime>(app: &AppHandle<R>) -> u64 {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     {
         finish_native_webcam_stop(app, lifecycle().take_for_stop())
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
         let _ = app;
         0
@@ -483,20 +485,20 @@ pub fn stop_native_webcam<R: Runtime>(app: &AppHandle<R>) -> u64 {
 }
 
 pub fn stop_native_webcam_if_current<R: Runtime>(app: &AppHandle<R>, expected: u64) -> Option<u64> {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     {
         lifecycle()
             .take_for_stop_if_current(expected)
             .map(|stop| finish_native_webcam_stop(app, stop))
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
         let _ = app;
         (expected == 0).then_some(0)
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 fn finish_native_webcam_stop<R: Runtime>(
     app: &AppHandle<R>,
     (token, session): (u64, Option<NativeWebcamSession>),
@@ -520,6 +522,148 @@ fn finish_native_webcam_stop<R: Runtime>(
         tauri::async_runtime::spawn_blocking(move || drop(session));
     }
     token
+}
+
+/// Linux sends preview frames as events, so there is nothing buffered to
+/// forget; this keeps the shared lifecycle code platform-neutral.
+#[cfg(target_os = "linux")]
+fn clear_preview_frames() {}
+
+/// How long the Linux bubble waits before trying a camera that went away
+/// again: often enough that a replugged camera comes back by itself.
+#[cfg(target_os = "linux")]
+const LINUX_REOPEN_DELAY: Duration = Duration::from_secs(1);
+
+/// The bubble's camera session on Linux: reads the camera through
+/// `capture::linux_camera` and sends JPEG frames to the bubble, the events
+/// the Windows camera recorder sends. Runs on the lifecycle's worker thread
+/// (holding the device gate) until `stop_rx` fires.
+///
+/// A camera unplugged mid-preview tells the bubble so and is reopened every
+/// second, so plugging it back in brings the picture back without the user
+/// toggling the bubble.
+#[cfg(target_os = "linux")]
+fn run_native_webcam_worker<R: Runtime + 'static>(
+    app: AppHandle<R>,
+    device_id: Option<String>,
+    ready_tx: mpsc::SyncSender<Result<(), String>>,
+    stop_rx: mpsc::Receiver<()>,
+    cancelled: Arc<AtomicBool>,
+    generation: u64,
+) -> Result<(), String> {
+    use crate::capture::linux_camera::{self as camera, CameraReader, PreviewEncoder, Read};
+
+    let device_id = device_id.unwrap_or_default();
+    let open = || -> Result<CameraReader, String> {
+        let node =
+            camera::resolve_device(&camera::V4l2Tree::system(), &camera::IoctlProbe, &device_id)?;
+        let input = camera::camera_input(&node.node, camera::PREVIEW_CAPTURE_HEIGHT);
+        CameraReader::open(&input, Some(camera::PREVIEW_CAPTURE_HEIGHT))
+    };
+    // Polled by the reader between frames. Latched, because `try_recv`
+    // consumes the one stop message.
+    let stopped = std::cell::Cell::new(false);
+    let should_stop = || {
+        if !stopped.get()
+            && (cancelled.load(Ordering::Acquire)
+                || !matches!(stop_rx.try_recv(), Err(mpsc::TryRecvError::Empty))
+                || !lifecycle().with_current_preview(generation, || {}))
+        {
+            stopped.set(true);
+        }
+        stopped.get()
+    };
+
+    let mut reader = match open() {
+        Ok(reader) => reader,
+        Err(err) => {
+            let _ = ready_tx.send(Err(err.clone()));
+            return Err(err);
+        }
+    };
+    // The first frame proves the camera works before the bubble is told so.
+    let mut pending = match reader.next_frame(&should_stop, camera::START_TIMEOUT) {
+        Ok(Read::Frame(frame)) => Some(frame),
+        Ok(Read::Stopped) => None,
+        Err(err) => {
+            let _ = ready_tx.send(Err(err.clone()));
+            return Err(err);
+        }
+    };
+    if should_stop() {
+        let _ = ready_tx.send(Ok(()));
+        return Ok(());
+    }
+    let mut emitted = Ok(());
+    lifecycle().with_current_preview(generation, || {
+        emitted = app.emit_to("webcam", EVENT_NATIVE_WEBCAM_START, ());
+    });
+    if let Err(err) = emitted {
+        let message = format!("native camera start event failed: {err}");
+        let _ = ready_tx.send(Err(message.clone()));
+        return Err(message);
+    }
+    let _ = ready_tx.send(Ok(()));
+    tracing::info!(generation, "native webcam capture started");
+
+    let mut encoder = PreviewEncoder::default();
+    let mut reported = false;
+    let mut reader = Some(reader);
+    loop {
+        if should_stop() {
+            break;
+        }
+        let Some(active) = reader.as_mut() else {
+            // Unplugged: wait a beat, then try the camera again.
+            let resume_at = Instant::now() + LINUX_REOPEN_DELAY;
+            while Instant::now() < resume_at && !should_stop() {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            if should_stop() {
+                break;
+            }
+            if let Ok(reopened) = open() {
+                tracing::info!(generation, "native webcam camera is back");
+                lifecycle().with_current_preview(generation, || {
+                    let _ = app.emit_to("webcam", EVENT_NATIVE_WEBCAM_START, ());
+                });
+                reader = Some(reopened);
+            }
+            continue;
+        };
+        let frame = match pending.take() {
+            Some(frame) => frame,
+            None => match active.next_frame(&should_stop, camera::STALL_TIMEOUT) {
+                Ok(Read::Frame(frame)) => frame,
+                Ok(Read::Stopped) => break,
+                Err(err) => {
+                    tracing::warn!(generation, "native webcam camera lost: {err}");
+                    reader = None;
+                    lifecycle().with_current_preview(generation, || {
+                        let _ = app.emit_to("webcam", "camera-effects-error", err.clone());
+                    });
+                    continue;
+                }
+            },
+        };
+        match encoder.encode(&frame) {
+            Ok(preview) => {
+                // Published under the lifecycle lock, so a frame from a
+                // session that was just stopped can never follow the stop.
+                lifecycle().with_current_preview(generation, || {
+                    let _ = app.emit_to("webcam", EVENT_NATIVE_WEBCAM_FRAME, preview);
+                });
+            }
+            Err(err) if !reported => {
+                reported = true;
+                tracing::warn!("native webcam preview frame failed: {err}");
+            }
+            Err(_) => {}
+        }
+    }
+    drop(reader);
+    tracing::info!(generation, "native webcam capture stopped");
+    Ok(())
 }
 
 #[cfg(target_os = "macos")]
