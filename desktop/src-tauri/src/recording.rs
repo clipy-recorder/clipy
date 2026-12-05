@@ -7536,6 +7536,36 @@ fn first_frame_from_setup(
     })
 }
 
+/// The Linux camera start site: a camera-only take records the camera, not
+/// the screen. The Linux pump calls this where the Windows pump calls
+/// `windows_camera::start` (`Some(CaptureSourceDto::Camera { device_id })`),
+/// with its own frame type as `V`, and wraps the capturer with
+/// `CameraCapturer::into_stop`. The handles carry `video_rx`, `width`,
+/// `height` and `started_at`; a camera has no crop and no screen viewport.
+#[cfg(target_os = "linux")]
+#[allow(dead_code)] // Called by the Linux recording pump.
+async fn start_linux_camera<R, V>(
+    app: &AppHandle<R>,
+    device_id: &str,
+    video: &VideoOptionsDto,
+) -> Result<(
+    crate::capture::linux_camera::CameraCapturer,
+    crate::capture::linux_camera::CameraHandles<V>,
+)>
+where
+    R: Runtime,
+    V: From<crate::capture::linux_camera::BgraFrame> + Send + 'static,
+{
+    crate::capture::linux_camera::start(app, device_id, video.max_height)
+        .await
+        .map_err(|e| {
+            crate::capture::failure::CaptureFailure::tag(
+                "camera_start_failed",
+                e.context("start Linux camera capture"),
+            )
+        })
+}
+
 /// Convert a WGC BGRA frame into an `ffmpeg::frame::Video` with the
 /// encoder's PTS arithmetic applied, then queue it.
 #[cfg(target_os = "windows")]
