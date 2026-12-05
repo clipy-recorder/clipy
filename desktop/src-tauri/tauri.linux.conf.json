@@ -5,13 +5,13 @@
     "targets": ["deb", "appimage", "rpm"],
     "category": "Video",
     "icon": [
+      "icons/hicolor/256x256.png",
       "icons/hicolor/16x16.png",
       "icons/hicolor/24x24.png",
       "icons/32x32.png",
       "icons/hicolor/48x48.png",
       "icons/64x64.png",
       "icons/128x128.png",
-      "icons/hicolor/256x256.png",
       "icons/icon.png"
     ],
     "fileAssociations": [
