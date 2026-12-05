@@ -6656,14 +6656,23 @@ async fn start_capture<R: Runtime>(
                 },
             )
         }
-        _ => WinScreenCapturer::start(FPS, source, video.max_height)
-            .await
-            .map_err(|e| {
-                CaptureFailure::tag(
-                    "screen_capture_failed",
-                    e.context("start Windows screen capture"),
-                )
-            })?,
+        _ => {
+            // Wayland: reuse the portal's restore token from the settings so
+            // the share dialog is skipped, and keep the new one it hands out.
+            #[cfg(target_os = "linux")]
+            crate::capture::linux::load_wayland_restore_tokens(app);
+            let started = WinScreenCapturer::start(FPS, source, video.max_height)
+                .await
+                .map_err(|e| {
+                    CaptureFailure::tag(
+                        "screen_capture_failed",
+                        e.context("start Windows screen capture"),
+                    )
+                })?;
+            #[cfg(target_os = "linux")]
+            crate::capture::linux::save_wayland_restore_tokens(app);
+            started
+        }
     };
     let WinScreenCaptureHandles {
         mut video_rx,
@@ -11435,13 +11444,22 @@ mod linux_live_recording_tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn records_a_take_through_the_linux_pipeline() {
-        let (Ok(display), Ok(out)) = (
-            std::env::var("CLIPY_X11_TEST_DISPLAY"),
-            std::env::var("CLIPY_CAPTURE_TEST_OUT"),
-        ) else {
+        let Ok(out) = std::env::var("CLIPY_CAPTURE_TEST_OUT") else {
             return;
         };
-        std::env::set_var("DISPLAY", display);
+        // An X server named by CLIPY_X11_TEST_DISPLAY, or the Wayland session
+        // this runs in (scripts/wayland-headless-test.sh) when
+        // CLIPY_CAPTURE_TEST_WAYLAND=1.
+        match std::env::var("CLIPY_X11_TEST_DISPLAY") {
+            Ok(display) => std::env::set_var("DISPLAY", display),
+            Err(_) if std::env::var("CLIPY_CAPTURE_TEST_WAYLAND").is_ok_and(|v| v == "1") => {
+                assert_eq!(
+                    crate::capture::linux::backend(),
+                    crate::capture::linux::Backend::Wayland
+                );
+            }
+            Err(_) => return,
+        }
         let source = parse_source(
             &std::env::var("CLIPY_CAPTURE_TEST_SOURCE").unwrap_or_else(|_| "display".into()),
         );

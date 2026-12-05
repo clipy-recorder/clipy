@@ -69,3 +69,9 @@ pub use self::windows as platform;
 
 #[cfg(target_os = "linux")]
 pub mod linux_camera;
+
+#[cfg(target_os = "linux")]
+pub mod linux_wayland;
+
+#[cfg(target_os = "linux")]
+pub mod linux_global_shortcuts;
