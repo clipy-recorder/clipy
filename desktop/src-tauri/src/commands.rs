@@ -3966,7 +3966,26 @@ pub async fn get_source_thumbnail(source: CaptureSourceDto) -> Result<Option<Str
         .map_err(|e| format!("thumbnail task panicked: {e}"))?;
         Ok(result)
     }
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    #[cfg(target_os = "linux")]
+    {
+        // X11 reads block on the server; keep them off the async runtime.
+        let result = tokio::task::spawn_blocking(move || match source {
+            CaptureSourceDto::Window { id } => {
+                crate::screenshot::thumbnails_linux::capture_window_thumbnail(id)
+            }
+            CaptureSourceDto::Display { id } => {
+                crate::screenshot::thumbnails_linux::capture_display_thumbnail(id)
+            }
+            CaptureSourceDto::Area { display_id, .. } => {
+                crate::screenshot::thumbnails_linux::capture_display_thumbnail(display_id)
+            }
+            CaptureSourceDto::Camera { .. } => None,
+        })
+        .await
+        .map_err(|e| format!("thumbnail task panicked: {e}"))?;
+        Ok(result)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
     {
         let _ = source;
         Err(crate::unsupported_on_this_platform("Capture"))

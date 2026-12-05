@@ -13,6 +13,8 @@
 //! macOS's own `screencapture` does the capture there, including its system
 //! crosshair. Windows has no such tool, so `screenshot_win` reads the pixels
 //! and the app's existing area-select overlay provides the same drag gesture.
+//! Linux (X11) works like Windows, with `screenshot_linux` reading the X
+//! server's pixels.
 
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
@@ -20,6 +22,15 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
+
+/// X11 pixels and the image clipboard for screenshots on Linux.
+#[cfg(target_os = "linux")]
+#[path = "screenshot_linux.rs"]
+pub(crate) mod linux;
+/// Source-picker thumbnails on Linux, from the same X11 pixels.
+#[cfg(target_os = "linux")]
+#[path = "thumbnails_linux.rs"]
+pub(crate) mod thumbnails_linux;
 
 /// The annotation window. One at a time: while it is open a new screenshot is
 /// refused (see `EDITOR_BUSY`) rather than replacing what is being drawn on.
@@ -178,7 +189,10 @@ fn screenshots_dir(app: &AppHandle) -> Result<PathBuf, String> {
     Ok(dir)
 }
 
-fn copy_image_to_clipboard(path: &std::path::Path) -> Result<(), String> {
+fn copy_image_to_clipboard(app: &AppHandle, path: &std::path::Path) -> Result<(), String> {
+    // Only Linux puts the image up through the Tauri clipboard plugin.
+    #[cfg(not(target_os = "linux"))]
+    let _ = app;
     #[cfg(target_os = "macos")]
     {
         let script = format!(
@@ -199,7 +213,11 @@ fn copy_image_to_clipboard(path: &std::path::Path) -> Result<(), String> {
     {
         crate::screenshot_win::copy_image_to_clipboard(path)
     }
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    #[cfg(target_os = "linux")]
+    {
+        linux::copy_image_file_to_clipboard(app, path)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
     {
         let _ = path;
         Err(crate::unsupported_on_this_platform("Screenshot capture"))
@@ -297,7 +315,77 @@ async fn capture_to_file(
     crate::screenshot_win::capture_region_to_png(region.0, region.1, region.2, region.3, path)
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+/// The display a Linux screenshot reads: the one the popover asked for, else
+/// the one under the pointer, else the primary (listed first).
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn screenshot_display(
+    displays: &[crate::types::DisplayInfoDto],
+    requested: Option<u32>,
+    pointer: Option<(i32, i32)>,
+) -> Option<&crate::types::DisplayInfoDto> {
+    let contains = |d: &&crate::types::DisplayInfoDto, (x, y): (i32, i32)| {
+        let (x, y) = (f64::from(x), f64::from(y));
+        x >= d.x && x < d.x + f64::from(d.width) && y >= d.y && y < d.y + f64::from(d.height)
+    };
+    requested
+        .and_then(|id| displays.iter().find(|d| d.id == id))
+        .or_else(|| pointer.and_then(|p| displays.iter().find(|d| contains(d, p))))
+        .or_else(|| displays.first())
+}
+
+/// Linux (X11): the same flow as Windows. Root-window pixels throughout,
+/// the space displays, the area overlay's result and `screenshot_linux` use.
+#[cfg(target_os = "linux")]
+async fn capture_to_file(
+    app: &AppHandle,
+    mode: ScreenshotMode,
+    path: &std::path::Path,
+    display_id: Option<u32>,
+) -> Result<(), String> {
+    let sources = tokio::task::spawn_blocking(crate::linux_x11::list_sources)
+        .await
+        .map_err(|e| format!("list displays: {e}"))?
+        .map_err(|e| format!("{e:#}"))?;
+    let pointer = crate::cursor_track::current_cursor_position();
+    let display = screenshot_display(&sources.displays, display_id, pointer)
+        .cloned()
+        .ok_or_else(|| "no display to capture".to_string())?;
+    let (x, y) = (display.x.round() as i32, display.y.round() as i32);
+    let region = match mode {
+        ScreenshotMode::Display => (x, y, display.width, display.height),
+        ScreenshotMode::Area => {
+            let rect = crate::types::SourceHighlightRectDto {
+                x: display.x,
+                y: display.y,
+                width: f64::from(display.width),
+                height: f64::from(display.height),
+            };
+            let selection = crate::commands::request_area_selection(
+                app,
+                rect,
+                crate::types::AreaSelectPurposeDto::Screenshot,
+            )
+            .await?
+            .ok_or_else(|| "cancelled".to_string())?;
+            // Let the overlay leave the screen before the pixels are read.
+            tokio::time::sleep(std::time::Duration::from_millis(160)).await;
+            (
+                x + selection.x.round() as i32,
+                y + selection.y.round() as i32,
+                selection.width.round().max(1.0) as u32,
+                selection.height.round().max(1.0) as u32,
+            )
+        }
+    };
+    let path = path.to_path_buf();
+    tokio::task::spawn_blocking(move || {
+        linux::capture_region_to_file(region.0, region.1, region.2, region.3, &path)
+    })
+    .await
+    .map_err(|e| format!("screenshot task: {e}"))?
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
 async fn capture_to_file(
     _app: &AppHandle,
     _mode: ScreenshotMode,
@@ -316,7 +404,16 @@ pub async fn capture_screenshot(
     upload: bool,
     display_id: Option<u32>,
 ) -> Result<ScreenshotDto, String> {
+    #[cfg(not(target_os = "linux"))]
     crate::capture::ensure_supported()?;
+    // Screenshots read the X server; a Wayland session's XWayland shows only
+    // X11 apps, so a "screenshot" there would be mostly black.
+    #[cfg(target_os = "linux")]
+    if crate::linux_x11::session_type() == "wayland" || !crate::linux_x11::x11_available() {
+        return Err(
+            "Screenshots need an X11 session on Linux; Wayland is not supported yet.".into(),
+        );
+    }
     // One screenshot in the editor at a time. Replacing it would throw away
     // whatever was drawn on it, and taking a second capture with the editor
     // up would put the editor itself in the picture. Bring it forward instead.
@@ -405,7 +502,7 @@ async fn deliver(app: &AppHandle, path: &std::path::Path, upload: bool) -> Scree
             Err(err) => upload_error = Some(err),
         }
     }
-    if clipboard == "none" && copy_image_to_clipboard(path).is_ok() {
+    if clipboard == "none" && copy_image_to_clipboard(app, path).is_ok() {
         clipboard = "image";
     }
     ScreenshotDto {
@@ -685,7 +782,7 @@ async fn deliver_edited_share(app: &AppHandle, shot: &mut PendingScreenshot) -> 
         }
         Err(error) => (None, Some(error)),
     };
-    if clipboard == "none" && copy_image_to_clipboard(&shot.path).is_ok() {
+    if clipboard == "none" && copy_image_to_clipboard(app, &shot.path).is_ok() {
         clipboard = "image";
     }
     ScreenshotDto {
@@ -1018,7 +1115,11 @@ pub fn reveal_screenshot(path: String) -> Result<(), String> {
     {
         crate::local::viewer::select_in_explorer(std::path::Path::new(&path))
     }
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    #[cfg(target_os = "linux")]
+    {
+        linux::reveal_in_file_manager(std::path::Path::new(&path))
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
     {
         let _ = path;
         Err(crate::unsupported_on_this_platform(
@@ -1029,6 +1130,38 @@ pub fn reveal_screenshot(path: String) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+
+    fn display(id: u32, x: f64, width: u32) -> crate::types::DisplayInfoDto {
+        crate::types::DisplayInfoDto {
+            id,
+            name: format!("D{id}"),
+            x,
+            y: 0.0,
+            width,
+            height: 1080,
+        }
+    }
+
+    #[test]
+    fn linux_screenshots_take_the_asked_display_then_the_pointers() {
+        // Two monitors side by side; the primary is listed first.
+        let displays = [display(7, 0.0, 1920), display(9, 1920.0, 1920)];
+        let id = |d: Option<&crate::types::DisplayInfoDto>| d.map(|d| d.id);
+        assert_eq!(
+            id(screenshot_display(&displays, Some(9), Some((5, 5)))),
+            Some(9)
+        );
+        assert_eq!(
+            id(screenshot_display(&displays, None, Some((2500, 300)))),
+            Some(9)
+        );
+        assert_eq!(
+            id(screenshot_display(&displays, Some(4), Some((10, 10)))),
+            Some(7)
+        );
+        assert_eq!(id(screenshot_display(&displays, None, None)), Some(7));
+        assert_eq!(id(screenshot_display(&[], None, None)), None);
+    }
     use super::*;
 
     /// `PENDING` is process-wide and tests run in parallel.
