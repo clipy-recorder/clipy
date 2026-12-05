@@ -555,6 +555,10 @@ fn run_native_webcam_worker<R: Runtime + 'static>(
 
     let device_id = device_id.unwrap_or_default();
     let open = || -> Result<CameraReader, String> {
+        #[cfg(test)]
+        if let Some(input) = linux_bubble_tests::STAND_IN_CAMERA.lock().clone() {
+            return CameraReader::open(&input, Some(camera::PREVIEW_CAPTURE_HEIGHT));
+        }
         let node =
             camera::resolve_device(&camera::V4l2Tree::system(), &camera::IoctlProbe, &device_id)?;
         let input = camera::camera_input(&node.node, camera::PREVIEW_CAPTURE_HEIGHT);
@@ -1391,5 +1395,181 @@ mod tests {
         recording.join().unwrap();
         lifecycle.release_recording();
         assert!(lifecycle.begin_start(1).is_some());
+    }
+}
+
+/// The Linux bubble path against a real X server and real GTK windows.
+/// Needs a display, so it is ignored by default:
+///
+/// ```text
+/// Xvfb :63 -screen 0 1920x1080x24 & DISPLAY=:63 openbox &
+/// DISPLAY=:63 cargo test --lib -- --ignored linux_bubble --nocapture
+/// ```
+///
+/// CI machines have no camera, so the no-camera path is checked as-is and
+/// FFmpeg's `lavfi` test source stands in for the camera elsewhere.
+#[cfg(all(test, target_os = "linux"))]
+mod linux_bubble_tests {
+    use std::sync::atomic::AtomicUsize;
+
+    use tauri::{Listener, Manager};
+
+    use super::*;
+    use crate::capture::linux_camera::{self as camera, CameraInput};
+
+    /// Replaces the device the bubble opens, for these tests only.
+    pub(super) static STAND_IN_CAMERA: parking_lot::Mutex<Option<CameraInput>> =
+        parking_lot::Mutex::new(None);
+
+    fn frames_in<R: Runtime>(app: &AppHandle<R>, window: Duration) -> usize {
+        let count = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&count);
+        let id = app.listen_any(EVENT_NATIVE_WEBCAM_FRAME, move |_| {
+            counter.fetch_add(1, Ordering::Relaxed);
+        });
+        std::thread::sleep(window);
+        app.unlisten(id);
+        count.load(Ordering::Relaxed)
+    }
+
+    fn set_bubble_visible<R: Runtime>(app: &AppHandle<R>, visible: bool) {
+        let (tx, rx) = mpsc::channel();
+        let window_app = app.clone();
+        app.run_on_main_thread(move || {
+            if let Some(window) = window_app.get_webview_window("webcam") {
+                let _ = if visible {
+                    window.show()
+                } else {
+                    window.hide()
+                };
+            }
+            let _ = tx.send(());
+        })
+        .unwrap();
+        rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    }
+
+    fn start<R: Runtime + 'static>(
+        app: &AppHandle<R>,
+        device: Option<&str>,
+    ) -> Result<NativeWebcamStartOutcome, String> {
+        start_native_webcam(app, device.map(str::to_string), begin_preview_request())
+    }
+
+    #[test]
+    #[ignore = "needs an X display (DISPLAY=:63); see the module docs"]
+    fn linux_bubble_without_a_camera_and_with_a_stand_in() {
+        assert!(
+            std::env::var_os("DISPLAY").is_some(),
+            "set DISPLAY to an X server"
+        );
+        let mut context = tauri::generate_context!();
+        context
+            .config_mut()
+            .app
+            .windows
+            .retain(|window| window.label == "webcam" || window.label == "webcam-controls");
+        let app = tauri::Builder::default()
+            .any_thread()
+            .build(context)
+            .expect("tauri app under X");
+        let handle = app.handle().clone();
+        let exit = handle.clone();
+        let (done_tx, done_rx) = mpsc::channel::<std::thread::Result<()>>();
+
+        std::thread::spawn(move || {
+            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                // Let the windows realise.
+                std::thread::sleep(Duration::from_secs(2));
+                let real = camera::list_devices();
+                eprintln!("cameras on this machine: {real:?}");
+
+                if real.is_empty() {
+                    // No camera at all: a clear message, nothing left running.
+                    set_bubble_visible(&handle, true);
+                    assert_eq!(
+                        start(&handle, None),
+                        Err(camera::CAMERA_NOT_FOUND.to_string())
+                    );
+                    assert_eq!(
+                        start(&handle, Some("/dev/v4l/by-id/usb-Unplugged-video-index0")),
+                        Err(camera::CAMERA_UNAVAILABLE.to_string())
+                    );
+                    assert!(!native_webcam_active());
+                    assert_eq!(frames_in(&handle, Duration::from_millis(300)), 0);
+                    stop_native_webcam(&handle);
+                    set_bubble_visible(&handle, false);
+                    eprintln!(
+                        "no camera: start refused with \"{}\"",
+                        camera::CAMERA_NOT_FOUND
+                    );
+                }
+
+                // A stand-in camera: frames reach the bubble window at ~30 fps.
+                *STAND_IN_CAMERA.lock() = Some(CameraInput::lavfi(
+                    "testsrc2=size=1280x720:rate=30,realtime",
+                ));
+                set_bubble_visible(&handle, true);
+                assert_eq!(start(&handle, None), Ok(NativeWebcamStartOutcome::Started));
+                assert!(native_webcam_active());
+                let frames = frames_in(&handle, Duration::from_secs(3));
+                eprintln!("stand-in camera: {frames} bubble frames in 3 s");
+                assert!(frames >= 60, "{frames} frames in 3 s");
+                if let Some(path) = std::env::var_os("CLIPY_BUBBLE_SCREENSHOT") {
+                    let _ = std::process::Command::new("import")
+                        .args(["-window", "root"])
+                        .arg(path)
+                        .status();
+                }
+
+                // Stopping ends the frames and the session.
+                stop_native_webcam(&handle);
+                std::thread::sleep(Duration::from_millis(500));
+                assert!(!native_webcam_active());
+                assert_eq!(frames_in(&handle, Duration::from_millis(500)), 0);
+
+                // A camera that goes away mid-preview: the bubble is told,
+                // and the camera comes back by itself when it returns.
+                *STAND_IN_CAMERA.lock() = Some(CameraInput::lavfi(
+                    "testsrc2=size=1280x720:rate=30:duration=1,realtime",
+                ));
+                let errors = Arc::new(parking_lot::Mutex::new(Vec::<String>::new()));
+                let sink = Arc::clone(&errors);
+                let listener = handle.listen_any("camera-effects-error", move |event| {
+                    sink.lock().push(event.payload().to_string());
+                });
+                assert_eq!(start(&handle, None), Ok(NativeWebcamStartOutcome::Started));
+                // 1 s of picture, a 1 s reopen delay, then picture again.
+                let frames = frames_in(&handle, Duration::from_millis(3500));
+                handle.unlisten(listener);
+                let errors = errors.lock().clone();
+                eprintln!("unplugged stand-in: {frames} frames, messages {errors:?}");
+                assert!(
+                    errors
+                        .iter()
+                        .any(|e| e.contains(camera::CAMERA_DISCONNECTED)),
+                    "{errors:?}"
+                );
+                assert!(frames >= 40, "{frames} frames across the replug");
+                stop_native_webcam(&handle);
+                std::thread::sleep(Duration::from_millis(500));
+                assert!(!native_webcam_active());
+                *STAND_IN_CAMERA.lock() = None;
+            }));
+            let _ = done_tx.send(outcome);
+            exit.exit(0);
+        });
+
+        // A test that hangs still ends: the event loop is told to exit.
+        let watchdog = app.handle().clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(90));
+            watchdog.exit(1);
+        });
+        app.run_return(|_, _| {});
+        let outcome = done_rx.try_recv().expect("bubble test timed out");
+        if let Err(panic) = outcome {
+            std::panic::resume_unwind(panic);
+        }
     }
 }
