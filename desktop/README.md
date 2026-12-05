@@ -114,8 +114,9 @@ screen, and the microphone and camera are ordinary devices. Your user needs
 to be able to open `/dev/video*` for the camera (the `video` group on most
 distributions).
 
-**Ubuntu 24.04 and Debian 13.** Tauri's prerequisites, ALSA, PipeWire, X11
-and FFmpeg's development files:
+**Ubuntu 24.04 and Debian 13.** Tauri's prerequisites, ALSA, PipeWire, X11,
+FFmpeg's development files, and the GStreamer plugins the AppImage carries
+(linuxdeploy needs `patchelf` to bundle them):
 
 ```bash
 sudo apt-get install build-essential pkg-config clang libclang-dev file \
@@ -123,7 +124,8 @@ sudo apt-get install build-essential pkg-config clang libclang-dev file \
   libasound2-dev libpipewire-0.3-dev libspa-0.2-dev \
   libx11-dev libxcb1-dev libxi-dev libxtst-dev libxrandr-dev libxfixes-dev \
   libavcodec-dev libavdevice-dev libavfilter-dev libavformat-dev \
-  libavutil-dev libswresample-dev libswscale-dev
+  libavutil-dev libswresample-dev libswscale-dev \
+  gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-libav patchelf
 ```
 
 **Fedora 40 and later.** FFmpeg comes from `ffmpeg-free` (or RPM Fusion's
@@ -134,7 +136,8 @@ sudo dnf install gcc gcc-c++ pkgconf-pkg-config clang clang-devel file \
   webkit2gtk4.1-devel libxdo-devel openssl-devel libayatana-appindicator-gtk3-devel librsvg2-devel \
   alsa-lib-devel pipewire-devel \
   libX11-devel libxcb-devel libXi-devel libXtst-devel libXrandr-devel libXfixes-devel \
-  ffmpeg-free-devel
+  ffmpeg-free-devel \
+  gstreamer1-plugins-base gstreamer1-plugins-good gstreamer1-plugin-libav patchelf
 ```
 
 **Build and run.** Then, from `desktop/`:
@@ -159,8 +162,9 @@ on-device transcription itself, and writes three packages under
   It requires the FFmpeg libraries it was built against by soname; build it
   on Fedora for Fedora.
 - `appimage/Clipy Local_<version>_amd64.AppImage`: carries its own FFmpeg
-  and GTK libraries. `chmod +x` it and run it; without FUSE, add
-  `--appimage-extract-and-run`. Building the AppImage without FUSE needs
+  and GTK libraries, and the GStreamer plugins installed where it is built
+  (the GStreamer packages above), which play the recordings. `chmod +x` it
+  and run it; without FUSE, add `--appimage-extract-and-run`. Building the AppImage without FUSE needs
   `APPIMAGE_EXTRACT_AND_RUN=1`.
 
 Each installs a `Clipy Local` entry in the app grid, the icons, the

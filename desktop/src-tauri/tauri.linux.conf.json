@@ -74,7 +74,7 @@
         }
       },
       "appimage": {
-        "bundleMediaFramework": false,
+        "bundleMediaFramework": true,
         "files": {
           "/usr/share/mime/packages/clipy-local.xml": "linux/clipy-local-mime.xml",
           "/usr/share/icons/hicolor/scalable/apps/clipy-local.svg": "app-icon.svg"

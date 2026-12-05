@@ -243,6 +243,7 @@ jobs:
             libasound2-dev libpipewire-0.3-dev libspa-0.2-dev \
             libx11-dev libxcb1-dev libxi-dev libxtst-dev libxrandr-dev libxfixes-dev \
             libavcodec-dev libavdevice-dev libavfilter-dev libavformat-dev libavutil-dev libswresample-dev libswscale-dev \
+            gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-libav patchelf \
             rpm desktop-file-utils xvfb xauth openbox dbus-x11
 
       # The steps in desktop/README.md, "Build it". `pnpm tauri:build`
@@ -287,6 +288,12 @@ jobs:
           # The tray library is loaded with dlopen, so the AppImage carries it
           # explicitly (scripts/tauri-local.mjs).
           ls "src-tauri/target/release/bundle/appimage/Clipy Local.AppDir/usr/lib/libayatana-appindicator3.so.1"
+          # The AppImage points GStreamer at its own plugins only, so it must
+          # carry the ones the library and viewer players need: playback and
+          # appsink (base), the MP4 demuxer (good), H.264 and AAC (libav).
+          for plugin in playback app isomp4 libav; do
+            ls "src-tauri/target/release/bundle/appimage/Clipy Local.AppDir/usr/lib/gstreamer-1.0/libgst$plugin.so"
+          done
           # Every library the binary links must resolve on this machine.
           if ldd src-tauri/target/release/clipy-local | grep 'not found'; then
             echo "::error::The binary links a library that is not installed."
