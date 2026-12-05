@@ -331,7 +331,21 @@ pub fn check_desktop_permissions() -> Result<DesktopPermissionsDto, String> {
             ready: true,
         })
     }
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    // X11 lets any client of the session read the screen and the pointer,
+    // and ALSA/PulseAudio have no per-app grant: nothing to ask for. A
+    // session Clipy cannot record (Wayland, no display) says why instead.
+    #[cfg(target_os = "linux")]
+    {
+        crate::capture::ensure_supported()?;
+        Ok(DesktopPermissionsDto {
+            screen_recording: PermissionStatusDto::NotNeeded,
+            accessibility: PermissionStatusDto::NotNeeded,
+            microphone: PermissionStatusDto::NotNeeded,
+            camera: PermissionStatusDto::NotNeeded,
+            ready: true,
+        })
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
     {
         Err(crate::unsupported_on_this_platform("Capture"))
     }
@@ -478,7 +492,14 @@ pub fn request_desktop_permission(permission: String) -> Result<bool, String> {
         Ok(Capability::from_pane(&permission)
             .map_or(true, |capability| status(capability) == PermissionStatusDto::Granted))
     }
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    // Nothing to grant on X11 (see `check_desktop_permissions`).
+    #[cfg(target_os = "linux")]
+    {
+        let _ = permission;
+        crate::capture::ensure_supported()?;
+        Ok(true)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
     {
         let _ = permission;
         Err(crate::unsupported_on_this_platform("Capture"))
@@ -3987,7 +4008,19 @@ pub async fn list_capture_sources() -> Result<CaptureSourcesDto, String> {
             .await
             .map_err(|e| format!("{e:#}"))
     }
-    #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
+    // X11 displays (RandR) and windows (EWMH). A Wayland session or no
+    // display at all returns the actionable reason as the error.
+    #[cfg(target_os = "linux")]
+    {
+        crate::capture::linux::list_sources()
+            .await
+            .map_err(|e| format!("{e:#}"))
+    }
+    #[cfg(all(
+        not(target_os = "macos"),
+        not(target_os = "windows"),
+        not(target_os = "linux")
+    ))]
     {
         Err(crate::unsupported_on_this_platform("Capture"))
     }
@@ -4113,12 +4146,36 @@ pub async fn pick_window_at_click(app: AppHandle) -> Result<Option<u32>, String>
     }
 }
 
+/// Linux records on X11: the picker lists real sources, and a session it
+/// cannot record (Wayland, no display) is told what to do instead of
+/// "not supported". The live half runs when `CLIPY_X11_TEST_DISPLAY` names
+/// an X server (CI starts Xvfb for it).
 #[cfg(all(test, target_os = "linux"))]
 #[tokio::test]
-async fn linux_capture_reports_unsupported_in_the_picker_and_preflight() {
-    let message = "Capture is not supported on Linux yet.";
-    assert_eq!(list_capture_sources().await.unwrap_err(), message);
-    assert_eq!(crate::local::local_setup().await.unwrap_err(), message);
+async fn linux_capture_lists_x11_sources_or_says_how_to_record() {
+    let unsupported = crate::unsupported_on_this_platform("Capture");
+    if let Ok(display) = std::env::var("CLIPY_X11_TEST_DISPLAY") {
+        std::env::set_var("DISPLAY", display);
+        if crate::linux_x11::session_type() != "wayland" {
+            let sources = list_capture_sources().await.expect("X11 sources");
+            assert!(!sources.displays.is_empty());
+            assert!(crate::capture::ensure_supported().is_ok());
+            let permissions = check_desktop_permissions().expect("permissions");
+            assert!(permissions.ready);
+            return;
+        }
+    }
+    match list_capture_sources().await {
+        Ok(sources) => assert!(!sources.displays.is_empty()),
+        Err(message) => {
+            assert_ne!(message, unsupported);
+            assert!(
+                message.contains("X11") || message.contains("Wayland"),
+                "{message}"
+            );
+            assert_eq!(crate::capture::ensure_supported().unwrap_err(), message);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -4298,16 +4355,18 @@ pub async fn start_recording(
 /// `start_recording.audio.mic_device_id`.
 #[tauri::command]
 pub async fn list_audio_input_devices() -> Result<Vec<AudioDeviceDto>, String> {
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
     {
         Err(crate::unsupported_on_this_platform("Audio capture"))
     }
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
     tokio::task::spawn_blocking(|| {
         #[cfg(target_os = "macos")]
         let rows = crate::capture::audio::list_input_devices();
         #[cfg(target_os = "windows")]
         let rows = crate::capture::windows::list_input_devices();
+        #[cfg(target_os = "linux")]
+        let rows = crate::capture::linux::list_input_devices();
 
         rows.map(|rows| {
             rows.into_iter()
@@ -4363,7 +4422,24 @@ pub async fn check_microphone_input(
         })
         .map_err(|e| format!("{e:#}"))
     }
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    #[cfg(target_os = "linux")]
+    {
+        crate::capture::linux::check_input_signal_with_updates(
+            device_id.as_deref(),
+            std::time::Duration::from_millis(1_200),
+            move |level| {
+                let _ = app.emit(crate::types::EVENT_MIC_CHECK_LEVEL, level);
+            },
+        )
+        .await
+        .map(|check| MicSignalCheckDto {
+            device_name: check.device_name,
+            level: check.level,
+            has_input: check.has_input,
+        })
+        .map_err(|e| format!("{e:#}"))
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
     {
         let _ = (app, device_id);
         Err(crate::unsupported_on_this_platform("Capture"))
