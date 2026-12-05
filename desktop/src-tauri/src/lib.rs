@@ -121,12 +121,12 @@ mod dictation;
 // Settings → Transcription: Apple Speech or a downloaded open-source model.
 mod transcription_models;
 // Which model is the default (by hardware on the Mac, by language on
-// Windows) and which others Settings lists; pure, std only.
-#[cfg(any(target_os = "macos", target_os = "windows"))]
+// Windows and Linux) and which others Settings lists; pure, std only.
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 mod transcription_choice;
 // When the default model downloads by itself (macOS only; Windows uses its
 // install and remove rules); pure, std only.
-#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 mod model_auto_download;
 // Parakeet on the Neural Engine (FluidAudio), the recommended model: a dylib
 // opened at runtime on macOS 14+ when the build includes it.

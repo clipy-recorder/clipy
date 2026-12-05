@@ -3006,10 +3006,10 @@ export default function Home({ user, onCloud, initialLocal = false }: Props) {
               [
                 { value: "video", icon: "video", label: t("home.recordVideo") },
                 { value: "screenshot", icon: "photo", label: t("home.takeScreenshot") },
-                // Talk to your agent and its history: macOS, and the
-                // official Windows app (Clipy Local on Windows has no keys).
-                // Talk is not built on Linux yet.
-                ...((isWindows && LOCAL_EDITION) || isLinux ? [] : [{ value: "transcribe", icon: "mic", label: t("home.transcribe") }]),
+                // Talk to your agent and its history: macOS, Linux (X11),
+                // and the official Windows app (Clipy Local on Windows has
+                // no keys).
+                ...(isWindows && LOCAL_EDITION ? [] : [{ value: "transcribe", icon: "mic", label: t("home.transcribe") }]),
               ] as Array<{ value: CaptureMode; icon: "video" | "photo" | "mic"; label: string }>
             ).map((m) => (
               <button

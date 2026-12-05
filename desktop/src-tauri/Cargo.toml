@@ -21,8 +21,8 @@ cloud = []
 # What the local edition runs in place of Clipy's servers: moment selection on
 # this computer (plus an optional model provider of the user's own), local
 # settings and keys, and own-key transcription (`clipy-local-stt`, the
-# on-device engine and the providers, is in both editions on macOS and
-# Windows, so it is not part of this feature). Build
+# on-device engine and the providers, is in both editions on macOS, Windows
+# and Linux, so it is not part of this feature). Build
 # the local edition with no flags; it is the default here.
 local = [
     "dep:clipy-local-moments",
@@ -130,6 +130,21 @@ futures-lite = "2"
 # input shape is set on the GTK window directly. Already in the graph through
 # Tauri (same version); MIT.
 gtk = "0.18"
+# On-device transcription on Linux, in both editions: Settings → Transcription's
+# downloadable models, Local takes and Dictate, on the CPU. sherpa-onnx and
+# onnxruntime are linked statically from k2-fsa's prebuilt archive; build with
+# SHERPA_ONNX_ARCHIVE_DIR pointing at a copy verified against its SHA-256 (as
+# CI's local-rust-checks job does) so the build script never downloads one
+# unchecked. No whisper.cpp, as on Windows: the CPU models cover English and
+# other languages (Whisper base), and a portable ggml build would need AVX2.
+# Models download only when the user asks. The local edition's own-key
+# providers come with the same crate.
+clipy-local-stt = { path = "crates/clipy-local-stt", default-features = false, features = ["local", "static"] }
+clipy-local-edition = { path = "crates/clipy-local-edition", optional = true, features = ["stt"] }
+# Expired and discarded Local recordings go to the freedesktop Trash, as macOS
+# sends them to the Trash: recoverable, never silently gone. Already in the
+# graph for Windows; MIT.
+trash = "5"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 futures = "0.3"
@@ -273,6 +288,10 @@ workspace-hack = { path = "patches/workspace-hack" }
 
 [dev-dependencies]
 tempfile = "3"
+# Tauri's mock runtime (`tauri::test`), for tests that drive Local processing
+# end to end through an app handle. A feature of the crate already here; it
+# adds no dependency.
+tauri = { version = "2", features = ["test"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "fs", "io-util", "process", "time", "net"] }
 
 [profile.release]

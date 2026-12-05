@@ -1,12 +1,27 @@
 //! Agent bridge — lets a LOCAL AI agent (Claude Code in the user's terminal,
 //! via `clipy record --source mac-screen` / `clipy session … `) trigger real
-//! screen recordings through the running Clipy app.
+//! screen recordings through the running Clipy app. On Linux the CLI's name
+//! for the same source is `linux-screen`: the app itself never sees the name,
+//! only the request, so the two differ only in which discovery file the CLI
+//! reads (below). The discovery file and `status` carry `platform`
+//! (`macos`, `windows`, `linux`) so a client can check it reached the app it
+//! meant to.
 //!
 //! Transport: a Unix domain socket or a local Windows named pipe. Protocol: one JSON
 //! request line per connection, one JSON response line back, connection
 //! closes. Discovery: `agent-bridge.json` in the edition's discovery directory,
 //! written atomically with user-only permissions, containing
-//! `{socketPath, token, pid, appVersion, protocolVersion}`.
+//! `{socketPath, token, pid, appVersion, protocolVersion}`. Where that is:
+//! - macOS: `~/Library/Application Support/Clipy Local/agent-bridge.json`,
+//!   socket `~/Library/Application Support/online.clipy.local/agent-bridge.sock`;
+//! - Linux: `$XDG_DATA_HOME/Clipy Local/agent-bridge.json` (`~/.local/share`
+//!   when unset), socket `$XDG_DATA_HOME/online.clipy.local/agent-bridge.sock`;
+//! - Windows: `%APPDATA%\Clipy Local\agent-bridge.json`, a named pipe.
+//!
+//! (`Clipy` in place of `Clipy Local` for the official app.) A request is one
+//! line, `{"token": "<token>", "cmd": "status" | "sources" | "start" | "mark"
+//! | "stop" | "abort", ...}`, and the answer is one line, `{"ok": true,
+//! "data": ...}` or `{"ok": false, "error": {"code", "message"}}`.
 //!
 //! Security model (layered):
 //! - the endpoint and discovery file are 0600 on Unix; on Windows their
@@ -304,10 +319,14 @@ struct BridgeDiscovery<'a> {
     /// before protocol 4, whose official edition always uploads.
     #[serde(rename = "localTakes")]
     local_takes: bool,
+    /// `std::env::consts::OS` of the app (`macos`, `windows`, `linux`).
+    /// Additive: absent in files from older apps.
+    platform: &'a str,
 }
 
 /// `~/Library/Application Support/Clipy` (`Clipy Local` for the local
-/// edition): the sibling of the app data dir. Derived from `data_dir`'s parent
+/// edition) on macOS, `~/.local/share/Clipy Local` on Linux: the sibling of
+/// the app data dir. Derived from `data_dir`'s parent
 /// rather than `$HOME` so it tracks whatever base Tauri resolved (and stays
 /// correct under a redirected HOME in tests).
 fn discovery_dir_path(data_dir: &Path) -> PathBuf {
@@ -401,6 +420,7 @@ async fn run(app: AppHandle) -> Result<()> {
         protocol_version: PROTOCOL_VERSION,
         edition: EDITION,
         local_takes: true,
+        platform: std::env::consts::OS,
     })?;
     write_discovery_file(&discovery_path, &discovery)?;
     tracing::info!(
@@ -535,6 +555,7 @@ fn cmd_status(app: &AppHandle) -> String {
         "protocolVersion": PROTOCOL_VERSION,
         "edition": EDITION,
         "localTakes": true,
+        "platform": std::env::consts::OS,
         "phase": format!("{:?}", dto.phase),
         "signedIn": auth.bearer_token().is_some(),
         "agentSession": session_json,
@@ -1142,10 +1163,76 @@ mod tests {
             protocol_version: PROTOCOL_VERSION,
             edition: EDITION,
             local_takes: true,
+            platform: std::env::consts::OS,
         })
         .expect("serializes");
         assert_eq!(json["localTakes"], true);
+        assert_eq!(json["platform"], std::env::consts::OS);
         assert!(PROTOCOL_VERSION >= 4);
+    }
+
+    /// The CLI's side of the transport, on a real socket: connect, write one
+    /// JSON line, read one back. Covers the 0600 socket, the token check, a
+    /// malformed request and a command reaching the dispatcher, on macOS and
+    /// Linux alike.
+    #[cfg(unix)]
+    #[test]
+    fn the_unix_socket_speaks_one_json_line_each_way_and_checks_the_token() {
+        use std::os::unix::fs::PermissionsExt;
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+        let dir = tempfile::tempdir().unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let (address, listener) = bind_socket(dir.path()).unwrap();
+            assert_eq!(Path::new(&address), dir.path().join("agent-bridge.sock"));
+            let mode = std::fs::metadata(&address).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600, "only this user may connect");
+
+            let server = tokio::spawn(async move {
+                let mut seen = Vec::new();
+                for _ in 0..3 {
+                    let (stream, _) = listener.accept().await.unwrap();
+                    let mut cmd = None;
+                    handle_connection(stream, "secret", |req| {
+                        cmd = Some(req.cmd.clone());
+                        async move {
+                            ok_json(serde_json::json!({"cmd": req.cmd, "local": req.local}))
+                        }
+                    })
+                    .await
+                    .unwrap();
+                    seen.push(cmd);
+                }
+                seen
+            });
+
+            let ask = |line: String| {
+                let address = address.clone();
+                async move {
+                    let mut stream = tokio::net::UnixStream::connect(&address).await.unwrap();
+                    stream.write_all(line.as_bytes()).await.unwrap();
+                    stream.write_all(b"\n").await.unwrap();
+                    let mut reply = String::new();
+                    BufReader::new(stream).read_line(&mut reply).await.unwrap();
+                    serde_json::from_str::<serde_json::Value>(&reply).unwrap()
+                }
+            };
+            let reply = ask(r#"{"token":"secret","cmd":"start","local":true}"#.into()).await;
+            assert_eq!(reply["ok"], true);
+            assert_eq!(reply["data"]["cmd"], "start");
+            assert_eq!(reply["data"]["local"], true);
+            let reply = ask(r#"{"token":"wrong","cmd":"stop"}"#.into()).await;
+            assert_eq!(reply["error"]["code"], "unauthorized");
+            let reply = ask("not json".into()).await;
+            assert_eq!(reply["error"]["code"], "bad_request");
+
+            let seen = server.await.unwrap();
+            assert_eq!(seen, vec![Some("start".to_string()), None, None]);
+        });
     }
 
     fn local_status(stage: &str, message: &str, dir: &Path) -> crate::local::Status {

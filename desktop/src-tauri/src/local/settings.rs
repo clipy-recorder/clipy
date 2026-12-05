@@ -10,6 +10,9 @@
 //! download or removing the model turns it off for good; Download in
 //! Settings turns it back on.
 //!
+//! Linux uses the same downloads, but only when the user asks for a model in
+//! Settings: nothing downloads by itself at launch or for a take.
+//!
 //! Built only without the `cloud` feature. The validation and the shapes are
 //! in `clipy_local_edition::settings`, tested there; this file is the I/O:
 //! the preset, model names and base URL go to `settings.json` under
@@ -54,6 +57,28 @@ pub(crate) fn load_settings<R: Runtime>(app: &AppHandle<R>) -> StoredSettings {
         .ok()
         .and_then(|store| store.get(STORE_KEY));
     StoredSettings::from_value(value.as_ref(), PLATFORM)
+}
+
+/// Linux Dictate (`talk.rs`): the model Clipy Local's transcription
+/// settings use, when they are set to a model on this computer and it is
+/// installed. `None` for a provider (dictated words never leave the
+/// computer), for Off, for a model not downloaded, and in the official app.
+#[cfg(target_os = "linux")]
+pub(crate) fn local_dictation_model<R: Runtime>(
+    app: &AppHandle<R>,
+) -> Option<clipy_local_stt::LocalModelId> {
+    if crate::edition::CLOUD {
+        return None;
+    }
+    match transcription_plan(&load_settings(app)) {
+        TranscriptionPlan::Local(model) => {
+            let model = model.to_stt();
+            clipy_local_stt::model_status(model, None)
+                .installed
+                .then_some(model)
+        }
+        _ => None,
+    }
 }
 
 fn key_path<R: Runtime>(app: &AppHandle<R>) -> Option<PathBuf> {
@@ -280,8 +305,9 @@ pub(crate) fn kick_model_download<R: Runtime>(app: &AppHandle<R>) {
     });
 }
 
-/// Model downloads on Windows, through `clipy_local_stt::download_model`.
-#[cfg(target_os = "windows")]
+/// Model downloads on Windows and Linux, through
+/// `clipy_local_stt::download_model`.
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 mod downloads {
     use std::collections::BTreeMap;
     use std::sync::atomic::{AtomicU32, Ordering};
@@ -451,8 +477,8 @@ mod downloads {
 }
 
 /// The Mac transcribes with Apple Speech and downloads no model; the
-/// WebView shows the model rows on Windows only.
-#[cfg(not(target_os = "windows"))]
+/// WebView shows the model rows on Windows and Linux only.
+#[cfg(not(any(target_os = "windows", target_os = "linux")))]
 mod downloads {
     use clipy_local_edition::settings::LocalModelId;
     use tauri::{AppHandle, Runtime};
@@ -482,9 +508,6 @@ mod downloads {
         _app: AppHandle<R>,
         _model: LocalModelId,
     ) -> Result<(), String> {
-        if cfg!(target_os = "linux") {
-            return Err(crate::unsupported_on_this_platform("Model download"));
-        }
         Err("This Mac transcribes on the device with Apple Speech, so there is no model to download.".into())
     }
 }

@@ -48,6 +48,18 @@
 //! Alt is refused (letting it go alone opens the focused app's menu, which
 //! would take the paste), and so is the Windows key (Win+H is Windows' own
 //! voice typing, and Win+letter shortcuts are everywhere).
+//!
+//! Linux (X11): the Windows design, run by the same code (`win`). The keys
+//! are polled every 15 ms with the core protocol's `QueryKeymap` (which keys
+//! are down, never what was typed; no grab, no XRecord, no input device
+//! opened), mapped to the Windows key codes (`x11_keys`) so `win_read_keys`
+//! and `win_captured_key` read them unchanged. It is opt in: no key is set
+//! until the user picks one in Settings → Shortcuts, and until then nothing
+//! reads the keyboard. The same keys as Windows are allowed (Alt opens menus
+//! and Super belongs to the desktop here too). Dictation uses the model of
+//! Clipy Local's transcription settings when it is downloaded, else the one
+//! chosen in Settings → Transcription. Wayland gives no app the keyboard
+//! state, so talk is off there.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -384,9 +396,16 @@ pub(crate) const MAC_DEFAULT_KEYS: (TalkKey, TalkKey) = (TalkKey::Option, TalkKe
 /// Win+H voice typing, to Windows.
 pub(crate) const WINDOWS_DEFAULT_KEYS: (TalkKey, TalkKey) = (TalkKey::RightShift, TalkKey::RightControl);
 
+/// Linux's keys: the Windows pair, for the same reasons (Alt opens menus
+/// when let go, Super opens the desktop's overview). They apply only once
+/// the user has turned talk on (`linux_keys`).
+pub(crate) const LINUX_DEFAULT_KEYS: (TalkKey, TalkKey) = WINDOWS_DEFAULT_KEYS;
+
 #[cfg(target_os = "windows")]
 const DEFAULT_KEYS: (TalkKey, TalkKey) = WINDOWS_DEFAULT_KEYS;
-#[cfg(not(target_os = "windows"))]
+#[cfg(target_os = "linux")]
+const DEFAULT_KEYS: (TalkKey, TalkKey) = LINUX_DEFAULT_KEYS;
+#[cfg(not(any(target_os = "windows", target_os = "linux")))]
 const DEFAULT_KEYS: (TalkKey, TalkKey) = MAC_DEFAULT_KEYS;
 
 /// Both keys, with this platform's defaults applied.
@@ -418,12 +437,23 @@ pub(crate) fn windows_keys(show: Option<TalkKey>, dictate: Option<TalkKey>) -> (
     resolve_keys_from(allowed(show), allowed(dictate), WINDOWS_DEFAULT_KEYS)
 }
 
+/// Linux: talk is opt in, so a key never set reads as Off (nothing polls
+/// the keyboard until the user picks a key), and a key Linux cannot use
+/// (a Mac key name in settings copied over) reads as Off too.
+pub(crate) fn linux_keys(show: Option<TalkKey>, dictate: Option<TalkKey>) -> (TalkKey, TalkKey) {
+    let chosen =
+        |key: Option<TalkKey>| Some(key.filter(|key| win_allowed(*key)).unwrap_or(TalkKey::Off));
+    resolve_keys_from(chosen(show), chosen(dictate), LINUX_DEFAULT_KEYS)
+}
+
 /// The show key and the dictate key.
 pub(crate) fn talk_keys(app: &AppHandle) -> (TalkKey, TalkKey) {
     let show = stored_key(app, KEY_STORE);
     let dictate = stored_key(app, DICTATE_KEY_STORE);
     if cfg!(target_os = "windows") {
         windows_keys(show, dictate)
+    } else if cfg!(target_os = "linux") {
+        linux_keys(show, dictate)
     } else {
         resolve_keys(show, dictate)
     }
@@ -456,13 +486,15 @@ pub(crate) fn pause_media(app: &AppHandle) -> bool {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TalkSettingsDto {
-    /// False where talk is not built yet (everything but macOS and Windows).
+    /// False where talk is not built yet, or cannot run (Clipy Local on
+    /// Windows, Wayland).
     supported: bool,
     /// Show (words and a recording) is built here.
     show_supported: bool,
     /// Pausing media during a take is built here: macOS only for now.
     pause_media_supported: bool,
-    /// `mac` or `windows`: which keys Settings offers and how it names them.
+    /// `mac`, `windows` or `linux`: which keys Settings offers and how it
+    /// names them. Linux offers Windows' keys.
     platform: &'static str,
     /// The show key: words and recording.
     key: &'static str,
@@ -483,7 +515,13 @@ pub fn get_talk_settings(app: AppHandle) -> TalkSettingsDto {
         supported: supported_here(),
         show_supported: supported_here(),
         pause_media_supported: cfg!(target_os = "macos"),
-        platform: if cfg!(target_os = "windows") { "windows" } else { "mac" },
+        platform: if cfg!(target_os = "windows") {
+            "windows"
+        } else if cfg!(target_os = "linux") {
+            "linux"
+        } else {
+            "mac"
+        },
         key: show.as_str(),
         dictate_key: dictate.as_str(),
         pause_media: pause_media(&app),
@@ -538,9 +576,36 @@ pub fn set_talk_settings(
 
 /// Whether talk is built here: macOS, and the official Windows app. Clipy
 /// Local on Windows keeps its own transcription settings, which Dictate does
-/// not read yet, so it has no Dictate key.
+/// not read yet, so it has no Dictate key. Linux reads them
+/// (`dictate_model`), and runs on X11 only: Wayland shows no app which
+/// keys are down.
 fn supported_here() -> bool {
-    cfg!(target_os = "macos") || false
+    cfg!(target_os = "macos") || false || linux_supported()
+}
+
+#[cfg(target_os = "linux")]
+fn linux_supported() -> bool {
+    crate::linux_x11::session_type() != "wayland"
+}
+
+#[cfg(not(target_os = "linux"))]
+fn linux_supported() -> bool {
+    false
+}
+
+/// Settings' answer to a key this platform cannot talk with.
+#[cfg_attr(not(any(target_os = "windows", target_os = "linux")), allow(dead_code))]
+fn unsupported_key_message() -> String {
+    if cfg!(target_os = "linux") {
+        // No catalog entry for Linux yet; Windows' names the Windows key
+        // and Win+H.
+        "Use one key on its own: Ctrl, Right Ctrl, Right Shift or F1 to F20. Letter keys would \
+         type while held, Alt opens the app's menu when you let go, and the Super key belongs to \
+         your desktop's shortcuts."
+            .to_string()
+    } else {
+        crate::i18n::t("errors.talkKeyUnsupportedWindows")
+    }
 }
 
 /// Whether this platform can use `key` for `kind`. Off is always allowed.
@@ -562,6 +627,13 @@ fn key_allowed_here(key: TalkKey, kind: TalkKind) -> Result<(), String> {
             Ok(())
         } else {
             Err(crate::i18n::t("errors.talkKeyUnsupportedWindows"))
+        };
+    }
+    if cfg!(target_os = "linux") && supported_here() {
+        return if win_allowed(key) {
+            Ok(())
+        } else {
+            Err(unsupported_key_message())
         };
     }
     Err("Talk to your agent is not available on this platform".into())
@@ -595,7 +667,7 @@ pub async fn capture_talk_key(
         }
         Ok(Some(key.as_str()))
     }
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
     {
         let captured = tauri::async_runtime::spawn_blocking(win::capture_key)
             .await
@@ -610,7 +682,7 @@ pub async fn capture_talk_key(
         }
         Ok(Some(key.as_str()))
     }
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
     {
         let _ = (app, kind);
         Err("Talk to your agent is not available on this platform".into())
@@ -621,7 +693,7 @@ pub async fn capture_talk_key(
 pub fn cancel_talk_key_capture() {
     #[cfg(target_os = "macos")]
     mac::cancel_capture();
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
     win::cancel_capture();
 }
 
@@ -657,26 +729,26 @@ pub(crate) fn take_in_progress() -> bool {
     {
         mac::session_active()
     }
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
     {
         win::session_active()
     }
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
     {
         false
     }
 }
 
 /// Starts the key watcher. Safe to call once at launch; does nothing off
-/// macOS and Windows.
+/// macOS, Windows and Linux.
 pub fn init(app: &AppHandle) {
     #[cfg(target_os = "macos")]
     mac::init(app);
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
     if supported_here() {
         win::init(app);
     }
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
     let _ = app;
 }
 
@@ -801,6 +873,64 @@ fn prewarm_model(app: &AppHandle) {
             crate::transcription_models::prewarm(model, &words);
         });
     }
+}
+
+/// Linux: the same, with the model dictation will use.
+#[cfg(target_os = "linux")]
+fn prewarm_model(app: &AppHandle) {
+    if let Some(model) = dictate_model(app) {
+        tauri::async_runtime::spawn_blocking(move || {
+            let words = crate::transcription_dictionary::saved_prompt_words();
+            crate::transcription_models::prewarm(model, &words);
+        });
+    }
+}
+
+/// The downloaded model a dictation is transcribed with, or `None` when
+/// there is none to use. Windows: the one chosen in Settings →
+/// Transcription. Linux: the model Clipy Local's own transcription settings
+/// use, when they are set to a model on this computer and it is installed,
+/// else the Settings → Transcription choice. A provider in those settings is
+/// never used: dictated words stay on the computer.
+#[cfg(target_os = "windows")]
+fn dictate_model(app: &AppHandle) -> Option<crate::transcription_models::ChosenModel> {
+    crate::transcription_models::chosen_model(app)
+}
+
+#[cfg(target_os = "linux")]
+fn dictate_model(app: &AppHandle) -> Option<crate::transcription_models::ChosenModel> {
+    if let Some(model) = crate::local::settings::local_dictation_model(app) {
+        return Some(crate::transcription_models::ChosenModel::Sherpa(model));
+    }
+    crate::transcription_models::chosen_model(app)
+}
+
+/// Windows: what Dictate says when there is no model.
+#[cfg(target_os = "windows")]
+fn needs_model_message() -> String {
+    crate::i18n::t("notifications.dictateNeedsModelWindows")
+}
+
+/// Linux: no catalog entry yet; Windows' says "this PC".
+#[cfg(target_os = "linux")]
+fn needs_model_message() -> String {
+    "Dictate turns your words into text on this computer. Download a transcription model in \
+     Clipy Settings, Transcription, then hold the key again."
+        .to_string()
+}
+
+/// Records the take, pastes it and offers Copy when the paste may not have
+/// landed: `paste_fallback::deliver` on Windows and Linux (on Linux the
+/// paste is an XTest Ctrl+V into the window that was in front).
+#[cfg(any(target_os = "windows", target_os = "linux"))]
+async fn deliver(
+    app: &AppHandle,
+    kind: TalkKind,
+    text: &str,
+    target: Option<crate::clipboard_history::PasteTarget>,
+    released_in: Option<crate::clipboard_history::PasteTarget>,
+) -> bool {
+    crate::paste_fallback::deliver(app, kind, text, target, released_in).await
 }
 
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -961,6 +1091,276 @@ pub(crate) fn win_captured_key(held: &[u16]) -> Option<Result<TalkKey, ()>> {
         0 => None,
         1 => keys.into_iter().next(),
         _ => Some(Err(())),
+    }
+}
+
+/// Linux: which keys are down, read from the X server and named by their
+/// Windows key codes (`vk`), so the Windows readers work unchanged. Only
+/// the core protocol's `QueryKeymap` (a bitmap of the keys held now) and
+/// the pointer's button mask are read: no grab, no event stream, nothing
+/// typed is ever seen. Keys are named by the keymap's first keysym, read
+/// once per connection.
+#[cfg(target_os = "linux")]
+mod x11_keys {
+    use super::vk;
+    use std::cell::RefCell;
+    use std::time::{Duration, Instant};
+    use x11rb::connection::Connection;
+    use x11rb::protocol::xproto::{ConnectionExt, Window};
+    use x11rb::rust_connection::RustConnection;
+
+    /// Readings closer together than this share one round trip: a poll
+    /// reads dozens of codes at once (`vk::KEYS.any(down)`).
+    const FRESH: Duration = Duration::from_millis(4);
+    /// After the X server could not be reached, wait this long to try again.
+    const RETRY: Duration = Duration::from_secs(2);
+    /// Any key that is not one of those below: the readers only ask whether
+    /// some other key is down, never which.
+    const OTHER: u16 = 0x41;
+    const LMENU: u16 = 0xA4;
+    const RMENU: u16 = 0xA5;
+    const LWIN: u16 = 0x5B;
+    const RWIN: u16 = 0x5C;
+    /// The pointer's button bits (`KeyButMask`): left, middle, right, and
+    /// the Windows codes for them.
+    const BUTTONS: [(u16, u16); 3] = [(1 << 8, 0x01), (1 << 9, 0x04), (1 << 10, 0x02)];
+
+    pub(super) type Snapshot = [bool; 256];
+
+    struct Reader {
+        conn: RustConnection,
+        root: Window,
+        /// The Windows code of each X keycode; 0 for none.
+        codes: [u16; 256],
+    }
+
+    #[derive(Default)]
+    struct State {
+        reader: Option<Reader>,
+        failed_at: Option<Instant>,
+        read_at: Option<Instant>,
+        down: Option<Snapshot>,
+    }
+
+    thread_local! {
+        /// Per thread: the talk watcher and a Settings capture each keep
+        /// their own connection.
+        static STATE: RefCell<State> = RefCell::new(State::default());
+    }
+
+    /// Whether the key with Windows code `code` is down now. Nothing is down
+    /// while the X server cannot be reached.
+    pub(super) fn down(code: u16) -> bool {
+        STATE.with(|state| {
+            let mut state = state.borrow_mut();
+            if state.read_at.is_none_or(|at| at.elapsed() >= FRESH) {
+                state.down = state.read();
+                state.read_at = Some(Instant::now());
+            }
+            state
+                .down
+                .is_some_and(|down| down.get(usize::from(code)).copied().unwrap_or(false))
+        })
+    }
+
+    impl State {
+        fn read(&mut self) -> Option<Snapshot> {
+            if self.reader.is_none() {
+                if self.failed_at.is_some_and(|at| at.elapsed() < RETRY) {
+                    return None;
+                }
+                match Reader::connect() {
+                    Ok(reader) => {
+                        self.reader = Some(reader);
+                        self.failed_at = None;
+                    }
+                    Err(error) => {
+                        if self.failed_at.is_none() {
+                            tracing::warn!("talk keys: X server not reachable: {error:#}");
+                        }
+                        self.failed_at = Some(Instant::now());
+                        return None;
+                    }
+                }
+            }
+            match self.reader.as_ref()?.read() {
+                Ok(down) => Some(down),
+                Err(error) => {
+                    tracing::warn!("talk keys: X server read failed: {error:#}");
+                    self.reader = None;
+                    self.failed_at = Some(Instant::now());
+                    None
+                }
+            }
+        }
+    }
+
+    impl Reader {
+        fn connect() -> anyhow::Result<Self> {
+            let (conn, screen) = crate::linux_x11::connect()?;
+            let setup = conn.setup();
+            let root = setup.roots[screen].root;
+            let (min, max) = (setup.min_keycode, setup.max_keycode);
+            let mapping = conn
+                .get_keyboard_mapping(min, max.saturating_sub(min).saturating_add(1))?
+                .reply()?;
+            let codes = code_table(min, mapping.keysyms_per_keycode, &mapping.keysyms);
+            Ok(Self { conn, root, codes })
+        }
+
+        fn read(&self) -> anyhow::Result<Snapshot> {
+            let keymap = self.conn.query_keymap()?.reply()?.keys;
+            let pointer = self.conn.query_pointer(self.root)?.reply()?;
+            Ok(snapshot(&keymap, u16::from(pointer.mask), &self.codes))
+        }
+    }
+
+    /// The Windows code of each keycode, from `GetKeyboardMapping`'s
+    /// keysyms (`per` for each keycode from `min`).
+    pub(super) fn code_table(min: u8, per: u8, keysyms: &[u32]) -> [u16; 256] {
+        let mut codes = [0u16; 256];
+        if per == 0 {
+            return codes;
+        }
+        for (i, syms) in keysyms.chunks(usize::from(per)).enumerate() {
+            let keycode = usize::from(min) + i;
+            let first = syms.iter().copied().find(|sym| *sym != 0).unwrap_or(0);
+            if let (Some(slot), Some(code)) = (codes.get_mut(keycode), vk_for_keysym(first)) {
+                *slot = code;
+            }
+        }
+        codes
+    }
+
+    /// The keys held, by Windows code, from a `QueryKeymap` bitmap and the
+    /// pointer's button mask.
+    pub(super) fn snapshot(keymap: &[u8; 32], buttons: u16, codes: &[u16; 256]) -> Snapshot {
+        let mut down = [false; 256];
+        for (keycode, code) in codes.iter().enumerate() {
+            if *code != 0 && keymap[keycode / 8] & (1 << (keycode % 8)) != 0 {
+                down[usize::from(*code)] = true;
+            }
+        }
+        for (mask, code) in BUTTONS {
+            if buttons & mask != 0 {
+                down[usize::from(code)] = true;
+            }
+        }
+        down
+    }
+
+    /// The Windows code a keysym stands for here. AltGr
+    /// (`ISO_Level3_Shift`) is Right Alt, as on Windows; Meta is Alt.
+    pub(super) fn vk_for_keysym(keysym: u32) -> Option<u16> {
+        Some(match keysym {
+            0 => return None,
+            0xffe1 => vk::LSHIFT,
+            0xffe2 => vk::RSHIFT,
+            0xffe3 => vk::LCONTROL,
+            0xffe4 => vk::RCONTROL,
+            0xffe7 | 0xffe9 => LMENU,
+            0xffe8 | 0xffea | 0xfe03 => RMENU,
+            0xffeb => LWIN,
+            0xffec => RWIN,
+            0xff1b => vk::ESCAPE,
+            // F1 to F20 (XK_F1 is 0xffbe).
+            sym @ 0xffbe..=0xffd1 => vk::F1 + (sym - 0xffbe) as u16,
+            _ => OTHER,
+        })
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::super::{win_captured_key, win_read_keys, TalkKey};
+        use super::*;
+
+        /// A US keymap's keycodes for the keys used below (evdev numbering).
+        const SHIFT_L: u8 = 50;
+        const SHIFT_R: u8 = 62;
+        const CONTROL_R: u8 = 105;
+        const ALT_L: u8 = 64;
+        const SUPER_L: u8 = 133;
+        const LETTER_A: u8 = 38;
+        const F5: u8 = 71;
+
+        fn table() -> [u16; 256] {
+            let mut keysyms = vec![0u32; 2 * 248];
+            let mut set = |keycode: u8, sym: u32| keysyms[2 * (usize::from(keycode) - 8)] = sym;
+            set(SHIFT_L, 0xffe1);
+            set(SHIFT_R, 0xffe2);
+            set(CONTROL_R, 0xffe4);
+            set(ALT_L, 0xffe9);
+            set(SUPER_L, 0xffeb);
+            set(LETTER_A, 0x61);
+            set(F5, 0xffc2);
+            code_table(8, 2, &keysyms)
+        }
+
+        fn held(keycodes: &[u8], buttons: u16) -> Snapshot {
+            let mut keymap = [0u8; 32];
+            for keycode in keycodes {
+                keymap[usize::from(*keycode) / 8] |= 1 << (keycode % 8);
+            }
+            snapshot(&keymap, buttons, &table())
+        }
+
+        #[test]
+        fn keysyms_become_the_windows_codes_the_readers_know() {
+            assert_eq!(vk_for_keysym(0xffe2), Some(vk::RSHIFT));
+            assert_eq!(vk_for_keysym(0xffe4), Some(vk::RCONTROL));
+            assert_eq!(vk_for_keysym(0xffe3), Some(vk::LCONTROL));
+            assert_eq!(vk_for_keysym(0xffbe), Some(vk::F1));
+            assert_eq!(vk_for_keysym(0xffd1), Some(vk::F20));
+            assert_eq!(vk_for_keysym(0xff1b), Some(vk::ESCAPE));
+            assert_eq!(vk_for_keysym(0xfe03), Some(RMENU));
+            assert_eq!(vk_for_keysym(0x61), Some(OTHER));
+            assert_eq!(vk_for_keysym(0), None);
+            assert!(vk::KEYS.contains(&OTHER));
+        }
+
+        #[test]
+        fn right_shift_alone_talks_and_with_a_letter_is_a_shortcut() {
+            let alone = held(&[SHIFT_R], 0);
+            let keys = win_read_keys(TalkKey::RightShift, false, |c| alone[usize::from(c)]);
+            assert!(keys.trigger && !keys.other_key && !keys.escape);
+            let typing = held(&[SHIFT_R, LETTER_A], 0);
+            let keys = win_read_keys(TalkKey::RightShift, false, |c| typing[usize::from(c)]);
+            assert!(keys.trigger && keys.other_key);
+            let left = held(&[SHIFT_L], 0);
+            let keys = win_read_keys(TalkKey::RightShift, false, |c| left[usize::from(c)]);
+            assert!(!keys.trigger);
+        }
+
+        #[test]
+        fn a_click_with_right_ctrl_is_a_shortcut() {
+            let clicking = held(&[CONTROL_R], 1 << 8);
+            let keys = win_read_keys(TalkKey::RightControl, false, |c| clicking[usize::from(c)]);
+            assert!(keys.trigger && keys.other_key);
+        }
+
+        #[test]
+        fn settings_captures_linux_keys_and_refuses_alt_and_super() {
+            let codes = |keycodes: &[u8]| -> Vec<u16> {
+                let down = held(keycodes, 0);
+                (0u16..256).filter(|c| down[usize::from(*c)]).collect()
+            };
+            assert_eq!(
+                win_captured_key(&codes(&[CONTROL_R])),
+                Some(Ok(TalkKey::RightControl))
+            );
+            assert_eq!(
+                win_captured_key(&codes(&[SHIFT_R])),
+                Some(Ok(TalkKey::RightShift))
+            );
+            assert_eq!(
+                win_captured_key(&codes(&[F5])),
+                Some(Ok(TalkKey::Function(5)))
+            );
+            assert_eq!(win_captured_key(&codes(&[ALT_L])), Some(Err(())));
+            assert_eq!(win_captured_key(&codes(&[SUPER_L])), Some(Err(())));
+            assert_eq!(win_captured_key(&codes(&[LETTER_A])), Some(Err(())));
+            assert_eq!(win_captured_key(&codes(&[])), None);
+        }
     }
 }
 
@@ -1819,8 +2219,12 @@ mod mac {
 /// is the microphone only, transcribed by the downloaded model after the
 /// release; there is no live recognizer, so the account check simply runs
 /// while the microphone listens and must pass before the paste.
-#[cfg(target_os = "windows")]
+/// Windows' talk, also Linux's: only the key reading (`down`) and the
+/// display list differ.
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 mod win {
+    #[cfg(target_os = "linux")]
+    use super::x11_keys::down;
     use super::*;
     use crate::clipboard_history::PasteTarget;
     use crate::recording::RecordingController;
@@ -1828,6 +2232,7 @@ mod win {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::Instant;
     use tauri::Manager;
+    #[cfg(target_os = "windows")]
     use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
 
     const POLL: Duration = Duration::from_millis(15);
@@ -1901,6 +2306,7 @@ mod win {
 
     /// Whether a key is down now. The high bit of `GetAsyncKeyState` is the
     /// key's physical state, whichever app has focus.
+    #[cfg(target_os = "windows")]
     fn down(code: u16) -> bool {
         // SAFETY: reads the asynchronous key state only.
         unsafe { (GetAsyncKeyState(i32::from(code)) as u16) & 0x8000 != 0 }
@@ -1911,6 +2317,8 @@ mod win {
 
     /// Waits for one key to be pressed and released on its own, and returns
     /// it. `Ok(None)`: Esc, a cancel, or nothing within 15 seconds.
+    // `vk::KEYS.any` walks a fresh copy of the range each time, as meant.
+    #[allow(const_item_mutation)]
     pub(super) fn capture_key() -> Result<Option<TalkKey>, String> {
         CAPTURE_CANCEL.store(false, Ordering::SeqCst);
         CAPTURING.store(true, Ordering::SeqCst);
@@ -1942,9 +2350,7 @@ mod win {
                     }
                     None => {
                         if let Some(pressed) = seen {
-                            return pressed
-                                .map(Some)
-                                .map_err(|()| crate::i18n::t("errors.talkKeyUnsupportedWindows"));
+                            return pressed.map(Some).map_err(|()| unsupported_key_message());
                         }
                     }
                 }
@@ -2068,9 +2474,9 @@ mod win {
         // Windows has no built-in engine for dictation: without a downloaded
         // model there is nothing to turn the audio into words. Show does not
         // need one (Clipy transcribes the take when no model is chosen).
-        let model = crate::transcription_models::chosen_model(app);
+        let model = dictate_model(app);
         if kind == TalkKind::Dictate && model.is_none() {
-            notify(app, &crate::i18n::t("notifications.dictateNeedsModelWindows"));
+            notify(app, &needs_model_message());
             return false;
         }
         {
@@ -2182,7 +2588,14 @@ mod win {
     /// on no listed display is an error: recording another display instead
     /// would be a silent wrong capture.
     async fn display_under_pointer() -> anyhow::Result<u32> {
+        #[cfg(target_os = "windows")]
         let sources = crate::capture::windows::ScreenCapturer::list_sources().await?;
+        // RandR monitor ids, the ones the X11 recorder resolves; root-window
+        // pixels, as is the pointer.
+        #[cfg(target_os = "linux")]
+        let sources = tauri::async_runtime::spawn_blocking(crate::linux_x11::list_sources)
+            .await
+            .map_err(|e| anyhow::anyhow!("display list task: {e}"))??;
         let displays: Vec<(u32, f64, f64, u32, u32)> = sources
             .displays
             .iter()
@@ -2376,7 +2789,7 @@ mod win {
             Words::NotReady => None,
         };
         if let Some(text) = compose_paste(TalkKind::Show, words.as_deref(), &arec_of(dir)) {
-            crate::paste_fallback::deliver(app, TalkKind::Show, &text, target, released_in).await;
+            deliver(app, TalkKind::Show, &text, target, released_in).await;
         }
     }
 
@@ -2412,7 +2825,7 @@ mod win {
         // The model chosen when the key went down, if it is still installed.
         let model = model
             .filter(|_| !pcm.is_empty())
-            .filter(|chosen| crate::transcription_models::chosen_model(app) == Some(*chosen));
+            .filter(|chosen| dictate_model(app) == Some(*chosen));
         let heard = match model {
             None => ModelHeard::NotChosen,
             Some(model) => {
@@ -2480,8 +2893,7 @@ mod win {
         match outcome {
             Outcome::Paste(words) => {
                 if let Some(text) = compose_paste(TalkKind::Dictate, Some(words.as_str()), Path::new("")) {
-                    crate::paste_fallback::deliver(app, TalkKind::Dictate, &text, target, released_in)
-                        .await;
+                    deliver(app, TalkKind::Dictate, &text, target, released_in).await;
                     tracing::info!(
                         release_to_paste_ms = released.elapsed().as_millis() as u64,
                         "dictation pasted"
@@ -2860,8 +3272,10 @@ mod tests {
             resolve_keys_from(None, None, MAC_DEFAULT_KEYS),
             (TalkKey::Option, TalkKey::Control)
         );
-        #[cfg(not(target_os = "windows"))]
+        #[cfg(not(any(target_os = "windows", target_os = "linux")))]
         assert_eq!(resolve_keys(None, None), (TalkKey::Option, TalkKey::Control));
+        #[cfg(target_os = "linux")]
+        assert_eq!(resolve_keys(None, None), LINUX_DEFAULT_KEYS);
         // Someone who made Control their show key keeps it; dictation steps aside.
         assert_eq!(
             resolve_keys(Some(TalkKey::Control), None),
@@ -2879,6 +3293,30 @@ mod tests {
             resolve_keys(Some(TalkKey::RightOption), Some(TalkKey::Fn)),
             (TalkKey::RightOption, TalkKey::Fn)
         );
+    }
+
+    #[test]
+    fn linux_reads_no_keys_until_the_user_picks_one() {
+        assert_eq!(linux_keys(None, None), (TalkKey::Off, TalkKey::Off));
+        assert_eq!(
+            linux_keys(Some(TalkKey::RightShift), None),
+            (TalkKey::RightShift, TalkKey::Off)
+        );
+        assert_eq!(
+            linux_keys(Some(TalkKey::RightShift), Some(TalkKey::RightControl)),
+            LINUX_DEFAULT_KEYS
+        );
+        // Mac keys copied over from another computer read as Off, not as
+        // a key nobody chose here.
+        assert_eq!(
+            linux_keys(Some(TalkKey::Option), Some(TalkKey::Fn)),
+            (TalkKey::Off, TalkKey::Off)
+        );
+        assert_eq!(
+            linux_keys(Some(TalkKey::Function(8)), Some(TalkKey::Function(8))),
+            (TalkKey::Function(8), TalkKey::Off)
+        );
+        assert_eq!(LINUX_DEFAULT_KEYS, (TalkKey::RightShift, TalkKey::RightControl));
     }
 
     #[test]

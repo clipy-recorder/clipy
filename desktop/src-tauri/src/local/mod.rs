@@ -12,7 +12,7 @@ mod edition;
 pub mod live_stt;
 /// FFmpeg reads. On macOS only `extract_pcm` is used, for a downloaded
 /// transcription model.
-#[cfg(any(target_os = "windows", target_os = "macos", test))]
+#[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos", test))]
 #[cfg_attr(all(target_os = "macos", not(test)), allow(dead_code))]
 mod media;
 /// Local edition settings and keys, the commands of `settings-api.ts`. The
@@ -31,6 +31,8 @@ pub mod library;
 /// What the UI calls this machine.
 const DEVICE: &str = if cfg!(target_os = "macos") {
     "Mac"
+} else if cfg!(target_os = "linux") {
+    "computer"
 } else {
     "PC"
 };
@@ -87,7 +89,7 @@ const RECLAIMABLE: [&str; 3] = [
 /// uncompressed copy that exists only to feed transcription.
 const AUDIO_RETAINED: &str =
     "local PCM WAV chunks in `audio/`, named by start time in milliseconds";
-#[cfg(not(target_os = "windows"))]
+#[cfg(not(any(target_os = "windows", target_os = "linux")))]
 const AUDIO_RECLAIMED: &str = "captured audio is in recording.mp4; the intermediate PCM WAV chunks were removed after transcription";
 /// The local edition's rules always answer, so this only follows an
 /// unexpected failure; it names no hosted service.
@@ -123,7 +125,9 @@ impl std::fmt::Display for SelectionUnavailable {
 }
 
 impl std::error::Error for SelectionUnavailable {}
-#[cfg(target_os = "windows")]
+/// Windows and Linux transcribe the sealed recording's audio in memory, so no
+/// chunk files are ever written.
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 const AUDIO_RECLAIMED: &str = "captured audio is in recording.mp4; no intermediate transcription audio remains in this recording folder";
 /// A no-speech gap transcribed by an earlier build claims the chunks are still
 /// there. Reclaiming them would leave one document pointing an agent at
@@ -324,7 +328,11 @@ fn native(input: Value) -> Result<Value> {
     {
         native_windows(input)
     }
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    #[cfg(target_os = "linux")]
+    {
+        native_linux(input)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
     {
         let operation = match input["op"].as_str() {
             Some("check") => "Capture",
@@ -338,7 +346,7 @@ fn native(input: Value) -> Result<Value> {
 /// Maps a Windows frame-extraction slot result to the same JSON shape `apple.m`
 /// produces on macOS, marking per-frame decode errors as `undecodable` while
 /// leaving cancel, timeout, and save failures fatal.
-#[cfg(any(target_os = "windows", test))]
+#[cfg(any(target_os = "windows", target_os = "linux", test))]
 fn frame_result_json(result: Result<f64, media::FrameError>) -> Value {
     match result {
         Ok(seconds) => json!({"seconds": seconds}),
@@ -403,6 +411,90 @@ fn native_windows(input: Value) -> Result<Value> {
             Ok(json!({"frames": frames}))
         }
         other => bail!("Unknown local operation: {other}"),
+    }
+}
+
+/// The Linux side of `apple.m`, as `native_windows` is for Windows: the same
+/// op vocabulary on FFmpeg, the scheduler and the freedesktop Trash.
+/// `transcribe` is not an op here either; `process` transcribes the sealed
+/// recording with a downloaded model or the user's own key
+/// (`edition::transcribe`).
+#[cfg(target_os = "linux")]
+fn native_linux(input: Value) -> Result<Value> {
+    let text = |key: &str| input[key].as_str().unwrap_or_default().to_string();
+    match input["op"].as_str().unwrap_or_default() {
+        // While the capture pump owns the machine this thread should lose
+        // every contest for the CPU and the disk. SCHED_BATCH and the idle
+        // I/O class are both ones an unprivileged thread can leave again
+        // (SCHED_IDLE and a higher nice value are not, without
+        // CAP_SYS_NICE), which `foreground` needs once the take is sealed.
+        "background" => {
+            linux_priority::set(true);
+            Ok(json!({}))
+        }
+        "foreground" => {
+            linux_priority::set(false);
+            Ok(json!({}))
+        }
+        "trash" => {
+            trash::delete(text("directory"))
+                .map_err(|e| anyhow!("Could not move the recording to the Trash: {e}"))?;
+            Ok(json!({}))
+        }
+        // Nothing to authorise: there is no built-in speech engine, the
+        // transcript comes from a downloaded model or the user's own key.
+        "check" => Ok(json!({"onDevice": false, "locale": ""})),
+        "duration" => Ok(json!({"seconds": media::duration_seconds(Path::new(&text("video")))?})),
+        "frames" => {
+            let requests: Vec<media::FrameRequest> = input["frames"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|request| media::FrameRequest {
+                    seconds: request["seconds"].as_f64().unwrap_or(0.0),
+                    output: PathBuf::from(request["output"].as_str().unwrap_or_default()),
+                })
+                .collect();
+            let results =
+                media::extract_frames(Path::new(&text("video")), &requests, Path::new(&text("cancel")))?;
+            let frames: Vec<Value> = results.into_iter().map(frame_result_json).collect();
+            Ok(json!({"frames": frames}))
+        }
+        other => bail!("Unknown local operation: {other}"),
+    }
+}
+
+/// The processing thread's CPU and disk priority on Linux. Both calls act on
+/// the calling thread only (a pid of 0 names it), and both are best effort:
+/// the job still runs at normal priority if the kernel refuses.
+#[cfg(target_os = "linux")]
+mod linux_priority {
+    /// `IOPRIO_WHO_PROCESS`, which with a pid of 0 is the calling thread.
+    const IOPRIO_WHO_PROCESS: libc::c_int = 1;
+    const IOPRIO_CLASS_SHIFT: libc::c_int = 13;
+    const IOPRIO_CLASS_IDLE: libc::c_int = 3;
+
+    pub(super) fn set(background: bool) {
+        let policy = if background {
+            libc::SCHED_BATCH
+        } else {
+            libc::SCHED_OTHER
+        };
+        let param = libc::sched_param { sched_priority: 0 };
+        // 0 leaves the I/O priority to follow the CPU nice value, the default.
+        let ioprio = if background {
+            IOPRIO_CLASS_IDLE << IOPRIO_CLASS_SHIFT
+        } else {
+            0
+        };
+        // SAFETY: Category 8 — FFI contract. Both change only the calling
+        // thread's scheduling, take plain integers and a pointer to a live
+        // local, and report failure through the return value, which is
+        // ignored (the job still works at the priority it has).
+        unsafe {
+            let _ = libc::sched_setscheduler(0, policy, &param);
+            let _ = libc::syscall(libc::SYS_ioprio_set, IOPRIO_WHO_PROCESS, 0, ioprio);
+        }
     }
 }
 
@@ -1161,14 +1253,14 @@ fn process<R: Runtime>(
         Transcript::default()
     };
     // A provider with the user's own key replaces the built-in engine for
-    // recordings (`own_key`). Clipy Local on Windows runs it inside
+    // recordings (`own_key`). Clipy Local on Windows and Linux runs it inside
     // `edition::transcribe` instead.
     #[cfg(target_os = "macos")]
     let own = own_key::chosen(app);
     #[cfg(target_os = "macos")]
     let own_used = !matches!(own, own_key::OwnKey::Off);
     status(app, dir, "transcribing", &edition::transcribing_message(app))?;
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
     let video = dir.join("recording.mp4");
     #[cfg(target_os = "macos")]
     if own_used {
@@ -1183,7 +1275,7 @@ fn process<R: Runtime>(
             |recipient| record_own_key_recipient(dir, recipient),
         )?;
     }
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
     local_edition_transcribe(app, dir, cancel, handle, &video, &mut transcript, &transcript_path)?;
     #[cfg(target_os = "macos")]
     if !own_used {
@@ -1455,6 +1547,46 @@ pub(crate) fn system_language() -> Option<String> {
     (!language.is_empty()).then_some(language)
 }
 
+/// The user's language (`en-US`), or `None` when the environment does not
+/// say. Settings → Transcription recommends a model by it on Linux, as on
+/// Windows. Read from the locale variables in the order gettext reads them
+/// for messages.
+#[cfg(target_os = "linux")]
+pub(crate) fn system_language() -> Option<String> {
+    let var = |name: &str| std::env::var(name).ok();
+    language_from_locale_vars(
+        var("LANGUAGE").as_deref(),
+        var("LC_ALL").as_deref(),
+        var("LC_MESSAGES").as_deref(),
+        var("LANG").as_deref(),
+    )
+}
+
+/// `LANGUAGE` (a colon-separated list) wins, then `LC_ALL`, `LC_MESSAGES`
+/// and `LANG`. `C` and `POSIX` say nothing about a language. The encoding
+/// and modifier (`.UTF-8`, `@euro`) are dropped and `_` becomes `-`, so
+/// `de_DE.UTF-8` reads as `de-DE`.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn language_from_locale_vars(
+    language: Option<&str>,
+    lc_all: Option<&str>,
+    lc_messages: Option<&str>,
+    lang: Option<&str>,
+) -> Option<String> {
+    let tag = |value: &str| -> Option<String> {
+        let value = value.split(['.', '@']).next().unwrap_or("").trim();
+        if value.is_empty() || value == "C" || value == "POSIX" {
+            return None;
+        }
+        Some(value.replace('_', "-"))
+    };
+    language
+        .into_iter()
+        .flat_map(|list| list.split(':'))
+        .chain([lc_all, lc_messages, lang].into_iter().flatten())
+        .find_map(tag)
+}
+
 #[cfg(target_os = "macos")]
 fn resolve_apple_outcome(has_model: bool, cancelled: bool, result: Result<()>) -> Result<bool> {
     match result {
@@ -1621,7 +1753,7 @@ fn transcribe_with_model<R: Runtime>(
 /// The model's segments, plus Apple's wherever the model reports a gap (a
 /// piece it could not transcribe), so a partial failure never loses text
 /// Apple already had. A gap note stays only where Apple had nothing either.
-#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 pub(crate) fn merge_model_transcript(
     apple: &[Value],
     model: &clipy_local_stt::Transcript,
@@ -1647,7 +1779,7 @@ pub(crate) fn merge_model_transcript(
     (segments, gaps)
 }
 
-#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 fn model_segments(segments: &[clipy_local_stt::Segment]) -> Vec<Value> {
     segments
         .iter()
@@ -1736,11 +1868,12 @@ fn transcribe_from_file<R: Runtime>(
     Ok(())
 }
 
-/// Local edition seam: transcription on Windows without Clipy (a downloaded
-/// on-device model or the user's own provider key). Same inputs and contract
-/// as `transcribe_through_clipy`: wait for `metadata.json`, fill `transcript`
-/// (segments, gaps, `through_ms`) and write it to `transcript_path`.
-#[cfg(target_os = "windows")]
+/// Local edition seam: transcription on Windows and Linux without Clipy (a
+/// downloaded on-device model or the user's own provider key). Same inputs
+/// and contract as `transcribe_through_clipy`: wait for `metadata.json`, fill
+/// `transcript` (segments, gaps, `through_ms`) and write it to
+/// `transcript_path`.
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 fn local_edition_transcribe<R: Runtime>(
     app: &AppHandle<R>,
     dir: &Path,
@@ -2701,9 +2834,9 @@ fn scan_local_recordings(
     Ok(rows)
 }
 
-/// Clipy Local on Windows: the transcript ended on a gap the user can fix
-/// in Settings ("..., then Retry."), so the take should offer Retry.
-#[cfg(target_os = "windows")]
+/// Clipy Local on Windows and Linux: the transcript ended on a gap the user
+/// can fix in Settings ("..., then Retry."), so the take should offer Retry.
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 fn transcript_needs_retry(dir: &Path) -> bool {
     std::fs::read(dir.join("transcript.json"))
         .ok()
@@ -2711,7 +2844,7 @@ fn transcript_needs_retry(dir: &Path) -> bool {
         .is_some_and(|t| clipy_local_edition::transcript::needs_retry(&t.gaps))
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(not(any(target_os = "windows", target_os = "linux")))]
 fn transcript_needs_retry(_dir: &Path) -> bool {
     false
 }
@@ -2912,7 +3045,16 @@ fn open_recording_directory(dir: &Path) -> Result<()> {
             .spawn()?;
         Ok(())
     }
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    #[cfg(target_os = "linux")]
+    {
+        // The desktop's file manager, through the freedesktop opener.
+        std::process::Command::new("xdg-open")
+            .arg(dir)
+            .spawn()
+            .context("Could not open the recording folder (xdg-open)")?;
+        Ok(())
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
     {
         let _ = dir;
         bail!(crate::unsupported_on_this_platform(
@@ -4784,5 +4926,178 @@ mod model_transcription_tests {
             serde_json::to_string_pretty(&segments).unwrap()
         );
         assert!(!segments.is_empty(), "the sample has speech");
+    }
+}
+
+#[cfg(test)]
+mod locale_tests {
+    use super::language_from_locale_vars as language;
+
+    #[test]
+    fn the_language_comes_from_the_locale_variables_in_gettext_order() {
+        assert_eq!(
+            language(None, None, None, Some("de_DE.UTF-8")).as_deref(),
+            Some("de-DE")
+        );
+        assert_eq!(
+            language(
+                Some("fr_CA:en"),
+                Some("de_DE.UTF-8"),
+                None,
+                Some("en_US.UTF-8")
+            )
+            .as_deref(),
+            Some("fr-CA")
+        );
+        assert_eq!(
+            language(Some(""), None, Some("pt_BR@euro"), Some("en_US")).as_deref(),
+            Some("pt-BR")
+        );
+        // C and POSIX say nothing about the language: fall through, or None.
+        assert_eq!(
+            language(None, Some("C.UTF-8"), None, Some("es_ES.UTF-8")).as_deref(),
+            Some("es-ES")
+        );
+        assert_eq!(language(None, Some("POSIX"), None, Some("C")), None);
+        assert_eq!(language(None, None, None, None), None);
+    }
+}
+
+/// A Linux take, end to end, through the real `finish` and `process` on
+/// Tauri's mock runtime: the Preparing AREC at Stop, then transcription with
+/// the downloaded on-device model, moments from the rules, frames from the
+/// video, and the finished AREC.
+#[cfg(all(test, target_os = "linux"))]
+mod linux_take_tests {
+    use super::*;
+
+    /// Local mode's setup check passes on Linux: there is no speech
+    /// permission to ask for, and no system locale is claimed.
+    #[tokio::test]
+    async fn local_setup_passes_on_linux() {
+        assert_eq!(local_setup().await.unwrap(), json!({"locale": ""}));
+    }
+
+    /// A sidecar like the one a capture writes: pointer moves, one click, and
+    /// a Flare (Control held past the grace, X11 keycode reported as macOS
+    /// 59 by the shared detector's contract).
+    fn sample_sidecar(duration_ms: u64) -> Value {
+        let mut events = Vec::new();
+        let mut t = 0.0;
+        while t < duration_ms as f64 {
+            events.push(json!({"kind":"move","time_ms":t,"x":400.0 + t / 20.0,"y":300.0}));
+            t += 100.0;
+        }
+        events.push(json!({"kind":"down","time_ms":2_500.0,"button":1,"x":525.0,"y":300.0}));
+        events.push(json!({"kind":"up","time_ms":2_580.0,"button":1,"x":525.0,"y":300.0}));
+        events.push(json!({"kind":"key_down","time_ms":5_000.0,"key_code":59}));
+        events.push(json!({"kind":"key_up","time_ms":6_200.0,"key_code":59}));
+        events.sort_by(|a, b| {
+            a["time_ms"]
+                .as_f64()
+                .partial_cmp(&b["time_ms"].as_f64())
+                .unwrap()
+        });
+        json!({
+            "events": events,
+            "capture": {"x":0.0,"y":0.0,"width":1280.0,"height":720.0,
+                        "output_width":1280,"output_height":720,"screen_width":1280.0},
+        })
+    }
+
+    #[test]
+    #[ignore = "needs CLIPY_LOCAL_TEST_VIDEO (a take's MP4 with speech), CLIPY_LOCAL_TEST_OUTPUT and the english-fast model (CLIPY_TEST_DOWNLOAD=1 downloads it)"]
+    fn a_linux_take_becomes_a_full_arec_on_this_computer() {
+        let video = PathBuf::from(std::env::var("CLIPY_LOCAL_TEST_VIDEO").expect("sample video"));
+        let dir = PathBuf::from(std::env::var("CLIPY_LOCAL_TEST_OUTPUT").expect("take folder"));
+        let expected: Vec<String> = std::env::var("CLIPY_LOCAL_TEST_WORDS")
+            .unwrap_or_default()
+            .split(',')
+            .map(|w| w.trim().to_lowercase())
+            .filter(|w| !w.is_empty())
+            .collect();
+        // Keep the mock app's settings and keys out of the real profile; the
+        // model folder (XDG_CACHE_HOME) stays the real one.
+        let data = tempfile::tempdir().unwrap();
+        std::env::set_var("XDG_DATA_HOME", data.path());
+
+        let app = tauri::test::mock_builder()
+            .plugin(tauri_plugin_store::Builder::new().build())
+            .manage(LocalState::default())
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .expect("mock app");
+        let handle = app.handle().clone();
+
+        // Linux's default plan is the on-device english-fast model.
+        let plan =
+            clipy_local_edition::settings::transcription_plan(&settings::load_settings(&handle));
+        let model = match plan {
+            clipy_local_edition::settings::TranscriptionPlan::Local(model) => model,
+            _ => panic!("Linux defaults to an on-device model"),
+        };
+        if !clipy_local_stt::model_status(model.to_stt(), None).installed {
+            assert_eq!(
+                std::env::var("CLIPY_TEST_DOWNLOAD").as_deref(),
+                Ok("1"),
+                "the {} model is not installed",
+                model.id()
+            );
+            tauri::async_runtime::block_on(settings::download_model(handle.clone(), model))
+                .expect("model download");
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mp4 = dir.join("recording.mp4");
+        std::fs::copy(&video, &mp4).unwrap();
+        let duration_ms = (media::duration_seconds(&mp4).unwrap() * 1000.0) as u64;
+        write_json(
+            &dir.join("recording.cursor.json"),
+            &sample_sidecar(duration_ms),
+        )
+        .unwrap();
+        mark_agent_take(&dir).unwrap();
+        status(&handle, &dir, "recording", "Starting local recording").unwrap();
+
+        // Stop: the capture hands over the sealed file.
+        let metadata = crate::types::RecordingMetadata {
+            recording_id: dir.file_name().unwrap().to_string_lossy().into_owned(),
+            file_path: mp4.clone(),
+            bytes: std::fs::metadata(&mp4).unwrap().len(),
+            duration_ms,
+        };
+        finish(&dir, &metadata).unwrap();
+        std::fs::copy(dir.join("recording.arec"), dir.join("preparing.arec")).unwrap();
+
+        process(
+            &handle,
+            &dir,
+            &AtomicBool::new(false),
+            &tauri::async_runtime::handle(),
+        )
+        .expect("local processing");
+
+        let status = read_status(&dir).expect("status.json");
+        assert_eq!(status.stage, "ready", "{}", status.message);
+        let words = transcript_words(&dir).unwrap_or_default().to_lowercase();
+        println!("Transcript: {words}");
+        for word in &expected {
+            assert!(
+                words.contains(word.as_str()),
+                "transcript is missing {word:?}"
+            );
+        }
+        let frames: Vec<Value> =
+            serde_json::from_slice(&std::fs::read(dir.join("frames.json")).unwrap()).unwrap();
+        assert!(!frames.is_empty());
+        for frame in &frames {
+            let path = dir.join(frame["frame"].as_str().unwrap());
+            assert!(path.metadata().unwrap().len() > 1000, "{}", path.display());
+        }
+        let doc = std::fs::read_to_string(dir.join("recording.arec")).unwrap();
+        assert!(doc.contains("Status: Complete"), "{doc}");
+        assert!(doc.contains("on this computer"));
+        assert!(!doc.contains("this Mac") && !doc.contains("this PC"));
+        println!("Linux take AREC: {}", dir.join("recording.arec").display());
     }
 }

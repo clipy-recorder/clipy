@@ -352,7 +352,8 @@ export function ShortcutsEditor({
           const key = kind === "show" ? talk.key : talk.dictateKey;
           const name = kind === "show" ? t("talk.label") : t("talk.dictateLabel");
           const caps = talkKeycaps(key, (k) =>
-            talk.platform === "windows" && (WINDOWS_TALK_KEYS as readonly string[]).includes(k)
+            // Linux offers Windows' keys (Ctrl, Right Ctrl, Right Shift, F-keys).
+            talk.platform !== "mac" && (WINDOWS_TALK_KEYS as readonly string[]).includes(k)
               ? t(`talk.keysWindows.${k as WindowsTalkKey}`)
               : t(`talk.keys.${k}`),
           );
@@ -375,7 +376,7 @@ export function ShortcutsEditor({
         })}
       {talk?.supported && (
         <p className="px-5 pb-2 text-[12px] leading-snug text-ink-secondary">
-          {talk.platform === "windows" ? t("talk.howToWindows") : t("talk.howTo")}
+          {talk.platform !== "mac" ? t("talk.howToWindows") : t("talk.howTo")}
         </p>
       )}
       {/* Only when they apply: macOS's own use of Fn, and its dictation

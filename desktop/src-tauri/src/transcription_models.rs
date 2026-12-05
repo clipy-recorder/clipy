@@ -37,6 +37,13 @@
 //! the default is remembered like the Mac's Remove model. There is no setup
 //! step for it on Windows: the download starts about 90 s after launch.
 //!
+//! Linux: the same section and the same sherpa-onnx CPU models as Windows,
+//! listed and recommended the same way (by the user's locale), with no
+//! Neural Engine and no whisper.cpp. There is no built-in engine, so the
+//! built-in choice (`apple`) means no on-device model: Dictate needs a
+//! downloaded one. Models download only when the user asks: the automatic
+//! download is the official app's (`model_auto_download::supported_on`).
+//!
 //! Apple Speech still runs live during every take. When a model is chosen,
 //! the sealed recording's audio is transcribed again with it after Stop and
 //! its text replaces Apple's; if the model fails, Apple's transcript stays.
@@ -63,8 +70,8 @@ pub(crate) const EVENT_AUTO: &str = "transcription-model-auto";
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TranscriptionSettingsDto {
-    /// False where only the built-in engine exists (everything but macOS
-    /// and Windows).
+    /// False where only the built-in engine exists (everything but macOS,
+    /// Windows and Linux).
     supported: bool,
     /// `apple` or a model id.
     engine: String,
@@ -246,13 +253,13 @@ pub fn delete_transcription_model(
     Ok(imp::settings(&app))
 }
 
-#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 pub(crate) use imp::{chosen_model, prewarm, transcribe, ChosenModel};
 
-/// Windows has no Neural Engine, so no FluidAudio model exists there. An
-/// enum with no values keeps the shared code below free of `cfg`s: every
-/// match on it is empty and every `parse` is `None`.
-#[cfg(target_os = "windows")]
+/// Windows and Linux have no Neural Engine, so no FluidAudio model exists
+/// there. An enum with no values keeps the shared code below free of `cfg`s:
+/// every match on it is empty and every `parse` is `None`.
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 mod no_ane {
     use std::sync::atomic::AtomicBool;
 
@@ -316,7 +323,7 @@ mod no_ane {
     }
 }
 
-#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 mod imp {
     use std::collections::BTreeMap;
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -328,7 +335,7 @@ mod imp {
     use tauri_plugin_store::StoreExt;
     use tokio::sync::watch;
 
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
     use super::no_ane::{self as ane, AneModel};
     use super::{
         AutoDownloadDto, AutoModelDto, ModelDto, ProgressDto, TranscriptionSettingsDto, EVENT_AUTO,
@@ -535,6 +542,14 @@ mod imp {
         ChosenModel::parse(choice::recommended_windows(language.as_deref()))
     }
 
+    /// Linux runs the same CPU models as Windows, so it recommends the same
+    /// way, by the user's locale (`LANG` and friends).
+    #[cfg(target_os = "linux")]
+    fn recommended_model() -> Option<ChosenModel> {
+        let language = crate::local::system_language();
+        ChosenModel::parse(choice::recommended_windows(language.as_deref()))
+    }
+
     /// The model ids Settings lists, in order (`transcription_choice`).
     /// `in_use` is the model transcripts are written with now, when this
     /// build can run it.
@@ -543,7 +558,7 @@ mod imp {
         choice::listed(engines(), mac_language(), in_use)
     }
 
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
     fn listed(in_use: Option<&str>) -> Vec<String> {
         let language = crate::local::system_language();
         choice::listed_windows(language.as_deref(), in_use)
@@ -852,6 +867,14 @@ mod imp {
                 GetCurrentThread, SetThreadPriority, THREAD_MODE_BACKGROUND_BEGIN,
             };
             let _ = SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN);
+        }
+        #[cfg(target_os = "linux")]
+        // SAFETY: Category 8 — FFI contract. On Linux the nice value is per
+        // thread, and this tid is the calling thread, this download's own,
+        // which never needs its priority back; the result is ignored (the
+        // download still works at normal priority).
+        unsafe {
+            let _ = libc::setpriority(libc::PRIO_PROCESS, libc::gettid() as libc::id_t, 10);
         }
     }
 
@@ -1178,7 +1201,8 @@ mod imp {
 
     /// Free space on the volume the models go to: the user's Library on
     /// macOS (both model folders), `%LOCALAPPDATA%` on Windows (where
-    /// `clipy_local_stt::default_model_dir` puts them).
+    /// `clipy_local_stt::default_model_dir` puts them), the home folder on
+    /// Linux.
     fn free_bytes() -> Option<u64> {
         #[cfg(target_os = "windows")]
         let base = std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty())?;
@@ -1441,7 +1465,7 @@ mod imp {
     }
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+#[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
 mod imp {
     use tauri::AppHandle;
 
@@ -1456,17 +1480,26 @@ mod imp {
     }
 
     pub(super) fn set_engine(_app: &AppHandle, _engine: &str) -> Result<(), String> {
-        Err("Downloadable transcription models are available on Mac only for now.".into())
+        Err(
+            "Downloadable transcription models are available on macOS, Windows and Linux only."
+                .into(),
+        )
     }
 
     pub(super) async fn download(_app: AppHandle, _model: String) -> Result<(), String> {
-        Err("Downloadable transcription models are available on Mac only for now.".into())
+        Err(
+            "Downloadable transcription models are available on macOS, Windows and Linux only."
+                .into(),
+        )
     }
 
     pub(super) fn cancel(_model: &str) {}
 
     pub(super) fn remove(_app: &AppHandle, _model: &str) -> Result<(), String> {
-        Err("Downloadable transcription models are available on Mac only for now.".into())
+        Err(
+            "Downloadable transcription models are available on macOS, Windows and Linux only."
+                .into(),
+        )
     }
 
     pub(super) fn auto_status(_app: &AppHandle) -> AutoDownloadDto {

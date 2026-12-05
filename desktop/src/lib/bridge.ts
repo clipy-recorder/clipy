@@ -1483,14 +1483,14 @@ export type TalkKind = "show" | "dictate";
 export type FnUsage = "nothing" | "input_source" | "emoji" | "dictation";
 
 export interface TalkSettingsDto {
-  /** False where talk is not built yet (everything but macOS and Windows). */
+  /** False where talk is not built (or not usable: Wayland on Linux). */
   supported: boolean;
   /** Show (words and a recording) is built here: macOS only for now. */
   showSupported: boolean;
   /** Pausing media during a take is built here: macOS only for now. */
   pauseMediaSupported: boolean;
   /** Which keys Settings offers and how it names them. */
-  platform: "mac" | "windows";
+  platform: "mac" | "windows" | "linux";
   /** The show key: words and recording. */
   key: TalkKey;
   /** The dictate key: words only. */

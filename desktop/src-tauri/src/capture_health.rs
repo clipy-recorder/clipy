@@ -49,7 +49,11 @@ pub(crate) fn upload_source_platform() -> &'static str {
     {
         "windows"
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "linux")]
+    {
+        "linux"
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
     {
         "mac"
     }
