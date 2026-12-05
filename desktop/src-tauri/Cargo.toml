@@ -126,6 +126,10 @@ pipewire = "0.10"
 # Drives the portal's async calls from plain threads; already in the graph
 # through zbus. Apache-2.0 OR MIT.
 futures-lite = "2"
+# Click-through overlays (`cursor_track::set_ignore_cursor_events`): the
+# input shape is set on the GTK window directly. Already in the graph through
+# Tauri (same version); MIT.
+gtk = "0.18"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 futures = "0.3"

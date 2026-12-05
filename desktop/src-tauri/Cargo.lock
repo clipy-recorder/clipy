@@ -831,6 +831,7 @@ dependencies = [
  "fs2",
  "futures",
  "futures-lite",
+ "gtk",
  "image",
  "libc",
  "objc2",

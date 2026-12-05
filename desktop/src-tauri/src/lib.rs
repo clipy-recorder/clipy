@@ -316,11 +316,11 @@ pub fn run() {
             dictation_history::copy_dictation,
             dictation_history::delete_dictation,
             dictation_history::clear_dictation_history,
-            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
             paste_fallback::get_paste_fallback,
-            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
             paste_fallback::copy_paste_fallback,
-            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
             paste_fallback::close_paste_fallback,
             #[cfg(target_os = "macos")]
             learned_toast::get_learned_toast,

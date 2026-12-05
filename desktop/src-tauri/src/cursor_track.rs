@@ -24,8 +24,14 @@ use std::time::{Duration, Instant};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 use device_query::{DeviceQuery, DeviceState};
+
+/// Linux reads the pointer, keys and cursor shape from the X server itself
+/// (XInput2 raw events, `QueryPointer`, XFixes); see the module for why.
+#[cfg(target_os = "linux")]
+#[path = "cursor_track_linux.rs"]
+pub(crate) mod linux_input;
 
 /// Sampling rate. 60Hz is plenty for both auto-zoom interval generation
 /// (which only inspects click timestamps) and post-record cursor smoothing
@@ -37,7 +43,7 @@ const MAX_CURSOR_EVENTS: usize = 50_000;
 /// recording compacts here instead of failing the sidecar upload.
 const MAX_CAPTURE_VIEWPORT_SAMPLES: usize = 10_000;
 const MAX_CLICK_ELEMENT_SAMPLES: usize = 10_000;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 const CAPTURE_VIEWPORT_POLL_PERIOD: Duration = Duration::from_millis(200);
 const CAPTURE_VIEWPORT_EPSILON: f64 = 0.5;
 
@@ -685,7 +691,11 @@ pub fn current_cursor_position() -> Option<(i32, i32)> {
         unsafe { CFRelease(event as *const c_void) };
         Some((location.x.round() as i32, location.y.round() as i32))
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
+    {
+        linux_input::query_pointer().map(|pointer| (pointer.x, pointer.y))
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
         let device = DeviceState::checked_new()?;
         current_mouse_sample(&device).map(|sample| (sample.x, sample.y))
@@ -750,14 +760,30 @@ fn poll_loop(
 ) {
     #[cfg(not(target_os = "macos"))]
     let _ = &click_elements;
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     let Some(device) = DeviceState::checked_new() else {
         return;
     };
-    // Only macOS records a window by itself; the Windows app always records
-    // the fixed area and never passes a timeline config.
-    #[cfg(not(target_os = "macos"))]
+    // macOS and Linux record a window by itself; the Windows app always
+    // records the fixed area and never passes a timeline config.
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     let _ = (&capture_timeline, &capture);
+    // Linux: presses, releases and key edges come from XInput2 raw events,
+    // so a click shorter than one poll is still recorded, at the position it
+    // happened. Without XInput2 the state diff below is the fallback.
+    #[cfg(target_os = "linux")]
+    let linux_edges = linux_input::subscribe();
+    #[cfg(target_os = "linux")]
+    let mut linux_key_edges = linux_input::KeyEdges::default();
+    #[cfg(target_os = "linux")]
+    let mut linux_scope = capture
+        .as_ref()
+        .map(|capture| linux_input::WindowEvidenceScope::new(capture.window_id));
+    #[cfg(target_os = "linux")]
+    let mut linux_capture_sampler = capture.map(|capture| {
+        let previous = capture.initial;
+        (capture, previous, Instant::now())
+    });
     let mut last_pos: Option<(i32, i32)> = None;
     // Tracking 5 buttons is enough for left/right/middle + back/forward
     // and matches the typical mouse shape. Index 0 of a sample's `buttons`
@@ -797,6 +823,33 @@ fn poll_loop(
         // (buttons/keys) keep being tracked so a press held across the
         // pause doesn't produce a phantom edge on resume.
         if pause.as_ref().is_some_and(|p| p.is_paused()) {
+            // Linux: fold the pause's edges into the held state without
+            // recording them, as the other platforms' state diff does.
+            #[cfg(target_os = "linux")]
+            if let Some(subscription) = linux_edges.as_ref() {
+                for edge in subscription.drain() {
+                    match edge.kind {
+                        linux_input::EdgeKind::Button {
+                            button, pressed, ..
+                        } => {
+                            if let Some(i) = linux_input::tracker_button_index(button) {
+                                last_buttons[i] = pressed;
+                            }
+                        }
+                        linux_input::EdgeKind::Key {
+                            keycode,
+                            kind,
+                            pressed,
+                        } => {
+                            if let Some((slot, held)) =
+                                linux_key_edges.apply(keycode, kind, pressed)
+                            {
+                                last_keys[slot] = held;
+                            }
+                        }
+                    }
+                }
+            }
             std::thread::sleep(POLL_PERIOD);
             continue;
         }
@@ -838,9 +891,195 @@ fn poll_loop(
                     }
                 }
             }
+            #[cfg(target_os = "linux")]
+            let linux_cursor_type = linux_input::current_cursor_type();
+            #[cfg(target_os = "linux")]
+            {
+                if let Some(scope) = linux_scope.as_mut() {
+                    scope.next_poll();
+                }
+                if let Some((capture, previous, last_poll)) = linux_capture_sampler.as_mut() {
+                    if last_poll.elapsed() >= CAPTURE_VIEWPORT_POLL_PERIOD {
+                        *last_poll = Instant::now();
+                        // A closed window yields no bounds (a minimised one
+                        // keeps its last): keep the last viewport, which is
+                        // also what the video shows.
+                        if let Some(bounds) = linux_input::window_bounds(capture.window_id) {
+                            let next = window_capture_viewport(
+                                bounds,
+                                *capture.content.lock(),
+                                capture.initial,
+                            );
+                            if capture_viewport_changed(*previous, next) {
+                                capture_timeline.lock().push(CaptureViewportSample {
+                                    time_ms: now_ms,
+                                    viewport: next,
+                                });
+                                *previous = next;
+                            }
+                        }
+                    }
+                }
+            }
+            #[cfg(target_os = "linux")]
+            if let Some(subscription) = linux_edges.as_ref() {
+                // A release folded in while paused: close what was recorded.
+                for (i, recorded) in recorded_buttons.iter_mut().enumerate() {
+                    if *recorded && !last_buttons[i] {
+                        *recorded = false;
+                        let (x, y) = last_pos.unwrap_or_default();
+                        events.lock().push(CursorEvent::Up {
+                            time_ms: now_ms,
+                            button: (i + 1) as u8,
+                            x,
+                            y,
+                            cursor_type: linux_cursor_type.clone(),
+                        });
+                    }
+                }
+                for (slot, recorded) in recorded_keys.iter_mut().enumerate() {
+                    if *recorded && !last_keys[slot] {
+                        *recorded = false;
+                        events.lock().push(CursorEvent::KeyUp {
+                            time_ms: now_ms,
+                            key_code: sidecar_key_code(slot as u16),
+                        });
+                    }
+                }
+                let drained_at = Instant::now();
+                for edge in subscription.drain() {
+                    // Stamped when read; placed on the recording's clock by
+                    // how long ago that was.
+                    let ago_ms =
+                        drained_at.saturating_duration_since(edge.at).as_secs_f64() * 1000.0;
+                    let edge_ms = (now_ms - ago_ms).clamp(0.0, now_ms);
+                    match edge.kind {
+                        linux_input::EdgeKind::Button {
+                            button,
+                            pressed,
+                            x,
+                            y,
+                        } => {
+                            if last_pos != Some((x, y)) {
+                                events.lock().push(CursorEvent::Move {
+                                    time_ms: edge_ms,
+                                    x,
+                                    y,
+                                    cursor_type: linux_cursor_type.clone(),
+                                });
+                                last_pos = Some((x, y));
+                            }
+                            if let Some((delta_x, delta_y)) = linux_input::wheel_delta(button) {
+                                if pressed
+                                    && linux_scope
+                                        .as_mut()
+                                        .is_none_or(|scope| scope.admits_press(x, y))
+                                {
+                                    events.lock().push(CursorEvent::Scroll {
+                                        time_ms: edge_ms,
+                                        x,
+                                        y,
+                                        delta_x,
+                                        delta_y,
+                                        cursor_type: linux_cursor_type.clone(),
+                                    });
+                                }
+                                continue;
+                            }
+                            let Some(i) = linux_input::tracker_button_index(button) else {
+                                continue;
+                            };
+                            if last_buttons[i] == pressed {
+                                continue;
+                            }
+                            last_buttons[i] = pressed;
+                            if pressed {
+                                recorded_buttons[i] = linux_scope
+                                    .as_mut()
+                                    .is_none_or(|scope| scope.admits_press(x, y));
+                            }
+                            if !recorded_buttons[i] {
+                                continue;
+                            }
+                            if !pressed {
+                                recorded_buttons[i] = false;
+                            }
+                            events.lock().push(if pressed {
+                                CursorEvent::Down {
+                                    time_ms: edge_ms,
+                                    button: (i + 1) as u8,
+                                    x,
+                                    y,
+                                    cursor_type: linux_cursor_type.clone(),
+                                    render_x: None,
+                                    render_y: None,
+                                }
+                            } else {
+                                CursorEvent::Up {
+                                    time_ms: edge_ms,
+                                    button: (i + 1) as u8,
+                                    x,
+                                    y,
+                                    cursor_type: linux_cursor_type.clone(),
+                                }
+                            });
+                        }
+                        linux_input::EdgeKind::Key {
+                            keycode,
+                            kind,
+                            pressed,
+                        } => {
+                            let Some((slot, held)) = linux_key_edges.apply(keycode, kind, pressed)
+                            else {
+                                continue;
+                            };
+                            last_keys[slot] = held;
+                            if held {
+                                recorded_keys[slot] = linux_scope
+                                    .as_mut()
+                                    .is_none_or(linux_input::WindowEvidenceScope::admits_keys);
+                            }
+                            if !recorded_keys[slot] {
+                                continue;
+                            }
+                            if !held {
+                                recorded_keys[slot] = false;
+                            }
+                            // Which kind of key, never which key: see
+                            // `sidecar_key_code`.
+                            let key_code = sidecar_key_code(slot as u16);
+                            events.lock().push(if held {
+                                CursorEvent::KeyDown {
+                                    time_ms: edge_ms,
+                                    key_code,
+                                }
+                            } else {
+                                CursorEvent::KeyUp {
+                                    time_ms: edge_ms,
+                                    key_code,
+                                }
+                            });
+                        }
+                    }
+                }
+            }
+
             #[cfg(target_os = "macos")]
             let sample = current_mouse_sample();
-            #[cfg(not(target_os = "macos"))]
+            // With raw events the buttons are already up to date from the
+            // edges, so the state diff below finds nothing to add.
+            #[cfg(target_os = "linux")]
+            let sample = linux_input::query_pointer().map(|pointer| MouseSample {
+                x: pointer.x,
+                y: pointer.y,
+                buttons: if linux_edges.is_some() {
+                    last_buttons
+                } else {
+                    pointer.buttons
+                },
+                cursor_type: linux_cursor_type.clone(),
+            });
+            #[cfg(not(any(target_os = "macos", target_os = "linux")))]
             let sample = current_mouse_sample(&device);
 
             let Some(sample) = sample else {
@@ -867,7 +1106,11 @@ fn poll_loop(
                         let admitted = evidence_scope
                             .as_mut()
                             .is_none_or(|scope| scope.admits_press(pos.0, pos.1));
-                        #[cfg(not(target_os = "macos"))]
+                        #[cfg(target_os = "linux")]
+                        let admitted = linux_scope
+                            .as_mut()
+                            .is_none_or(|scope| scope.admits_press(pos.0, pos.1));
+                        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
                         let admitted = true;
                         recorded_buttons[i] = admitted;
                     }
@@ -940,7 +1183,16 @@ fn poll_loop(
                 last_annotation = annotation;
             }
 
-            if let Some(keys) = current_keyboard_state() {
+            // Linux with raw events: key edges were recorded above.
+            #[cfg(target_os = "linux")]
+            let keyboard = if linux_edges.is_some() {
+                None
+            } else {
+                current_keyboard_state()
+            };
+            #[cfg(not(target_os = "linux"))]
+            let keyboard = current_keyboard_state();
+            if let Some(keys) = keyboard {
                 for (key_code, slot) in last_keys.iter_mut().enumerate() {
                     let pressed = keys[key_code];
                     if pressed != *slot {
@@ -950,7 +1202,11 @@ fn poll_loop(
                             let admitted = evidence_scope
                                 .as_mut()
                                 .is_none_or(WindowEvidenceScope::admits_keys);
-                            #[cfg(not(target_os = "macos"))]
+                            #[cfg(target_os = "linux")]
+                            let admitted = linux_scope
+                                .as_mut()
+                                .is_none_or(linux_input::WindowEvidenceScope::admits_keys);
+                            #[cfg(not(any(target_os = "macos", target_os = "linux")))]
                             let admitted = true;
                             recorded_keys[key_code] = admitted;
                         }
@@ -1562,19 +1818,49 @@ pub(crate) fn set_ignore_cursor_events<R: tauri::Runtime>(
     window: &tauri::WebviewWindow<R>,
     ignore: bool,
 ) -> tauri::Result<()> {
-    // Tao enables click-through on the native GDK window. Our overlays can
-    // still be hidden and unrealized when this request reaches its event loop.
+    // Tao's click-through unwraps the native GDK window, which a hidden
+    // overlay may not have yet, and panics the event loop. Set the input
+    // shape here instead, realizing the window first.
     #[cfg(target_os = "linux")]
-    if ignore {
-        let message = crate::unsupported_on_this_platform("Click-through overlays");
-        return Err(anyhow::Error::msg(message).into());
+    {
+        linux_set_click_through(window, ignore)
     }
-    #[cfg(target_os = "macos")]
-    let change = own_click_through::begin_change();
-    let result = window.set_ignore_cursor_events(ignore);
-    #[cfg(target_os = "macos")]
-    let _ = window.run_on_main_thread(move || own_click_through::confirm(change));
-    result
+    #[cfg(not(target_os = "linux"))]
+    {
+        #[cfg(target_os = "macos")]
+        let change = own_click_through::begin_change();
+        let result = window.set_ignore_cursor_events(ignore);
+        #[cfg(target_os = "macos")]
+        let _ = window.run_on_main_thread(move || own_click_through::confirm(change));
+        result
+    }
+}
+
+/// Click-through on Linux: an empty X input shape lets every click fall
+/// through to the window below; no shape takes clicks again. Runs on the GTK
+/// main thread, queued behind any show/hide sent before it, and realizes the
+/// window first so a still-hidden overlay gets its native window instead of
+/// a panic.
+#[cfg(target_os = "linux")]
+fn linux_set_click_through<R: tauri::Runtime>(
+    window: &tauri::WebviewWindow<R>,
+    ignore: bool,
+) -> tauri::Result<()> {
+    let target = window.clone();
+    window.run_on_main_thread(move || {
+        use gtk::prelude::*;
+        let Ok(gtk_window) = target.gtk_window() else {
+            return;
+        };
+        if ignore {
+            gtk_window.realize();
+            if let Some(gdk_window) = gtk_window.window() {
+                gdk_window.input_shape_combine_region(&gtk::cairo::Region::create(), 0, 0);
+            }
+        } else {
+            gtk_window.input_shape_combine_region(None);
+        }
+    })
 }
 
 /// The accessibility element under (x, y), resolved inside the app that owns
@@ -2324,7 +2610,7 @@ fn accessibility_cursor_type_at_unguarded(x: i32, y: i32) -> Option<String> {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 fn current_cursor_type() -> Option<String> {
     Some("cursor".to_string())
 }
@@ -2380,7 +2666,19 @@ pub(crate) fn current_escape_key_active() -> bool {
     held_keys().contains(&device_query::Keycode::Escape)
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+/// Escape held now, or tapped within the last few polls: a tap shorter than
+/// the caller's poll period (a quick press, `xdotool key Escape`) is still
+/// seen, from the raw-event monitor.
+#[cfg(target_os = "linux")]
+pub(crate) fn current_escape_key_active() -> bool {
+    linux_input::escape_pressed_recently()
+        || linux_input::held_keys().is_some_and(|keys| {
+            keys.iter()
+                .any(|(_, kind)| *kind == linux_input::KeyKind::Escape)
+        })
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
 pub(crate) fn current_escape_key_active() -> bool {
     false
 }
@@ -2413,7 +2711,19 @@ pub(crate) fn current_control_key_active() -> bool {
             .any(|key| matches!(key, Keycode::LMeta | Keycode::RMeta))
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+/// Flare on Linux: bare Control, with Super chords excluded the way macOS
+/// excludes Command chords.
+#[cfg(target_os = "linux")]
+pub(crate) fn current_control_key_active() -> bool {
+    use linux_input::KeyKind;
+    let Some(keys) = linux_input::held_keys() else {
+        return false;
+    };
+    keys.iter().any(|(_, kind)| *kind == KeyKind::Control)
+        && !keys.iter().any(|(_, kind)| *kind == KeyKind::Super)
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
 pub(crate) fn current_control_key_active() -> bool {
     false
 }
@@ -2493,7 +2803,37 @@ pub(crate) fn current_pointer_keys() -> PointerKeys {
     }
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+#[cfg(target_os = "linux")]
+pub(crate) fn current_pointer_keys() -> PointerKeys {
+    let Some(keys) = linux_input::held_keys() else {
+        return PointerKeys::default();
+    };
+    pointer_keys_from_kinds(keys.iter().map(|(_, kind)| *kind))
+}
+
+/// The idle pointer's reading of the held keys, as on Windows: Control and
+/// Shift with no Super or Alt, and whether anything but Control, Shift and
+/// Caps Lock is down too.
+#[cfg(target_os = "linux")]
+fn pointer_keys_from_kinds(
+    kinds: impl Iterator<Item = linux_input::KeyKind> + Clone,
+) -> PointerKeys {
+    use linux_input::KeyKind;
+    let has = |wanted: &[KeyKind]| kinds.clone().any(|kind| wanted.contains(&kind));
+    let control_shift = has(&[KeyKind::Control])
+        && has(&[KeyKind::Shift])
+        && !has(&[KeyKind::Super, KeyKind::Alt, KeyKind::AltGr]);
+    let other_key = control_shift
+        && kinds
+            .clone()
+            .any(|kind| !matches!(kind, KeyKind::Control | KeyKind::Shift | KeyKind::CapsLock));
+    PointerKeys {
+        control_shift,
+        other_key,
+    }
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
 pub(crate) fn current_pointer_keys() -> PointerKeys {
     PointerKeys::default()
 }
@@ -2509,7 +2849,15 @@ pub(crate) fn current_primary_button_active() -> bool {
     unsafe { CGEventSourceButtonState(0, 0) }
 }
 
-#[cfg(not(target_os = "macos"))]
+/// The left button held now, or clicked within the last few polls, so a
+/// click quicker than the caller's poll (click-to-select) is not missed.
+#[cfg(target_os = "linux")]
+pub(crate) fn current_primary_button_active() -> bool {
+    linux_input::primary_pressed_recently()
+        || linux_input::query_pointer().is_some_and(|pointer| pointer.buttons[0])
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 pub(crate) fn current_primary_button_active() -> bool {
     let Some(device) = DeviceState::checked_new() else {
         return false;
@@ -2521,6 +2869,7 @@ pub(crate) fn current_primary_button_active() -> bool {
 /// false, then come left, right, middle, back and forward (on Windows).
 /// Returns them from index 0, the left button, as the macOS sampler does.
 #[cfg(any(not(target_os = "macos"), test))]
+#[cfg_attr(all(target_os = "linux", not(test)), allow(dead_code))]
 fn device_query_buttons(button_pressed: &[bool]) -> [bool; 5] {
     let mut buttons = [false; 5];
     for (index, slot) in buttons.iter_mut().enumerate() {
@@ -2559,7 +2908,12 @@ pub(crate) fn window_ids_front_to_back() -> Vec<u32> {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "linux")]
+pub(crate) fn window_ids_front_to_back() -> Vec<u32> {
+    crate::linux_x11::window_ids_front_to_back()
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 pub(crate) fn window_ids_front_to_back() -> Vec<u32> {
     Vec::new()
 }
@@ -2761,12 +3115,19 @@ fn keyboard_state_from_keycodes(
     keys
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+/// Held keys from `QueryKeymap`, used only when the server has no XInput2
+/// raw events (the tracker records edges from those otherwise).
+#[cfg(target_os = "linux")]
+fn current_keyboard_state() -> Option<[bool; KEY_STATES]> {
+    linux_input::keyboard_state()
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
 fn current_keyboard_state() -> Option<[bool; KEY_STATES]> {
     None
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 fn current_mouse_sample(device: &DeviceState) -> Option<MouseSample> {
     let mouse = device.get_mouse();
     Some(MouseSample {
@@ -2789,8 +3150,8 @@ fn current_coord_space() -> CoordSpace {
 
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
 fn current_coord_space() -> CoordSpace {
-    // Linux dev builds; treat as logical so the editor falls through to
-    // the macOS scaling assumption (1:1 with logical pixels).
+    // X11 root pixels are the captured frame's pixels, so the editor's 1:1
+    // logical assumption (no scaling) is exactly right on Linux.
     CoordSpace::LogicalMacos
 }
 
@@ -3193,9 +3554,15 @@ mod tests {
     #[test]
     fn annotation_event_round_trips_as_a_kind_tagged_flip() {
         // The server validator and key-moment fusion read exactly this shape.
-        let on = CursorEvent::Annotation { time_ms: 20_103.4, active: true };
+        let on = CursorEvent::Annotation {
+            time_ms: 20_103.4,
+            active: true,
+        };
         let json = serde_json::to_value(&on).unwrap();
-        assert_eq!(json, serde_json::json!({"kind":"annotation","time_ms":20_103.4,"active":true}));
+        assert_eq!(
+            json,
+            serde_json::json!({"kind":"annotation","time_ms":20_103.4,"active":true})
+        );
         let back: CursorEvent = serde_json::from_value(json).unwrap();
         assert!(matches!(back, CursorEvent::Annotation { active: true, .. }));
         assert_eq!(back.time_ms(), 20_103.4);
@@ -3203,7 +3570,10 @@ mod tests {
         let mut buffer = CursorEventBuffer::new();
         buffer.move_stride = 8;
         buffer.push(on.clone());
-        buffer.push(CursorEvent::Annotation { time_ms: 22_753.0, active: false });
+        buffer.push(CursorEvent::Annotation {
+            time_ms: 22_753.0,
+            active: false,
+        });
         assert_eq!(buffer.events.len(), 2);
     }
 
