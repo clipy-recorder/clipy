@@ -548,6 +548,7 @@
     "camera": {
       "permissionBubble": "La burbuja de cámara necesita permiso de cámara. Activa el acceso a la Cámara para Clipy en Ajustes del Sistema.",
       "noCamera": "No se detectó ninguna cámara. Conecta una cámara (o abre la tapa del MacBook) para usar la burbuja.",
+      "noCameraOnDevice": "No se detectó ninguna cámara. Conecta una cámara para usar la burbuja.",
       "failedToStart": "La cámara no pudo iniciar: {error}",
       "settingsUnavailable": "Ajustes de cámara no disponibles: {error}",
       "permissionList": "Se necesita permiso de cámara para usar la burbuja de cámara. Activa el acceso a la Cámara para Clipy en Ajustes del Sistema.",

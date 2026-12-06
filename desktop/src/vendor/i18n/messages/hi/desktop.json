@@ -548,6 +548,7 @@
     "camera": {
       "permissionBubble": "वेबकैम बबल के लिए कैमरा अनुमति चाहिए। System Settings में Clipy के लिए Camera एक्सेस चालू करें।",
       "noCamera": "कोई कैमरा नहीं मिला। बबल इस्तेमाल करने के लिए कैमरा कनेक्ट करें (या MacBook का ढक्कन खोलें)।",
+      "noCameraOnDevice": "कोई कैमरा नहीं मिला। बबल इस्तेमाल करने के लिए कैमरा कनेक्ट करें।",
       "failedToStart": "कैमरा शुरू नहीं हो सका: {error}",
       "settingsUnavailable": "कैमरा सेटिंग्स उपलब्ध नहीं: {error}",
       "permissionList": "वेबकैम बबल इस्तेमाल करने के लिए कैमरा अनुमति चाहिए। System Settings में Clipy के लिए Camera एक्सेस चालू करें।",

@@ -1216,8 +1216,8 @@ export default function Home({ user, onCloud, initialLocal = false }: Props) {
         : isNoCameraAvailableError(err)
           ? byPlatform({
               mac: t("home.camera.noCamera"),
-              windows: t("home.camera.noCamera"),
-              // No MacBook lid to open on Linux.
+              // No MacBook lid to open on a PC or a Linux computer.
+              windows: t("home.camera.noCameraOnDevice", { device: deviceName }),
               linux: t("home.camera.noCameraOnDevice", { device: deviceName }),
             })
           : t("home.camera.failedToStart", { error: String(err) });

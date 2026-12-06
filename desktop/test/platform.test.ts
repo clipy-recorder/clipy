@@ -250,3 +250,20 @@ describe("permissions on Linux", () => {
     await expect(bridge.checkDesktopPermissions()).rejects.toThrow();
   });
 });
+
+describe("no-camera copy", () => {
+  const locales = import.meta.glob<{ home: { camera: Record<string, string> } }>(
+    "../src/vendor/i18n/messages/*/desktop.json",
+    { eager: true, import: "default" },
+  );
+
+  it("tells PC and Linux users to connect a camera, not to open a MacBook lid", () => {
+    expect(Object.keys(locales).length).toBeGreaterThan(1);
+    for (const [file, messages] of Object.entries(locales)) {
+      const text = messages.home.camera.noCameraOnDevice;
+      expect(text, file).toBeTypeOf("string");
+      expect(text, file).not.toMatch(/MacBook/);
+    }
+    expect(englishDesktop.home.camera.noCameraOnDevice).toContain("{device}");
+  });
+});

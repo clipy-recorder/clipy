@@ -548,6 +548,7 @@
     "camera": {
       "permissionBubble": "摄像头气泡需要摄像头权限。请在“系统设置”中为 Clipy 开启摄像头访问。",
       "noCamera": "未检测到摄像头。请连接摄像头（或打开 MacBook 屏幕）以使用气泡。",
+      "noCameraOnDevice": "未检测到摄像头。请连接摄像头以使用气泡。",
       "failedToStart": "摄像头启动失败：{error}",
       "settingsUnavailable": "摄像头设置不可用：{error}",
       "permissionList": "使用摄像头气泡需要摄像头权限。请在“系统设置”中为 Clipy 开启摄像头访问。",

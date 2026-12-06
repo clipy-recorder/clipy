@@ -548,6 +548,7 @@
     "camera": {
       "permissionBubble": "A bolha da câmera precisa de permissão de câmera. Ative o acesso à Câmera para o Clipy nos Ajustes do Sistema.",
       "noCamera": "Nenhuma câmera detectada. Conecte uma câmera (ou abra a tampa do MacBook) para usar a bolha.",
+      "noCameraOnDevice": "Nenhuma câmera detectada. Conecte uma câmera para usar a bolha.",
       "failedToStart": "A câmera não iniciou: {error}",
       "settingsUnavailable": "Configurações da câmera indisponíveis: {error}",
       "permissionList": "É preciso permissão de câmera para usar a bolha da câmera. Ative o acesso à Câmera para o Clipy nos Ajustes do Sistema.",

@@ -548,6 +548,7 @@
     "camera": {
       "permissionBubble": "カメラバブルにはカメラの許可が必要です。システム設定で Clipy のカメラへのアクセスを有効にしてください。",
       "noCamera": "カメラが検出されません。バブルを使うには、カメラを接続するか MacBook を開いてください。",
+      "noCameraOnDevice": "カメラが検出されません。バブルを使うには、カメラを接続してください。",
       "failedToStart": "カメラを開始できませんでした：{error}",
       "settingsUnavailable": "カメラの設定を使用できません：{error}",
       "permissionList": "カメラバブルを使うにはカメラの許可が必要です。システム設定で Clipy のカメラへのアクセスを有効にしてください。",
