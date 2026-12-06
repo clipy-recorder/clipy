@@ -2422,13 +2422,11 @@ mod win {
                         let words = crate::transcription_dictionary::saved_prompt_words();
                         crate::transcription_models::transcribe(model, pcm, &AtomicBool::new(false), &words)
                     };
-                    let result = match ahead.filter(|ahead| ahead.model() == model) {
-                        Some(ahead) => ahead.finish(&pcm).or_else(|error| {
-                            tracing::warn!("dictation pieces failed, transcribing it whole: {error}");
-                            whole(&pcm)
-                        }),
-                        None => whole(&pcm),
-                    };
+                    let result = crate::dictation::ahead::finish_or_transcribe(
+                        ahead.filter(|ahead| ahead.model() == model),
+                        &pcm,
+                        whole,
+                    );
                     (result, started.elapsed())
                 })
                 .await;

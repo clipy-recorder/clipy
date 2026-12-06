@@ -271,7 +271,7 @@ pub(crate) mod ahead {
                 .into_iter()
                 .map(|(at, result)| result.map(|t| (at, t)))
                 .collect::<Result<Vec<_>, _>>()?;
-            Ok(join_parts(parts))
+            complete_transcript(join_parts(parts))
         }
     }
 
@@ -299,6 +299,35 @@ pub(crate) mod ahead {
                 ((pause.start_sec + into) * rate) as usize
             })
             .find(|&cut| cut >= min && cut <= fresh.len())
+    }
+
+    /// Use complete background words, otherwise transcribe the whole audio once.
+    /// A failed recovery stays an error; partial text must not reach the paste path.
+    pub(crate) fn finish_or_transcribe(
+        ahead: Option<Ahead>,
+        pcm: &[f32],
+        whole: impl FnOnce(&[f32]) -> Result<Transcript, String>,
+    ) -> Result<Transcript, String> {
+        if let Some(ahead) = ahead {
+            match ahead.finish(pcm) {
+                Ok(transcript) => return Ok(transcript),
+                Err(error) => {
+                    tracing::warn!("dictation pieces failed, transcribing it whole: {error}");
+                }
+            }
+        }
+        whole(pcm).and_then(complete_transcript)
+    }
+
+    /// On-device models report failed speech pieces as gaps, not necessarily
+    /// as an error. Silence is skipped without a gap. Dictation cannot show
+    /// missing-audio markers in pasted text, so it requires a complete result.
+    fn complete_transcript(transcript: Transcript) -> Result<Transcript, String> {
+        if transcript.gaps.is_empty() {
+            Ok(transcript)
+        } else {
+            Err("the dictation model could not transcribe all of the audio".into())
+        }
     }
 
     /// Pieces transcribed separately, each starting `at` samples in, as one
@@ -360,6 +389,151 @@ pub(crate) mod ahead {
                 pcm.extend((0..n).map(|i| if speech { (i as f32 * 0.07).sin() * 0.5 } else { 0.0 }));
             }
             pcm
+        }
+
+        fn part(text: &str, failed: bool) -> Transcript {
+            Transcript {
+                segments: vec![Segment {
+                    start_ms: 0,
+                    end_ms: 1000,
+                    text: text.into(),
+                }],
+                engine: "local:english-words".into(),
+                language: Some("en".into()),
+                gaps: if failed {
+                    vec![Gap {
+                        start_ms: 1000,
+                        end_ms: 2000,
+                        reason: "the local model could not transcribe this part".into(),
+                    }]
+                } else {
+                    Vec::new()
+                },
+            }
+        }
+
+        // Finished background jobs, with all audio already handed over. No model is invoked.
+        fn finished(parts: Vec<Part>) -> Ahead {
+            Ahead {
+                model: ChosenModel::Sherpa(clipy_local_stt::LocalModelId::EnglishWords),
+                words: Arc::new(vec!["Clipy".into()]),
+                handed: PCM_RATE as usize * 8,
+                looked: PCM_RATE as usize * 8,
+                jobs: None,
+                join: Some(std::thread::spawn(move || parts)),
+                cancel: Arc::new(AtomicBool::new(false)),
+            }
+        }
+
+        #[test]
+        fn failed_audio_in_successful_parts_reaches_whole_recording_fallback() {
+            let pcm = vec![0.0; PCM_RATE as usize * 8];
+            let parts = vec![
+                (0, Ok(part("First sentence.", false))),
+                (PCM_RATE as usize * 6, Ok(part("Partial sentence.", true))),
+            ];
+            let mut retried = false;
+            let result = finish_or_transcribe(Some(finished(parts)), &pcm, |whole_pcm| {
+                assert_eq!(whole_pcm, pcm.as_slice());
+                retried = true;
+                Ok::<_, String>(part("First sentence. Complete second sentence.", false))
+            })
+            .unwrap();
+            eprintln!(
+                "retried={retried}, gaps={:?}, text={:?}",
+                result.gaps, result.segments
+            );
+            assert!(
+                retried,
+                "failed audio must trigger the existing whole-recording fallback"
+            );
+            assert!(result.gaps.is_empty());
+            assert_eq!(
+                result.segments[0].text,
+                "First sentence. Complete second sentence."
+            );
+        }
+
+        #[test]
+        fn complete_background_transcription_does_not_retry() {
+            let pcm = vec![0.0; PCM_RATE as usize * 8];
+            let result = finish_or_transcribe(
+                Some(finished(vec![(0, Ok(part("Complete sentence.", false)))])),
+                &pcm,
+                |_| -> Result<Transcript, String> { panic!("unexpected retry") },
+            )
+            .unwrap();
+            assert_eq!(result.segments[0].text, "Complete sentence.");
+        }
+
+        #[test]
+        fn silence_without_failed_audio_is_a_complete_result() {
+            let silence = Transcript {
+                segments: vec![],
+                engine: "local:english-words".into(),
+                language: None,
+                gaps: vec![],
+            };
+            assert_eq!(complete_transcript(silence.clone()).unwrap(), silence);
+            let joined = finished(vec![(0, Ok(silence))])
+                .finish(&vec![0.0; PCM_RATE as usize * 8])
+                .unwrap();
+            assert!(joined.segments.is_empty());
+            assert!(joined.gaps.is_empty());
+        }
+
+        #[test]
+        fn incomplete_or_failed_whole_recovery_is_not_accepted() {
+            for recovery in [
+                Ok(part("Still incomplete.", true)),
+                Err("decoder failed".into()),
+            ] {
+                let mut retries = 0;
+                let result = finish_or_transcribe(
+                    Some(finished(vec![(0, Ok(part("Incomplete.", true)))])),
+                    &vec![0.0; PCM_RATE as usize * 8],
+                    |_| {
+                        retries += 1;
+                        recovery
+                    },
+                );
+                assert_eq!(retries, 1);
+                assert!(result.is_err());
+            }
+        }
+
+        #[test]
+        fn background_error_still_allows_complete_recovery() {
+            let result = finish_or_transcribe(
+                Some(finished(vec![(0, Err("decoder failed".into()))])),
+                &vec![0.0; PCM_RATE as usize * 8],
+                |_| Ok(part("Recovered.", false)),
+            )
+            .unwrap();
+            assert_eq!(result.segments[0].text, "Recovered.");
+        }
+
+        #[test]
+        fn without_background_work_the_whole_result_must_also_be_complete() {
+            for failed in [false, true] {
+                let mut calls = 0;
+                let result = finish_or_transcribe(None, &[0.0], |pcm| {
+                    calls += 1;
+                    assert_eq!(pcm, &[0.0]);
+                    Ok(part("Words.", failed))
+                });
+                assert_eq!(calls, 1);
+                assert_eq!(result.is_err(), failed);
+            }
+        }
+
+        #[test]
+        fn abandoning_background_dictation_still_signals_cancellation() {
+            let ahead = finished(vec![]);
+            let cancel = ahead.cancel.clone();
+            assert!(!cancel.load(Ordering::SeqCst));
+            drop(ahead);
+            assert!(cancel.load(Ordering::SeqCst));
         }
 
         #[test]
