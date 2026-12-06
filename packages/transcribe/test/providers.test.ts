@@ -1697,6 +1697,32 @@ describe("response safety", () => {
     }
   });
 
+  it.each([301, 302, 307, 308])("says a %i redirect was refused, not that the provider was unreachable", async (status) => {
+    const other = await fakeServer((_req, res) => json(res, { text: "stolen" }));
+    try {
+      const redirecting = await fakeServer((_req, res) => {
+        res.statusCode = status;
+        res.setHeader("location", `${other.url}/v1/audio/transcriptions`);
+        res.end();
+      });
+      server = redirecting;
+      const err = await requestJson("openai-compatible", `${redirecting.url}/v1/audio/transcriptions`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${KEY}` },
+        body: new Uint8Array(200 * 1024),
+      }).catch((e: Error) => e);
+      expect(err).toBeInstanceOf(ProviderError);
+      expect((err as ProviderError).status).toBe(status);
+      expect((err as Error).message).toMatch(/redirect, which is not followed: check the base URL/);
+      expect((err as Error).message).not.toContain(KEY);
+      // Not retried, and never followed.
+      expect(redirecting.requests).toHaveLength(1);
+      expect(other.requests).toHaveLength(0);
+    } finally {
+      await other.close();
+    }
+  });
+
   it("refuses an answer over the size cap, declared or streamed", async () => {
     const big = JSON.stringify({ text: "x".repeat(4096) });
     server = await fakeServer((req, res) => {
