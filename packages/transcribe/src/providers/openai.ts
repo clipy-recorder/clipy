@@ -1,13 +1,12 @@
 /**
  * Any OpenAI-compatible `/audio/transcriptions` endpoint: OpenAI (`whisper-1`,
- * `gpt-4o-transcribe`, `gpt-4o-mini-transcribe`), Groq (`whisper-large-v3-turbo`,
+ * `gpt-transcribe`, `gpt-4o-transcribe`), Groq (`whisper-large-v3-turbo`,
  * `whisper-large-v3`), or a self-hosted server speaking the same API.
  *
  * Segment timestamps need `response_format=verbose_json` with
- * `timestamp_granularities[]=segment`. OpenAI's `gpt-4o-*-transcribe` models
- * accept only `json` (plain text, no timestamps), so they are sent that and
- * no granularity field, and each piece's text becomes one segment trimmed to
- * the speech in that piece. Every other model gets `verbose_json`.
+ * `timestamp_granularities[]=segment`. For OpenAI's `gpt-transcribe` and
+ * GPT-4o transcription models, request `json` without a granularity field
+ * and turn each piece's text into one segment trimmed to the speech.
  */
 import { z } from "zod";
 import type { OpenAICompatibleConfig } from "../types.js";
@@ -15,12 +14,16 @@ import { joinUrl, ProviderError, requestJson } from "./http.js";
 import { languageCode, maxSecForBytes, runInPieces, wholePieceSegment, type AudioInput, type EngineOutput } from "./common.js";
 
 /**
- * OpenAI's GPT-4o transcription models, dated snapshots and the diarize
- * variant included (`gpt-4o-mini-transcribe-2025-12-15`,
- * `gpt-4o-transcribe-diarize`), also behind a `vendor/` prefix.
+ * OpenAI's text-only transcription models. GPT-4o variants can also have a
+ * dated snapshot suffix or a `vendor/` prefix.
  */
 export function isTextOnlyModel(model: string): boolean {
-  return /(?:^|\/)gpt-4o(?:-mini)?-transcribe(?:-|$)/i.test(model.trim());
+  return isGptTranscribeModel(model) || /(?:^|\/)gpt-4o(?:-mini)?-transcribe(?:-|$)/i.test(model.trim());
+}
+
+function isGptTranscribeModel(model: string): boolean {
+  // A custom model ID or a gateway alias can have its own request contract.
+  return model.trim() === "gpt-transcribe";
 }
 
 /** OpenAI rejects uploads over 25 MB; stay under it with room for the form. */
@@ -49,6 +52,7 @@ export async function transcribeOpenAICompatible(
   const maxSec = maxSecForBytes(limits.maxUploadBytes ?? OPENAI_MAX_UPLOAD_BYTES);
   const url = joinUrl(config.baseUrl, "audio/transcriptions");
   const textOnly = isTextOnlyModel(config.model);
+  const languageField = isGptTranscribeModel(config.model) ? "languages[]" : "language";
   const { segments, language, gaps } = await runInPieces(input, { maxSec, targetSec: Math.min(600, Math.floor(maxSec * 0.8)) }, async (wav, durSec, silences) => {
     const form = new FormData();
     form.append("file", new Blob([new Uint8Array(wav)], { type: "audio/wav" }), "audio.wav");
@@ -59,7 +63,7 @@ export async function transcribeOpenAICompatible(
       form.append("response_format", "verbose_json");
       form.append("timestamp_granularities[]", "segment");
     }
-    if (config.language) form.append("language", config.language);
+    if (config.language) form.append(languageField, config.language);
     const headers: Record<string, string> = {};
     if (config.apiKey) headers.Authorization = `Bearer ${config.apiKey}`;
     const raw = await requestJson(provider, url, { method: "POST", headers, body: form }, input.signal);
@@ -69,8 +73,7 @@ export async function transcribeOpenAICompatible(
     if (segs && segs.length > 0) {
       return { language: languageCode(parsed.data.language), segments: segs.map((s) => ({ start: s.start, end: s.end, text: s.text })) };
     }
-    // Plain text only, always the case for the GPT-4o models: one segment, trimmed
-    // to the speech in the piece for them (other models keep their old behaviour).
+    // Text-only models get one segment trimmed to the piece's speech.
     const text = parsed.data.text ?? "";
     return { language: languageCode(parsed.data.language), segments: wholePieceSegment(text, durSec, textOnly && text.trim() ? await silences() : []) };
   });
