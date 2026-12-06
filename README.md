@@ -5,7 +5,7 @@
 <h1 align="center">Clipy</h1>
 
 <p align="center">
-	The open-source, AI-native screen recorder. Let your AI agents watch any video and see your screen.
+	The open-source, AI-native screen recorder for Claude Code, Codex and Cursor. Let your AI agents watch any video and see your screen.
 </p>
 
 <p align="center">
@@ -419,6 +419,36 @@ running on your machine with Ollama or LM Studio.
 | On-device transcription | Nothing: the audio stays on your machine. |
 | A transcription key (OpenAI, Groq, Deepgram, AssemblyAI, ElevenLabs, Gemini or Rev.ai) | The audio goes to that provider, under its terms. |
 | Meeting notes from a model provider | The meeting transcript, with speaker names, goes to that provider, under its terms. With Ollama or LM Studio, nothing leaves your machine. See [meeting notes](docs/meetings.md#where-your-data-goes). |
+
+## FAQ
+
+**Is there a screen recorder for Claude Code?**
+Yes. `npx @clipy/cli@latest setup claude` adds a **Record with Clipy** button above the Claude Code prompt and
+a `/record` command. Record your screen and talk, press stop, and Claude reads the transcript, the key moments
+and a screenshot of each. Details in [plugins/clipy-record](plugins/clipy-record/README.md).
+
+**Can Claude watch videos?**
+With the [`watch` plugin](plugins/watch/README.md), yes: `/watch` a YouTube link, a Loom link or a video file
+and Claude answers with timestamps. No account needed.
+
+**How do I show Claude Code a bug?**
+Press **Record with Clipy**, reproduce the bug while you say what you expected, and press **Stop and send**.
+Claude gets each click, what you said at that moment and a screenshot, so you don't write reproduction steps.
+
+**Does it work with Codex and Cursor?**
+Yes. `npx @clipy/cli@latest setup codex` (or `cursor`, `windsurf`, `opencode`) installs the skill and the
+[MCP server](https://github.com/clipy-recorder/clipy-mcp). Any agent that reads files can read a
+`recording.arec`.
+
+**How do I turn a video into Markdown?**
+`npx @clipy/cli@latest context import <YouTube or Loom link>`, or a file with `--local`. It writes
+`recording.arec`: the transcript, key moments and frames in plain Markdown. See
+[the AREC walkthrough](docs/arec-walkthrough.md).
+
+**Does my recording leave my computer?**
+Not with Clipy Local or `--local`: the video, screenshots and transcript stay on your machine unless you
+configure a model or transcription provider. See [Where your data goes](#where-your-data-goes) and
+[hosted vs. local](docs/hosted-vs-local.md).
 
 ## Contribute
 

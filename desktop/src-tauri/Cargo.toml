@@ -1,6 +1,6 @@
 [package]
 name = "clipy-desktop"
-version = "1.1.95"
+version = "1.1.96"
 description = "Clipy screen recorder — cross-platform desktop app"
 authors = ["Clipy"]
 edition = "2021"
