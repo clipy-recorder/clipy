@@ -911,7 +911,8 @@ enum StopCause {
 /// next `stop` gets the take's result with the reason in `sourceEnded`
 /// (instead of `stopped_from_app`, which would be untrue). `false` when no
 /// agent session drives `recording_id`; the caller then stops the take
-/// itself.
+/// itself. Only Linux captures report a source ending by themselves.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub(crate) async fn stop_for_source_ended<R: Runtime>(
     app: &AppHandle<R>,
     recording_id: &str,
@@ -925,7 +926,10 @@ pub(crate) async fn stop_for_source_ended<R: Runtime>(
     if !ours {
         return false;
     }
-    tracing::info!(recording_id, "agent session's source ended; stopping it for the agent");
+    tracing::info!(
+        recording_id,
+        "agent session's source ended; stopping it for the agent"
+    );
     if let Err(err) = finish_session(app, &StopCause::SourceEnded(reason.to_string())).await {
         tracing::error!("stopping an agent take whose source ended failed: {err:#}");
     }
