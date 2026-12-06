@@ -60,7 +60,7 @@ use std::time::Instant;
 use anyhow::{anyhow, Context, Result};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Manager, Runtime};
 #[cfg(any(unix, windows))]
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 #[cfg(unix)]
@@ -744,7 +744,7 @@ async fn cmd_start(app: &AppHandle, req: BridgeRequest) -> String {
             == Some(watchdog_recording_id.as_str());
         if controller_matches {
             tracing::info!("agent bridge: max duration reached — auto-stopping");
-            let _ = finish_session(&app_for_watchdog, true).await;
+            let _ = finish_session(&app_for_watchdog, &StopCause::MaxDuration).await;
         } else {
             tracing::warn!(
                 "agent bridge: watchdog fired but the app is no longer recording this session — dropping stale session"
@@ -846,7 +846,7 @@ async fn cmd_stop(app: &AppHandle) -> String {
         }
         return err_json("no_session", "no active agent recording session");
     }
-    match finish_session(app, false).await {
+    match finish_session(app, &StopCause::Agent).await {
         Ok(result) => ok_json(result),
         Err(err) => err_json("stop_failed", &format!("{err:#}")),
     }
@@ -869,7 +869,7 @@ async fn cmd_abort(app: &AppHandle) -> String {
 }
 
 /// Take the active session for stopping. Callers hold COMMAND_LOCK.
-fn take_live_session(app: &AppHandle) -> Result<AgentSession> {
+fn take_live_session<R: Runtime>(app: &AppHandle<R>) -> Result<AgentSession> {
     let session = SESSION
         .lock()
         .take()
@@ -894,12 +894,57 @@ fn sorted_marks(marks: &[Mark]) -> Vec<Mark> {
     sorted
 }
 
+/// Why an agent session is being stopped.
+enum StopCause {
+    /// The agent's own `stop`.
+    Agent,
+    /// The max-duration watchdog.
+    MaxDuration,
+    /// The recorded source ended by itself (a display unplugged, the screen
+    /// share stopped from the desktop): the user-facing reason.
+    SourceEnded(String),
+}
+
+/// A take whose recorded source ended by itself is stopped here when an
+/// agent session drives it, the way the agent's own `stop` would: the marks,
+/// title and description are saved for local processing, and the agent's
+/// next `stop` gets the take's result with the reason in `sourceEnded`
+/// (instead of `stopped_from_app`, which would be untrue). `false` when no
+/// agent session drives `recording_id`; the caller then stops the take
+/// itself. Only Linux captures report a source ending by themselves.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(crate) async fn stop_for_source_ended<R: Runtime>(
+    app: &AppHandle<R>,
+    recording_id: &str,
+    reason: &str,
+) -> bool {
+    let _guard = COMMAND_LOCK.lock().await;
+    let ours = SESSION
+        .lock()
+        .as_ref()
+        .is_some_and(|s| s.recording_id == recording_id);
+    if !ours {
+        return false;
+    }
+    tracing::info!(
+        recording_id,
+        "agent session's source ended; stopping it for the agent"
+    );
+    if let Err(err) = finish_session(app, &StopCause::SourceEnded(reason.to_string())).await {
+        tracing::error!("stopping an agent take whose source ended failed: {err:#}");
+    }
+    true
+}
+
 /// Stop the active session: a Local take returns its AREC, an uploading take
 /// its share link. Callers hold COMMAND_LOCK.
-async fn finish_session(app: &AppHandle, auto_stopped: bool) -> Result<serde_json::Value> {
+async fn finish_session<R: Runtime>(
+    app: &AppHandle<R>,
+    cause: &StopCause,
+) -> Result<serde_json::Value> {
     let session = take_live_session(app)?;
     if session.mode == RecordingMode::Local {
-        return finish_local_session(app, session, auto_stopped).await;
+        return finish_local_session(app, session, cause).await;
     }
     {
         // agent_mode never starts anything else in Clipy Local.
@@ -909,11 +954,12 @@ async fn finish_session(app: &AppHandle, auto_stopped: bool) -> Result<serde_jso
 
 /// A Local take: stop the capture, hand the marks to local processing, and
 /// wait for the take to be processed into its AREC.
-async fn finish_local_session(
-    app: &AppHandle,
+async fn finish_local_session<R: Runtime>(
+    app: &AppHandle<R>,
     session: AgentSession,
-    auto_stopped: bool,
+    cause: &StopCause,
 ) -> Result<serde_json::Value> {
+    let auto_stopped = !matches!(cause, StopCause::Agent);
     let rec = app.state::<RecordingController>();
     let dir = crate::local::directory(app, &session.recording_id)?;
 
@@ -956,7 +1002,7 @@ async fn finish_local_session(
         }
         tokio::time::sleep(std::time::Duration::from_millis(250)).await;
     };
-    let result = local_stop_result(
+    let mut result = local_stop_result(
         &session.recording_id,
         &dir,
         crate::local::read_status(&dir).as_ref(),
@@ -964,6 +1010,9 @@ async fn finish_local_session(
         auto_stopped,
         metadata.bytes,
     );
+    if let StopCause::SourceEnded(reason) = cause {
+        result["sourceEnded"] = serde_json::Value::from(reason.as_str());
+    }
     if auto_stopped {
         *LAST_RESULT.lock() = Some(result.clone());
     }

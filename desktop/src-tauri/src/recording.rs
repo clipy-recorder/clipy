@@ -665,6 +665,16 @@ pub(crate) fn is_benign_stop_error(error: &anyhow::Error) -> bool {
         || crate::upload::is_upload_cancelled(error)
 }
 
+/// Moves a live take (recording or paused) to Stopping. `false` when there is
+/// none to stop, or another stop already claimed it.
+fn claim_stop(state: &mut RecordingStateDto) -> bool {
+    if state.phase != RecordingPhase::Recording && state.phase != RecordingPhase::Paused {
+        return false;
+    }
+    state.phase = RecordingPhase::Stopping;
+    true
+}
+
 impl RecordingController {
     pub fn new(api_base: String) -> Self {
         Self {
@@ -952,10 +962,22 @@ impl RecordingController {
             // leave it behind empty: the library never lists a folder with
             // no status, so nothing would ever clear it.
             let started = (|| {
-                #[cfg(unix)]
+                #[cfg(target_os = "macos")]
                 {
                     use std::os::unix::fs::PermissionsExt;
                     std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
+                }
+                // `restrict_recording_folders` above already tried; app data
+                // on vfat, exFAT or CIFS cannot hold Unix modes, and a take
+                // there must still start (with a warning in the log).
+                #[cfg(target_os = "linux")]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    if let Err(err) =
+                        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))
+                    {
+                        tracing::warn!(folder = %dir.display(), "could not make the take folder private: {err}");
+                    }
                 }
                 ensure_recording_disk_space(&dir)?;
                 crate::local::start(app, dir.clone(), true)
@@ -991,6 +1013,12 @@ impl RecordingController {
             }
             bail!("Recording countdown cancelled");
         }
+
+        // Before the first frame: nothing keeps a window out of a Linux
+        // capture, and a take with no countdown starts too soon for the
+        // pop-ups' own checks to notice it.
+        #[cfg(target_os = "linux")]
+        hide_private_windows_for_take(app);
 
         let capture_result = start_capture(
             app,
@@ -1077,24 +1105,29 @@ impl RecordingController {
         &self,
         app: &AppHandle<R>,
     ) -> Result<RecordingMetadata> {
+        // Checked and claimed under one lock: of two stops racing (the
+        // user's and a source-ended watcher's), the loser gets the benign
+        // `NoRecordingInProgress`, never a half-stopped take.
         {
-            let guard = self.state.lock();
-            if guard.phase != RecordingPhase::Recording && guard.phase != RecordingPhase::Paused {
+            let mut guard = self.state.lock();
+            if !claim_stop(&mut guard) {
                 return Err(NoRecordingInProgress.into());
             }
+            let dto = guard.clone();
+            drop(guard);
+            let _ = app.emit(EVENT_RECORDING_STATE_CHANGED, dto);
         }
         // Fold any open pause into the totals so the pump's shutdown fill
         // targets the correct (pause-excluded) timeline position.
         if let Some(active) = self.active.lock().as_ref() {
             active.pause.end_pause_for_stop();
         }
-        self.set_phase(app, RecordingPhase::Stopping, None);
 
-        let mut active = self
-            .active
-            .lock()
-            .take()
-            .ok_or_else(|| anyhow!("internal: no active recording"))?;
+        // Gone already: a cancel took the take after the phase check. That
+        // path resets the phase itself.
+        let Some(mut active) = self.active.lock().take() else {
+            return Err(NoRecordingInProgress.into());
+        };
 
         let started_at = active.started_at;
         let stopped_at = Instant::now();
@@ -7366,11 +7399,34 @@ async fn start_capture<R: Runtime>(
     };
     #[cfg(not(target_os = "linux"))]
     let capture_timeline = None;
-    let cursor_tracker = cursor_capture.map(|_| {
-        crate::cursor_track::CursorTracker::start_paused_aware_with_capture_timeline(
+    // A Linux display or region take moves with its display when the screen
+    // layout changes (`capture::linux::reanchor`). The tracker follows the
+    // origin the capture thread publishes, so the sidecar's
+    // `capture_timeline` maps the cursor onto the moved take.
+    #[cfg(target_os = "linux")]
+    let capture_follow = match (&capture_timeline, cursor_capture, screen.capture_origin()) {
+        (None, Some(initial), Some(origin)) => Some(crate::cursor_track::CaptureOriginConfig {
+            initial,
+            // Where the take's rectangle was when `initial` was taken.
+            start: (
+                initial.screen_x.unwrap_or(initial.x),
+                initial.screen_y.unwrap_or(initial.y),
+            ),
+            origin,
+        }),
+        _ => None,
+    };
+    #[cfg(not(target_os = "linux"))]
+    let capture_follow: Option<crate::cursor_track::CaptureOriginConfig> = None;
+    let cursor_tracker = cursor_capture.map(|_| match capture_follow {
+        Some(follow) => crate::cursor_track::CursorTracker::start_paused_aware_following_origin(
+            Arc::clone(&pause),
+            follow,
+        ),
+        None => crate::cursor_track::CursorTracker::start_paused_aware_with_capture_timeline(
             Arc::clone(&pause),
             capture_timeline,
-        )
+        ),
     });
 
     // `pause` is created above, before the pump task, so the pump holds a
@@ -7398,19 +7454,7 @@ async fn start_capture<R: Runtime>(
         );
     }
     #[cfg(target_os = "linux")]
-    {
-        let app = app.clone();
-        let recording_id = recording_id.clone();
-        let ended = screen.end_reason();
-        let camera = matches!(source, Some(CaptureSourceDto::Camera { .. }));
-        tokio::spawn(async move {
-            // Dropped unsent when the pump ends any other way.
-            if source_ended_rx.await.is_ok() {
-                let message = source_ended_message(ended.get(), camera);
-                stop_after_source_ended(&app, &recording_id, message).await;
-            }
-        });
-    }
+    let source_ended = screen.end_reason();
     let active = ActiveRecording {
         recording_id: recording_id.clone(),
         file_path: file_path.to_path_buf(),
@@ -7436,6 +7480,22 @@ async fn start_capture<R: Runtime>(
         win_loopback: loopback,
     };
     *active_slot.lock() = Some(active);
+    // Watched only once the take is stored, so a source that ends at once
+    // finds it (`source_ended_action` also waits while the phase is still
+    // Countdown).
+    #[cfg(target_os = "linux")]
+    {
+        let app = app.clone();
+        let recording_id = recording_id.clone();
+        let camera = matches!(source, Some(CaptureSourceDto::Camera { .. }));
+        tokio::spawn(async move {
+            // Dropped unsent when the pump ends any other way.
+            if source_ended_rx.await.is_ok() {
+                let message = source_ended_message(source_ended.get(), camera);
+                stop_after_source_ended(&app, &recording_id, message).await;
+            }
+        });
+    }
 
     // The take is running without the microphone the user asked for: say so
     // now, not only at Stop.
@@ -7480,6 +7540,10 @@ async fn start_capture<R: Runtime>(
             .unwrap_or((c.x as i32, c.y as i32));
         show_region_highlight(app, origin, c);
     }
+    // Placed once: when the region's display moves mid-take (the capture
+    // and the cursor sidecar follow it), the frame stays where the region
+    // was, and so does the Flare overlay below. Moving them would need the
+    // capture origin watched on the main thread for a rare layout change.
     #[cfg(target_os = "linux")]
     if let (Some(v), Some(CaptureSourceDto::Area { .. })) = (cursor_capture.as_ref(), source) {
         let origin = (
@@ -7539,6 +7603,51 @@ async fn start_capture<R: Runtime>(
     Ok(())
 }
 
+/// Hides the paste pop-up (dictated words) and the clipboard picker before a
+/// Linux take reads its first frame. Linux cannot keep a window out of the
+/// capture: the pop-up only notices a take on its 250 ms poll and the picker
+/// on the phase event, both too late for a take with no countdown (agent
+/// bridge, Talk Show, countdown 0). Done on the main thread, so the hide has
+/// happened when this returns, and the X connection is synced so the server
+/// has unmapped them before the capturer's first read.
+#[cfg(target_os = "linux")]
+fn hide_private_windows_for_take<R: Runtime>(app: &AppHandle<R>) {
+    // `paste_fallback::mac::LABEL` and `clipboard_history::LABEL`.
+    const PASTE_POP_UP: &str = "paste-fallback";
+    const CLIPBOARD_PICKER: &str = "clipboard";
+    let hidden = crate::commands::run_on_main_thread_result(app, "hide pop-ups for a take", |app| {
+        let visible = |label: &str| {
+            app.get_webview_window(label)
+                .is_some_and(|window| window.is_visible().unwrap_or(false))
+        };
+        // Their own hide paths (which also drop their state) take the app's
+        // real runtime; any other (tests) just hides the windows.
+        let wry = (&app as &dyn std::any::Any).downcast_ref::<AppHandle<tauri::Wry>>();
+        for label in [PASTE_POP_UP, CLIPBOARD_PICKER] {
+            if !visible(label) {
+                continue;
+            }
+            match (wry, label) {
+                (Some(wry), PASTE_POP_UP) => crate::paste_fallback::close_paste_fallback(wry.clone()),
+                (Some(wry), _) => crate::clipboard_history::hide_clipboard_history(wry.clone()),
+                (None, _) => {
+                    if let Some(window) = app.get_webview_window(label) {
+                        let _ = window.hide();
+                    }
+                }
+            }
+            tracing::info!(window = label, "hid a private window before the take's first frame");
+        }
+        if let Some(display) = gtk::gdk::Display::default() {
+            display.sync();
+        }
+        Ok(())
+    });
+    if let Err(err) = hidden {
+        tracing::warn!("could not hide the pop-ups before the take: {err}");
+    }
+}
+
 /// What to tell the user when a Linux take's source ended by itself: what
 /// the capture said, else the screen share (Wayland) or the camera.
 #[cfg(target_os = "linux")]
@@ -7559,8 +7668,9 @@ fn source_ended_message(reported: Option<String>, camera: bool) -> String {
 enum SourceEndedAction {
     /// Still live: stop it.
     Stop,
-    /// The phase flips to Recording just after `start_capture` returns;
-    /// a source that ended in that gap waits for it.
+    /// The phase flips to Recording just after `start_capture` returns,
+    /// and the take is stored just before; a source that ended in that gap
+    /// waits for both.
     Wait,
     /// Stopped, cancelled or replaced already: nothing to do, say nothing.
     Ignore,
@@ -7573,12 +7683,16 @@ fn source_ended_action(
     active_id: Option<&str>,
     take_id: &str,
 ) -> SourceEndedAction {
-    if state_id != Some(take_id) || active_id != Some(take_id) {
+    if state_id != Some(take_id) {
         return SourceEndedAction::Ignore;
     }
-    match phase {
-        RecordingPhase::Recording | RecordingPhase::Paused => SourceEndedAction::Stop,
-        RecordingPhase::Countdown => SourceEndedAction::Wait,
+    match (phase, active_id) {
+        // Still starting: the take may not be stored yet.
+        (RecordingPhase::Countdown, None) => SourceEndedAction::Wait,
+        (_, Some(active)) if active != take_id => SourceEndedAction::Ignore,
+        (_, None) => SourceEndedAction::Ignore,
+        (RecordingPhase::Recording | RecordingPhase::Paused, _) => SourceEndedAction::Stop,
+        (RecordingPhase::Countdown, _) => SourceEndedAction::Wait,
         _ => SourceEndedAction::Ignore,
     }
 }
@@ -7627,6 +7741,13 @@ async fn stop_after_source_ended<R: Runtime>(
             .title(crate::edition::APP_NAME)
             .body(&message)
             .show();
+    }
+    // An agent's take is stopped the way the agent's own `stop` does it, so
+    // its marks, title and description are kept and the agent is told the
+    // source ended (a plain `stop` here would clear its session unsaved and
+    // report `stopped_from_app`).
+    if crate::agent_bridge::stop_for_source_ended(app, recording_id.as_str(), &message).await {
+        return;
     }
     let Some(rec) = app.try_state::<RecordingController>() else {
         return;
@@ -11648,6 +11769,12 @@ mod source_ended_tests {
         assert_eq!(act(Paused, Some(id), Some(id)), SourceEndedAction::Stop);
         // `start_capture` has not returned to flip the phase yet.
         assert_eq!(act(Countdown, Some(id), Some(id)), SourceEndedAction::Wait);
+        // Nor stored the take yet.
+        assert_eq!(act(Countdown, Some(id), None), SourceEndedAction::Wait);
+        assert_eq!(
+            act(Countdown, Some(id), Some("take-0")),
+            SourceEndedAction::Ignore
+        );
         // Stop already running (it closed the source), or done.
         assert_eq!(act(Stopping, Some(id), None), SourceEndedAction::Ignore);
         assert_eq!(act(Idle, None, None), SourceEndedAction::Ignore);
@@ -11758,6 +11885,31 @@ mod private_folder_tests {
             .open(&path);
         assert!(reopened.is_err());
         std::fs::remove_file(path).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod stop_claim_tests {
+    use super::claim_stop;
+    use crate::types::{RecordingPhase, RecordingStateDto};
+
+    #[test]
+    fn only_the_first_of_two_stops_claims_the_take() {
+        for live in [RecordingPhase::Recording, RecordingPhase::Paused] {
+            let mut state = RecordingStateDto::idle();
+            state.phase = live;
+            assert!(claim_stop(&mut state));
+            assert_eq!(state.phase, RecordingPhase::Stopping);
+            // The losing stop: benign, and the phase stays Stopping.
+            assert!(!claim_stop(&mut state));
+            assert_eq!(state.phase, RecordingPhase::Stopping);
+        }
+        for idle in [RecordingPhase::Idle, RecordingPhase::Countdown] {
+            let mut state = RecordingStateDto::idle();
+            state.phase = idle;
+            assert!(!claim_stop(&mut state));
+            assert_eq!(state.phase, idle);
+        }
     }
 }
 
