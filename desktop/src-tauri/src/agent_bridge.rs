@@ -441,9 +441,17 @@ async fn run(app: AppHandle) -> Result<()> {
 #[cfg(unix)]
 fn bind_socket(data_dir: &Path) -> Result<(String, UnixListener)> {
     let socket_path = data_dir.join("agent-bridge.sock");
-    // Stale socket from a crashed previous instance blocks bind — remove it.
-    // (If another live instance holds it, bind() below fails and we disable
-    // the bridge for this instance rather than fighting over the socket.)
+    // A live instance answers on the socket: leave it the bridge and disable
+    // this instance's, rather than unlinking the socket out from under it.
+    // (The single-instance guard usually keeps a second instance from getting
+    // here, but on Linux it fails open without a session bus.)
+    if std::os::unix::net::UnixStream::connect(&socket_path).is_ok() {
+        anyhow::bail!(
+            "another Clipy instance already serves {}",
+            socket_path.display()
+        );
+    }
+    // A stale socket from a crashed previous instance blocks bind — remove it.
     let _ = std::fs::remove_file(&socket_path);
     let listener = UnixListener::bind(&socket_path).context("bind agent-bridge.sock")?;
     {
@@ -1064,6 +1072,28 @@ async fn ensure_consent(app: &AppHandle) -> Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_live_bridge_keeps_its_socket_and_a_stale_one_is_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket_path = dir.path().join("agent-bridge.sock");
+        let live = std::os::unix::net::UnixListener::bind(&socket_path).unwrap();
+
+        let err = bind_socket(dir.path()).expect_err("a live instance owns the socket");
+        assert!(format!("{err:#}").contains("another Clipy instance"), "{err:#}");
+        // The first instance still answers on its socket.
+        let _client = std::os::unix::net::UnixStream::connect(&socket_path)
+            .expect("the live bridge was not unlinked");
+        live.accept().expect("the live bridge still accepts");
+
+        // Once it is gone, the socket file it left behind is stale.
+        drop(live);
+        assert!(socket_path.exists());
+        let (address, _listener) = bind_socket(dir.path()).expect("a stale socket is replaced");
+        assert_eq!(address, socket_path.to_string_lossy());
+        std::os::unix::net::UnixStream::connect(&socket_path).expect("new bridge answers");
+    }
 
     #[test]
     fn a_window_start_says_how_the_window_is_recorded() {
