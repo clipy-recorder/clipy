@@ -4,6 +4,8 @@
  */
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { createInterface } from "node:readline";
+import { setTimeout as delay } from "node:timers/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -140,6 +142,74 @@ describe.skipIf(!enabled)("Linux capture on a virtual display", () => {
       expect(up).toMatchObject({ button: 1 });
       expect(up!.time_ms - down!.time_ms).toBeGreaterThanOrEqual(200);
       expect(result.interactions.at(-1)).toMatchObject({ kind: "move", x: 900, y: 500 });
+    }
+  });
+
+  it.skipIf(!hasXtst()).each([
+    { pausedMove: false, missingInfo: false },
+    { pausedMove: true, missingInfo: false },
+    { pausedMove: true, missingInfo: true },
+  ])("records window origins that locate each click on the recorded control (pause: $pausedMove, missing window info: $missingInfo)", async ({ pausedMove, missingInfo }) => {
+    const driver = spawn("python3", [fileURLToPath(new URL("./fixtures/moving-window.py", import.meta.url))], {
+      env: display.env(), stdio: ["pipe", "pipe", "inherit"],
+    });
+    const lines = createInterface({ input: driver.stdout })[Symbol.asyncIterator]();
+    const path = join(dir, "window.mp4");
+    let session: Awaited<ReturnType<typeof startCapture>> | undefined;
+    try {
+      const id = (await lines.next()).value;
+      expect(id).toMatch(/^0x[0-9a-f]+$/);
+      const env = display.env();
+      if (missingInfo) {
+        const bin = mkdtempSync(join(dir, "no-xwininfo-"));
+        writeFileSync(join(bin, "xwininfo"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+        env.PATH = bin + ":" + env.PATH;
+      }
+      session = await startCapture({ source: `window:${id}`, xDisplay: display.display, outPath: path, cursor: false }, { env });
+      for (const [x, size] of [[0, 200], [20, 200], [400, 240]]) {
+        if (pausedMove && x === 400) {
+          await session.pause();
+          driver.stdin.write(`${x} ${size} move\n`);
+          expect((await lines.next()).value).toBe("moved");
+          // Longer than the later click's offset into its resumed segment:
+          // wall-clock history would still use the previous origin at this click.
+          await delay(1500);
+          await session.resume();
+        }
+        driver.stdin.write(`${x} ${size}\n`);
+        expect((await lines.next()).value).toBe("released");
+        await delay(200); // let the pointer sampler observe the release before the next press
+      }
+      // Closing the window ends x11grab and the pointer sampler.
+      driver.stdin.end();
+      const timeout = AbortSignal.timeout(10_000);
+      await Promise.race([
+        session.ended,
+        new Promise<never>((_, reject) => timeout.addEventListener("abort", () => reject(new Error("window capture did not end")))),
+      ]);
+      const result = await session.stop();
+      if (missingInfo) expect(result.warnings.some(w => w.includes("initial window rectangle"))).toBe(true);
+      const downs = result.interactions.filter(e => e.kind === "down");
+      expect(downs.map(e => [e.x, e.y])).toEqual([[40, 40], [60, 40], [440, 40]]);
+      expect(result.geometry).toMatchObject({ width: 200, height: 200, output_width: 200, output_height: 200 });
+      const frames = JSON.parse(execFileSync("ffprobe", ["-v", "error", "-select_streams", "v:0",
+        "-show_entries", "frame=width,height", "-of", "json", path], { encoding: "utf8" })).frames as { width: number; height: number }[];
+      expect(new Set(frames.map(f => `${f.width}x${f.height}`))).toEqual(new Set(["200x200"]));
+      for (const click of downs) {
+        const { time_ms } = click;
+        const viewport = result.captureTimeline?.filter(rect => rect.time_ms <= time_ms).at(-1) ?? result.geometry!;
+        const x = click.x! - viewport.x;
+        const y = click.y! - viewport.y;
+        expect([x, y]).toEqual([40, 40]);
+        const frame = execFileSync("ffmpeg", ["-v", "error", "-ss", String(time_ms / 1000), "-i", path,
+          "-frames:v", "1", "-pix_fmt", "gray", "-f", "rawvideo", "pipe:1"]);
+        expect(frame.length).toBe(200 * 200);
+        expect(frame[y * 200 + x]).toBeGreaterThan(240);
+        expect(frame[10 * 200 + 10]).toBeLessThan(15);
+      }
+    } finally {
+      driver.kill();
+      await session?.abort();
     }
   });
 
