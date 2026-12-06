@@ -348,12 +348,14 @@ pub struct TimedWord {
 /// Closing quotes and brackets that may follow a sentence end, and the
 /// sentence ends themselves: the same sets as `SENTENCE_END` in
 /// packages/transcribe/src/chunking.ts (ASCII, curly and CJK quotes, the
-/// ellipsis and the full-width marks).
+/// ellipsis, full-width marks, and Indic/Arabic/Armenian/Ethiopic/Myanmar/Khmer
+/// sentence-ending punctuation).
 const SENTENCE_CLOSERS: [char; 10] = [
     '"', '\'', '\u{2019}', '\u{201D}', ')', ']', '}', '\u{300D}', '\u{300F}', '\u{FF09}',
 ];
-const SENTENCE_ENDS: [char; 7] = [
-    '.', '!', '?', '\u{2026}', '\u{3002}', '\u{FF01}', '\u{FF1F}',
+const SENTENCE_ENDS: [char; 16] = [
+    '.', '!', '?', '\u{2026}', '\u{3002}', '\u{FF01}', '\u{FF1F}', '\u{0964}', '\u{0965}',
+    '\u{061F}', '\u{06D4}', '\u{0589}', '\u{1362}', '\u{1367}', '\u{104B}', '\u{17D4}',
 ];
 
 fn ends_sentence(s: &str) -> bool {
@@ -996,6 +998,15 @@ mod tests {
             "「終わり。」",
             "『終わり。』",
             "（終わり。）",
+            "ठीक है\u{0964}",
+            "नमस्ते\u{0965}",
+            "كيف حالك\u{061F}",
+            "ٹھیک ہے\u{06D4}",
+            "Ավարտ\u{0589}",
+            "ተፈጸመ\u{1362}",
+            "እንዴት\u{1367}",
+            "ပြီးပြီ\u{104B}",
+            "ចប់\u{17D4}",
         ];
         let missed: Vec<&str> = ends
             .into_iter()

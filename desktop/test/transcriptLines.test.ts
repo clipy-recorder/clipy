@@ -60,4 +60,20 @@ describe("groupTranscriptLines", () => {
     expect(groupTranscriptLines([segment(10, 20, " ")])).toEqual([]);
     expect(groupTranscriptLines([segment(500, 490, " Hi ")])).toEqual([segment(500, 500, "Hi")]);
   });
+
+  it.each([
+    "ठीक है\u0964",
+    "नमस्ते\u0965",
+    "كيف حالك\u061F",
+    "ٹھیک ہے\u06D4",
+    "Ավարտ\u0589",
+    "ተፈጸመ\u1362",
+    "እንዴት\u1367",
+    "ပြီးပြီ\u104B",
+    "ចប់\u17D4",
+  ])("breaks viewer lines after non-Latin sentence ending %s", (text) => {
+    expect(
+      groupTranscriptLines([segment(0, 100, text), segment(120, 250, "Next")]),
+    ).toEqual([segment(0, 100, text), segment(120, 250, "Next")]);
+  });
 });
