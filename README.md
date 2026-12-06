@@ -52,6 +52,25 @@
 	It is the quickest way to get a feel for Clipy. Record a bug, share the link, and see how your team and your AI agent act on it. Free to start.
 </p>
 
+## Table of contents
+
+- [Give your AI agent eyes in 30 seconds](#give-your-ai-agent-eyes-in-30-seconds)
+- [How it works](#how-it-works)
+- [What Clipy is](#what-clipy-is)
+- [Why Clipy](#why-clipy)
+- [Get Clipy](#get-clipy)
+- [Record with the Clipy app](#record-with-the-clipy-app)
+- [Try Clipy and help shape it](#try-clipy-and-help-shape-it)
+- [Self-hosting](#self-hosting)
+  - [Deployment options](#deployment-options)
+  - [Build the desktop app](#build-the-desktop-app)
+- [Drive it from an agent](#drive-it-from-an-agent)
+- [Try the moment planner](#try-the-moment-planner)
+- [What is in this repository](#what-is-in-this-repository)
+- [Where your data goes](#where-your-data-goes)
+- [Contribute](#contribute)
+- [License](#license)
+  
 ## Give your AI agent eyes in 30 seconds
 
 In Claude Code:
