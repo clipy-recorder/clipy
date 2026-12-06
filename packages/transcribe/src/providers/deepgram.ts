@@ -14,6 +14,7 @@ const Word = z
   .object({ start: z.number(), end: z.number(), word: z.string(), punctuated_word: z.string().optional(), speaker: SpeakerId })
   .passthrough();
 const Answer = z.object({
+  metadata: z.object({ duration: z.number().optional(), request_id: z.string().optional() }).passthrough().nullish(),
   results: z
     .object({
       utterances: z
@@ -38,6 +39,68 @@ const Answer = z.object({
 function spacingTranscript(transcript: string | undefined, words: TimedWord[]): string | undefined {
   const text = transcript?.trim();
   return text && text !== words.map((w) => w.text).join(" ") ? text : undefined;
+}
+
+export interface DeepgramWord {
+  start: number;
+  end: number;
+  /** punctuated_word when Deepgram sent one, else the bare word. */
+  text: string;
+  speaker?: string | number | null;
+}
+
+export interface DeepgramListenResult {
+  words: DeepgramWord[];
+  utterances: DeepgramWord[];
+  language?: string;
+  /** Audio duration Deepgram reports, in seconds (what pre-recorded usage is counted on). */
+  durationSec?: number;
+  requestId?: string;
+}
+
+export interface DeepgramListenRequest {
+  apiKey: string;
+  body: Uint8Array<ArrayBuffer>;
+  contentType: string;
+  /** Query parameters. Repeat a key (keyterm) by passing an array. */
+  params: Record<string, string | string[]>;
+  baseUrl?: string;
+  signal?: AbortSignal;
+}
+
+/**
+ * One pre-recorded `/v1/listen` call with caller-chosen params and body,
+ * parsed into words, utterances and metadata. For callers that build their
+ * own segments (Clipy's hosted worker); errors are ProviderError as usual.
+ */
+export async function deepgramListen(req: DeepgramListenRequest): Promise<DeepgramListenResult> {
+  const provider = "deepgram";
+  const query = new URLSearchParams();
+  for (const [key, value] of Object.entries(req.params)) {
+    for (const v of Array.isArray(value) ? value : [value]) query.append(key, v);
+  }
+  const url = `${joinUrl(req.baseUrl || DEEPGRAM_BASE_URL, "v1/listen")}?${query}`;
+  const raw = await requestJson(
+    provider,
+    url,
+    { method: "POST", headers: { Authorization: `Token ${req.apiKey}`, "Content-Type": req.contentType }, body: req.body },
+    req.signal,
+  );
+  return parseDeepgramAnswer(raw);
+}
+
+/** Parse a pre-recorded `/v1/listen` answer already read as JSON. Throws ProviderError on a bad shape. */
+export function parseDeepgramAnswer(raw: unknown): DeepgramListenResult {
+  const parsed = Answer.safeParse(raw);
+  if (!parsed.success) throw new ProviderError("deepgram", 200, "unexpected answer shape");
+  const channel = parsed.data.results.channels?.[0];
+  return {
+    words: (channel?.alternatives?.[0]?.words ?? []).map((w) => ({ start: w.start, end: w.end, text: w.punctuated_word ?? w.word, speaker: w.speaker })),
+    utterances: (parsed.data.results.utterances ?? []).map((u) => ({ start: u.start, end: u.end, text: u.transcript, speaker: u.speaker })),
+    language: channel?.detected_language ?? undefined,
+    durationSec: parsed.data.metadata?.duration,
+    requestId: parsed.data.metadata?.request_id,
+  };
 }
 
 export async function transcribeDeepgram(

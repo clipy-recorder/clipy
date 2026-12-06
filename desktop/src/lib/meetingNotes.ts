@@ -27,13 +27,13 @@ export type NotesBlock =
 
 /** The same list markers as `bullet` in notes.rs: "- ", "* ", "• ", "1. ". */
 function bulletText(line: string): string | null {
-  const match = /^(?:[-*•] |\d+\. )(.*)$/s.exec(line.trimStart());
+  const match = /^(?:[-*•] |\d+\. )([\s\S]*)$/.exec(line.trimStart());
   return match ? match[1].trim() : null;
 }
 
 /** The same checkboxes as `strip_checkbox` in notes.rs. */
 function withoutCheckbox(text: string): string {
-  const match = /^\[[ xX]\] (.*)$/s.exec(text);
+  const match = /^\[[ xX]\] ([\s\S]*)$/.exec(text);
   return match ? match[1].trim() : text;
 }
 

@@ -90,7 +90,8 @@ async function bodyBytes(url: string, init: RequestInit): Promise<{ bytes: Uint8
   if (body === undefined || body === null) return null;
   if (body instanceof Uint8Array) return { bytes: body, contentType: null };
   if (typeof body === "string") return { bytes: Buffer.from(body, "utf8"), contentType: "text/plain;charset=UTF-8" };
-  const r = new Request(url, { method: init.method ?? "POST", body, duplex: "half" });
+  // duplex is a Node fetch option missing from the DOM RequestInit type.
+  const r = new Request(url, { method: init.method ?? "POST", body, duplex: "half" } as RequestInit);
   return { bytes: new Uint8Array(await r.arrayBuffer()), contentType: r.headers.get("content-type") };
 }
 
