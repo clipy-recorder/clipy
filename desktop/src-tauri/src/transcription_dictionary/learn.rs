@@ -634,7 +634,8 @@ pub fn learn_now(entries: &[Entry], dismissed: &[String], pairs: &[Pair]) -> (Ve
 
 /// Undo: the dictionary without what `learned` added. A spelling is taken
 /// off its word; a word that was new is removed once it has no spellings
-/// left. Anything else the user changed since is kept.
+/// left and its canonical spelling is unchanged. Anything else the user
+/// changed since is kept.
 pub fn unlearn(entries: &[Entry], learned: &[Learned]) -> Vec<Entry> {
     let mut out = entries.to_vec();
     // Every spelling first, then the new words: one paste can add two
@@ -652,8 +653,9 @@ pub fn unlearn(entries: &[Entry], learned: &[Learned]) -> Vec<Entry> {
         }
     }
     for item in learned.iter().filter(|item| item.new_entry) {
-        let word = item.word.to_lowercase();
-        out.retain(|e| e.word.to_lowercase() != word || !e.sounds_like.is_empty());
+        // Canonical casing controls the correction output. A different spelling
+        // is a user change, even when it identifies the same word ignoring case.
+        out.retain(|e| e.word != item.word || !e.sounds_like.is_empty());
     }
     out
 }
@@ -1109,6 +1111,35 @@ mod tests {
         // Any order gives the same result.
         let reversed: Vec<_> = learned.iter().rev().cloned().collect();
         assert!(unlearn(&after, &reversed).is_empty());
+    }
+
+    #[test]
+    fn unlearn_preserves_the_word_spelling_the_user_changed_since() {
+        let (after, learned) = learn_now(&[], &[], &[pair("github", "GitHub")]);
+        assert_eq!(after, vec![entry("GitHub", &[])]);
+        assert!(
+            unlearn(&after, &learned).is_empty(),
+            "ordinary Undo still removes its addition"
+        );
+        let edited = rules::clean(vec![entry("GITHUB", &[])]).unwrap();
+        let undone = unlearn(&edited, &learned);
+        assert_eq!(
+            undone, edited,
+            "Undo must retain the user's new canonical spelling"
+        );
+        assert_eq!(fixes(&undone, "github").as_deref(), Some("GITHUB"));
+    }
+
+    #[test]
+    fn unlearn_removes_its_alias_but_keeps_a_changed_canonical_spelling() {
+        let (_, learned) = learn_now(&[], &[], &[pair("clippy", "Clipy")]);
+        for aliases in [vec!["CLIPPY"], vec!["CLIPPY", "klippy"]] {
+            let edited = rules::clean(vec![entry("CLIPY", &aliases)]).unwrap();
+            let undone = unlearn(&edited, &learned);
+            let remaining: Vec<_> = aliases.into_iter().filter(|a| *a != "CLIPPY").collect();
+            assert_eq!(undone, vec![entry("CLIPY", &remaining)]);
+            assert_eq!(fixes(&undone, "clipy").as_deref(), Some("CLIPY"));
+        }
     }
 
     #[test]
