@@ -57,7 +57,8 @@
       "dictateFailed": "Clipy no pudo convertir este dictado en texto, así que no se pegó nada.",
       "dictateInterrupted": "El dictado se detuvo porque empezó una grabación. No se pegó nada.",
       "dictateNeedsModelWindows": "Dictar convierte tus palabras en texto en este PC. Descarga el modelo de transcripción en Ajustes de Clipy, Transcripción y vuelve a mantener pulsada la tecla.",
-      "talkCopiedOnlyWindows": "Copiado. Pulsa Ctrl+V para pegar."
+      "talkCopiedOnlyWindows": "Copiado. Pulsa Ctrl+V para pegar.",
+      "dictateNeedsModelLinux": "Dictar convierte tus palabras en texto en este equipo. Descarga un modelo de transcripción en Ajustes de Clipy, Transcripción y vuelve a mantener pulsada la tecla."
     },
     "windowTitles": {
       "whatsNew": "Novedades de Clipy",
@@ -115,7 +116,30 @@
       "dictationMicUnavailable": "No se pudo abrir el micrófono. Revisa el micrófono elegido en los ajustes de grabación de Clipy y el acceso al Micrófono en Ajustes del Sistema, Privacidad y seguridad.",
       "talkKeyInUse": "Esa tecla ya la usa el otro tipo de grabación (Opción incluye Opción derecha). Elige otra tecla o quítala allí primero.",
       "dictationMicUnavailableWindows": "No se pudo abrir el micrófono. Revisa el micrófono elegido en los ajustes de grabación de Clipy y que el acceso al micrófono esté activado en Configuración de Windows, Privacidad y seguridad, Micrófono.",
-      "talkKeyUnsupportedWindows": "Usa una sola tecla: Ctrl, Ctrl derecha, Mayús derecha o F1 a F20. Las letras se escribirían mientras las mantienes, Alt abre el menú de la app al soltarla y la tecla de Windows es para atajos de Windows como Win+H."
+      "talkKeyUnsupportedWindows": "Usa una sola tecla: Ctrl, Ctrl derecha, Mayús derecha o F1 a F20. Las letras se escribirían mientras las mantienes, Alt abre el menú de la app al soltarla y la tecla de Windows es para atajos de Windows como Win+H.",
+      "waylandNoPortalLinux": "Clipy graba Wayland a través del portal para compartir pantalla del escritorio, y esta sesión no tiene ninguno. Instala xdg-desktop-portal y el backend de tu escritorio (xdg-desktop-portal-gnome, -kde, -wlr o -hyprland) y vuelve a iniciar sesión, o elige una sesión “X11” o “Xorg” en la pantalla de inicio de sesión.",
+      "x11NoDisplayLinux": "Clipy no pudo conectarse a tu pantalla X11, así que no puede grabar la pantalla. Abre Clipy desde tu sesión de escritorio (DISPLAY debe estar definido) e inténtalo de nuevo.",
+      "waylandPickWindowLinux": "En Wayland, las ventanas se eligen en el cuadro de diálogo del sistema. Elige “Elegir en el cuadro de diálogo del sistema” y luego selecciona la ventana allí.",
+      "waylandNoAreaLinux": "Grabar una parte de la pantalla aún no está disponible en Wayland. Graba una pantalla o una ventana en su lugar.",
+      "displayDisconnectedLinux": "La pantalla que se estaba grabando se desconectó, así que la grabación se detuvo. Todo hasta ese momento queda guardado.",
+      "x11ServerGoneLinux": "Clipy perdió la conexión con la pantalla X11, así que la grabación se detuvo. Todo hasta ese momento queda guardado.",
+      "screenShareEndedLinux": "Se dejó de compartir la pantalla desde el escritorio, así que la grabación se detuvo. Todo hasta ese momento queda guardado.",
+      "cameraEndedLinux": "La cámara dejó de enviar imágenes, así que la grabación se detuvo. Todo hasta ese momento queda guardado.",
+      "portalNoPictureLinux": "El portal para compartir pantalla se inició, pero no envió ninguna imagen.",
+      "screenShareCancelledLinux": "Se canceló el uso compartido de la pantalla en el cuadro de diálogo del sistema.",
+      "portalMissingLinux": "Este escritorio Wayland no tiene un portal para compartir pantalla. Instala xdg-desktop-portal y el backend de tu escritorio (xdg-desktop-portal-gnome, -kde, -wlr o -hyprland) y luego cierra sesión y vuelve a iniciarla.",
+      "portalNoWindowLinux": "El portal para compartir pantalla de este escritorio no puede compartir una sola ventana. Graba toda la pantalla en su lugar.",
+      "portalNoScreenLinux": "El portal para compartir pantalla de este escritorio no puede compartir una pantalla.",
+      "sharedSourceGoneLinux": "La pantalla o ventana compartida ya no está disponible (se cerró, se desconectó o se dejó de compartir desde el escritorio).",
+      "x11DisplayUnsetLinux": "Esta es una sesión X11, pero DISPLAY no está definido, así que no hay ninguna pantalla que grabar. Abre Clipy desde tu sesión de escritorio, no desde una terminal o un servicio.",
+      "noGraphicalSessionLinux": "No se encontró ninguna sesión gráfica (no están definidos ni WAYLAND_DISPLAY ni DISPLAY). Abre Clipy desde dentro de tu sesión de escritorio.",
+      "cameraPermissionLinux": "Clipy no puede abrir la cámara. Asegúrate de que tu usuario pueda usar dispositivos de video (en la mayoría de los sistemas, el grupo “video”) e inténtalo de nuevo.",
+      "cameraBusyLinux": "Otra app está usando la cámara. Ciérrala en esa app e inténtalo de nuevo.",
+      "talkKeyUnsupportedLinux": "Usa una sola tecla: Ctrl, Ctrl derecha, Mayús derecha o F1 a F20. Las letras se escribirían mientras las mantienes, Alt abre el menú de la app al soltarla y la tecla Super es para los atajos de tu escritorio.",
+      "dictationMicUnavailableLinux": "No se pudo abrir el micrófono. Revisa el micrófono elegido en los ajustes de grabación de Clipy y que no esté silenciado en la configuración de sonido."
+    },
+    "sources": {
+      "chooseInSystemDialogLinux": "Elegir en el cuadro de diálogo del sistema"
     }
   },
   "app": {

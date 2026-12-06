@@ -597,12 +597,8 @@ fn linux_supported() -> bool {
 #[cfg_attr(not(any(target_os = "windows", target_os = "linux")), allow(dead_code))]
 fn unsupported_key_message() -> String {
     if cfg!(target_os = "linux") {
-        // No catalog entry for Linux yet; Windows' names the Windows key
-        // and Win+H.
-        "Use one key on its own: Ctrl, Right Ctrl, Right Shift or F1 to F20. Letter keys would \
-         type while held, Alt opens the app's menu when you let go, and the Super key belongs to \
-         your desktop's shortcuts."
-            .to_string()
+        // Windows' names the Windows key and Win+H.
+        crate::i18n::t("errors.talkKeyUnsupportedLinux")
     } else {
         crate::i18n::t("errors.talkKeyUnsupportedWindows")
     }
@@ -911,12 +907,10 @@ fn needs_model_message() -> String {
     crate::i18n::t("notifications.dictateNeedsModelWindows")
 }
 
-/// Linux: no catalog entry yet; Windows' says "this PC".
+/// Linux: Windows' says "this PC".
 #[cfg(target_os = "linux")]
 fn needs_model_message() -> String {
-    "Dictate turns your words into text on this computer. Download a transcription model in \
-     Clipy Settings, Transcription, then hold the key again."
-        .to_string()
+    crate::i18n::t("notifications.dictateNeedsModelLinux")
 }
 
 /// Records the take, pastes it and offers Copy when the paste may not have

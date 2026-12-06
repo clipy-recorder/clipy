@@ -688,9 +688,11 @@ fn open_error(url: &str, err: ffmpeg::Error) -> String {
     tracing::warn!("camera open failed: {err}");
     match err {
         ffmpeg::Error::Other { errno } if errno == libc::EACCES || errno == libc::EPERM => {
-            CAMERA_PERMISSION.to_string()
+            crate::i18n::localize_message(CAMERA_PERMISSION)
         }
-        ffmpeg::Error::Other { errno } if errno == libc::EBUSY => CAMERA_BUSY.to_string(),
+        ffmpeg::Error::Other { errno } if errno == libc::EBUSY => {
+            crate::i18n::localize_message(CAMERA_BUSY)
+        }
         ffmpeg::Error::Other { errno } if errno == libc::ENOENT || errno == libc::ENODEV => {
             CAMERA_UNAVAILABLE.to_string()
         }

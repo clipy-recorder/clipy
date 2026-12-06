@@ -57,7 +57,8 @@
       "dictateFailed": "Clipy 无法把这段听写转成文字，所以没有粘贴任何内容。",
       "dictateInterrupted": "因为开始了录制，听写已停止。没有粘贴任何内容。",
       "dictateNeedsModelWindows": "听写会在这台电脑上把你说的话转成文字。请在 Clipy 设置的转录中下载转录模型，然后再按住按键。",
-      "talkCopiedOnlyWindows": "已复制。按 Ctrl+V 粘贴。"
+      "talkCopiedOnlyWindows": "已复制。按 Ctrl+V 粘贴。",
+      "dictateNeedsModelLinux": "听写会在这台电脑上把你说的话转成文字。请在 Clipy 设置的转录中下载转录模型，然后再按住按键。"
     },
     "windowTitles": {
       "whatsNew": "Clipy 新功能",
@@ -115,7 +116,30 @@
       "dictationMicUnavailable": "无法打开麦克风。请检查 Clipy 录制设置中选择的麦克风，以及系统设置的隐私与安全性中的麦克风权限。",
       "talkKeyInUse": "这个按键已被另一种录制使用（Option 也包含右 Option）。请换一个按键，或先在那里清除它。",
       "dictationMicUnavailableWindows": "无法打开麦克风。请检查 Clipy 录制设置中选择的麦克风，并确认 Windows 设置的隐私和安全性、麦克风中已开启麦克风访问。",
-      "talkKeyUnsupportedWindows": "请单独使用一个按键：Ctrl、右 Ctrl、右 Shift 或 F1 到 F20。按住字母键会输入文字，松开 Alt 会打开应用的菜单，而 Windows 键属于 Win+H 等 Windows 快捷键。"
+      "talkKeyUnsupportedWindows": "请单独使用一个按键：Ctrl、右 Ctrl、右 Shift 或 F1 到 F20。按住字母键会输入文字，松开 Alt 会打开应用的菜单，而 Windows 键属于 Win+H 等 Windows 快捷键。",
+      "waylandNoPortalLinux": "Clipy 通过桌面的屏幕共享门户录制 Wayland，而当前会话没有该门户。请安装 xdg-desktop-portal 以及适用于你桌面的后端（xdg-desktop-portal-gnome、-kde、-wlr 或 -hyprland）并重新登录，或在登录界面选择“X11”或“Xorg”会话。",
+      "x11NoDisplayLinux": "Clipy 无法连接到你的 X11 显示器，因此无法录制屏幕。请从你的桌面会话中启动 Clipy（必须设置 DISPLAY），然后重试。",
+      "waylandPickWindowLinux": "在 Wayland 上，窗口需要在系统对话框中选择。请选择“在系统对话框中选择”，然后在那里选取窗口。",
+      "waylandNoAreaLinux": "Wayland 上暂不支持录制屏幕的一部分。请改为录制一个屏幕或窗口。",
+      "displayDisconnectedLinux": "正在录制的显示器已断开连接，因此录制已停止。在此之前的所有内容都已保存。",
+      "x11ServerGoneLinux": "Clipy 与 X11 显示器的连接已断开，因此录制已停止。在此之前的所有内容都已保存。",
+      "screenShareEndedLinux": "屏幕共享已从桌面停止，因此录制已停止。在此之前的所有内容都已保存。",
+      "cameraEndedLinux": "摄像头已停止发送画面，因此录制已停止。在此之前的所有内容都已保存。",
+      "portalNoPictureLinux": "屏幕共享门户已启动，但没有发送任何画面。",
+      "screenShareCancelledLinux": "屏幕共享已在系统对话框中取消。",
+      "portalMissingLinux": "此 Wayland 桌面没有屏幕共享门户。请安装 xdg-desktop-portal 以及适用于你桌面的后端（xdg-desktop-portal-gnome、-kde、-wlr 或 -hyprland），然后注销并重新登录。",
+      "portalNoWindowLinux": "此桌面的屏幕共享门户无法共享单个窗口。请改为录制整个屏幕。",
+      "portalNoScreenLinux": "此桌面的屏幕共享门户无法共享屏幕。",
+      "sharedSourceGoneLinux": "共享的屏幕或窗口已不可用（已关闭、已拔出，或已从桌面停止共享）。",
+      "x11DisplayUnsetLinux": "这是 X11 会话，但未设置 DISPLAY，因此没有可录制的屏幕。请从你的桌面会话中启动 Clipy，而不是从终端或服务中启动。",
+      "noGraphicalSessionLinux": "未找到图形会话（WAYLAND_DISPLAY 和 DISPLAY 均未设置）。请在你的桌面会话中启动 Clipy。",
+      "cameraPermissionLinux": "Clipy 无法打开摄像头。请确认你的用户可以使用视频设备（在大多数系统上为“video”组），然后重试。",
+      "cameraBusyLinux": "摄像头正被另一个应用使用。请在该应用中关闭摄像头，然后重试。",
+      "talkKeyUnsupportedLinux": "请单独使用一个按键：Ctrl、右 Ctrl、右 Shift 或 F1 到 F20。按住字母键会输入文字，松开 Alt 会打开应用的菜单，而 Super 键属于你桌面的快捷键。",
+      "dictationMicUnavailableLinux": "无法打开麦克风。请检查 Clipy 录制设置中选择的麦克风，并确认它未在声音设置中静音。"
+    },
+    "sources": {
+      "chooseInSystemDialogLinux": "在系统对话框中选择"
     }
   },
   "app": {

@@ -60,7 +60,8 @@
       "talkCopiedOnlyWindows": "Copied. Press Ctrl+V to paste.",
       "talkCopiedWhileRecording": "Copied. Press Ctrl+V to paste. Your words are not shown on screen while you record, and are kept in Clipy, Transcribe.",
       "talkKeptWhileRecording": "Your words are not shown on screen while you record. They are kept in Clipy, Transcribe.",
-      "clipboardClosedWhileRecording": "Clipboard history stays closed while you record, so what you copied stays out of the recording."
+      "clipboardClosedWhileRecording": "Clipboard history stays closed while you record, so what you copied stays out of the recording.",
+      "dictateNeedsModelLinux": "Dictate turns your words into text on this computer. Download a transcription model in Clipy Settings, Transcription, then hold the key again."
     },
     "windowTitles": {
       "dictation": "Clipy dictation",
@@ -118,7 +119,30 @@
       "dictationMicUnavailable": "The microphone could not be opened. Check the microphone chosen in Clipy's recording settings and Microphone access in System Settings, Privacy & Security.",
       "talkKeyInUse": "That key is already used by the other kind of take (Option covers Right Option too). Pick another key, or clear it there first.",
       "dictationMicUnavailableWindows": "The microphone could not be opened. Check the microphone chosen in Clipy's recording settings, and that microphone access is on in Windows Settings, Privacy & security, Microphone.",
-      "talkKeyUnsupportedWindows": "Use one key on its own: Ctrl, Right Ctrl, Right Shift or F1 to F20. Letter keys would type while held, Alt opens the app's menu when you let go, and the Windows key belongs to Windows shortcuts such as Win+H."
+      "talkKeyUnsupportedWindows": "Use one key on its own: Ctrl, Right Ctrl, Right Shift or F1 to F20. Letter keys would type while held, Alt opens the app's menu when you let go, and the Windows key belongs to Windows shortcuts such as Win+H.",
+      "waylandNoPortalLinux": "Clipy records Wayland through the desktop's screen-sharing portal, and this session has none. Install xdg-desktop-portal and the backend for your desktop (xdg-desktop-portal-gnome, -kde, -wlr or -hyprland) and log in again, or choose an \"X11\" or \"Xorg\" session on the login screen.",
+      "x11NoDisplayLinux": "Clipy could not reach your X11 display, so it cannot record the screen. Start Clipy from your desktop session (DISPLAY must be set), then try again.",
+      "waylandPickWindowLinux": "On Wayland, windows are picked in the system dialog. Choose \"Choose in the system dialog\", then pick the window there.",
+      "waylandNoAreaLinux": "Recording part of the screen isn't available on Wayland yet. Record a screen or a window instead.",
+      "displayDisconnectedLinux": "The display being recorded was disconnected, so the recording stopped. Everything up to that moment is saved.",
+      "x11ServerGoneLinux": "Clipy lost its connection to the X11 display, so the recording stopped. Everything up to that moment is saved.",
+      "screenShareEndedLinux": "Screen sharing was stopped from the desktop, so the recording stopped. Everything up to that moment is saved.",
+      "cameraEndedLinux": "The camera stopped sending pictures, so the recording stopped. Everything up to that moment is saved.",
+      "portalNoPictureLinux": "The screen-sharing portal started but sent no picture.",
+      "screenShareCancelledLinux": "Screen sharing was cancelled in the system dialog.",
+      "portalMissingLinux": "This Wayland desktop has no screen-sharing portal. Install xdg-desktop-portal and the backend for your desktop (xdg-desktop-portal-gnome, -kde, -wlr or -hyprland), then log out and back in.",
+      "portalNoWindowLinux": "This desktop's screen-sharing portal can't share a single window. Record the whole screen instead.",
+      "portalNoScreenLinux": "This desktop's screen-sharing portal can't share a screen.",
+      "sharedSourceGoneLinux": "The shared screen or window went away (closed, unplugged or sharing stopped from the desktop).",
+      "x11DisplayUnsetLinux": "This is an X11 session but DISPLAY is not set, so there is no screen to record. Start Clipy from your desktop session rather than a terminal or service.",
+      "noGraphicalSessionLinux": "No graphical session found (neither WAYLAND_DISPLAY nor DISPLAY is set). Start Clipy from inside your desktop session.",
+      "cameraPermissionLinux": "Clipy can't open the camera. Make sure your user can use video devices (on most systems, the \"video\" group), then try again.",
+      "cameraBusyLinux": "The camera is in use by another app. Close it there, then try again.",
+      "talkKeyUnsupportedLinux": "Use one key on its own: Ctrl, Right Ctrl, Right Shift or F1 to F20. Letter keys would type while held, Alt opens the app's menu when you let go, and the Super key belongs to your desktop's shortcuts.",
+      "dictationMicUnavailableLinux": "The microphone could not be opened. Check the microphone chosen in Clipy's recording settings, and that it is not muted in your sound settings."
+    },
+    "sources": {
+      "chooseInSystemDialogLinux": "Choose in the system dialog"
     }
   },
   "app": {

@@ -316,7 +316,7 @@ fn wayland_sources() -> CaptureSourcesDto {
     CaptureSourcesDto {
         displays: vec![crate::types::DisplayInfoDto {
             id: WAYLAND_PORTAL_DISPLAY_ID,
-            name: "Choose in the system dialog".into(),
+            name: crate::i18n::t("sources.chooseInSystemDialogLinux"),
             x: 0.0,
             y: 0.0,
             // Not known until the user picks; a common size keeps layouts sane.
@@ -2951,6 +2951,23 @@ mod tests {
             ),
             None
         );
+    }
+
+    /// The start error and the source-ended notice show these through
+    /// `i18n::localize_message`, which only translates a sentence that is a
+    /// `native.errors` value word for word.
+    #[test]
+    fn failure_sentences_have_a_catalog_code() {
+        for sentence in [
+            super::WAYLAND_NO_PORTAL,
+            super::NO_DISPLAY,
+            super::DISPLAY_DISCONNECTED,
+            super::X_SERVER_GONE,
+            super::SCREEN_SHARE_ENDED,
+            super::CAMERA_ENDED,
+        ] {
+            assert!(crate::i18n::has_error_code(sentence), "{sentence}");
+        }
     }
 
     #[test]

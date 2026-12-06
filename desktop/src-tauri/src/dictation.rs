@@ -1040,13 +1040,10 @@ mod win {
         crate::i18n::t("errors.dictationMicUnavailableWindows")
     }
 
-    /// No catalog entry for Linux yet; the Windows one points at Windows
-    /// Settings.
+    /// The Windows one points at Windows Settings.
     #[cfg(target_os = "linux")]
     fn mic_unavailable_message() -> String {
-        "The microphone could not be opened. Check the microphone chosen in Clipy's recording \
-         settings, and that it is not muted in your sound settings."
-            .to_string()
+        crate::i18n::t("errors.dictationMicUnavailableLinux")
     }
 
     fn pump(

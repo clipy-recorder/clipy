@@ -566,6 +566,11 @@ struct Pacer {
     keep_last: bool,
     frames: SyncSender<WaylandFrame>,
     dropped: Arc<AtomicU64>,
+    /// `pending` is a frame the full channel turned away. It stays until it
+    /// is sent or a newer frame replaces it (then it counts as dropped): a
+    /// compositor stops sending frames once the screen is still, so the
+    /// last picture must not be lost to a moment of back-pressure.
+    held_back: bool,
     sent: u64,
     disconnected: bool,
 }
@@ -585,14 +590,24 @@ impl Pacer {
             keep_last,
             frames,
             dropped,
+            held_back: false,
             sent: 0,
             disconnected: false,
         }
     }
 
     fn offer(&mut self, frame: WaylandFrame, now: Instant) {
-        self.pending = Some(frame);
+        if self.pending.replace(frame).is_some() && std::mem::take(&mut self.held_back) {
+            self.count_drop();
+        }
         self.tick(now);
+    }
+
+    fn count_drop(&self) {
+        let dropped = self.dropped.fetch_add(1, Ordering::Relaxed) + 1;
+        if dropped.is_power_of_two() {
+            tracing::debug!(dropped, "Wayland capture consumer is behind; frame dropped");
+        }
     }
 
     /// A buffer with a pointer position and no pixels.
@@ -612,6 +627,7 @@ impl Pacer {
     /// A geometry change makes the held frames the wrong size.
     fn reset(&mut self) {
         self.pending = None;
+        self.held_back = false;
         self.last = None;
     }
 
@@ -634,12 +650,15 @@ impl Pacer {
             self.last = Some(frame.clone());
         }
         match self.frames.try_send(frame) {
-            Ok(()) => self.sent += 1,
-            Err(TrySendError::Full(_)) => {
-                let dropped = self.dropped.fetch_add(1, Ordering::Relaxed) + 1;
-                if dropped.is_power_of_two() {
-                    tracing::debug!(dropped, "Wayland capture consumer is behind; frame dropped");
-                }
+            Ok(()) => {
+                self.sent += 1;
+                self.held_back = false;
+            }
+            // Keep it for the next tick (the timer retries while nothing
+            // newer arrives).
+            Err(TrySendError::Full(frame)) => {
+                self.pending = Some(frame);
+                self.held_back = true;
             }
             Err(TrySendError::Disconnected(_)) => self.disconnected = true,
         }
@@ -1617,10 +1636,37 @@ mod tests {
         for i in 0..3u64 {
             pacer.offer(test_frame(i, None), t0 + Duration::from_millis(i * 10));
         }
-        assert_eq!(dropped.load(Ordering::Relaxed), 2);
+        // Frame 0 went out; frame 1 was held back, then replaced by frame 2.
+        assert_eq!(dropped.load(Ordering::Relaxed), 1);
         drop(rx);
         pacer.offer(test_frame(50, None), t0 + Duration::from_millis(50));
         assert!(pacer.disconnected);
+    }
+
+    #[test]
+    fn portal_failure_sentences_have_a_catalog_code() {
+        for sentence in [
+            super::NO_PORTAL.to_string(),
+            super::WaylandCaptureError::Cancelled.to_string(),
+        ] {
+            assert!(crate::i18n::has_error_code(&sentence), "{sentence}");
+        }
+    }
+
+    #[test]
+    fn pacer_keeps_the_newest_frame_while_the_channel_is_full() {
+        let dropped = Arc::new(AtomicU64::new(0));
+        let (tx, rx) = mpsc::sync_channel(1);
+        let mut pacer = Pacer::new(1000, false, tx, dropped.clone());
+        let t0 = Instant::now();
+        pacer.offer(test_frame(0, None), t0);
+        // The last change before the screen goes still meets a full channel.
+        pacer.offer(test_frame(1, None), t0 + Duration::from_millis(10));
+        assert_eq!(rx.try_recv().unwrap().pts, Duration::from_millis(0));
+        // No new frame comes; the timer's next tick delivers the held one.
+        pacer.tick(t0 + Duration::from_millis(20));
+        assert_eq!(rx.try_recv().unwrap().pts, Duration::from_millis(1));
+        assert_eq!(dropped.load(Ordering::Relaxed), 0);
     }
 
     #[test]

@@ -57,7 +57,8 @@
       "dictateFailed": "Clipy はこの音声入力を文字にできなかったため、何も貼り付けませんでした。",
       "dictateInterrupted": "録画が始まったため音声入力を停止しました。何も貼り付けていません。",
       "dictateNeedsModelWindows": "音声入力はこの PC 上で話した言葉を文字にします。Clipy の設定の文字起こしで文字起こしモデルをダウンロードしてから、もう一度キーを押し続けてください。",
-      "talkCopiedOnlyWindows": "コピーしました。Ctrl+V で貼り付けてください。"
+      "talkCopiedOnlyWindows": "コピーしました。Ctrl+V で貼り付けてください。",
+      "dictateNeedsModelLinux": "音声入力はこのコンピューター上で話した言葉を文字にします。Clipy の設定の文字起こしで文字起こしモデルをダウンロードしてから、もう一度キーを押し続けてください。"
     },
     "windowTitles": {
       "whatsNew": "Clipy の新機能",
@@ -115,7 +116,30 @@
       "dictationMicUnavailable": "マイクを開けませんでした。Clipy の録画設定で選んだマイクと、システム設定のプライバシーとセキュリティにあるマイクへのアクセスを確認してください。",
       "talkKeyInUse": "そのキーはもう一方の録り方で使われています(Option には右 Option も含まれます)。別のキーを選ぶか、先にそちらで解除してください。",
       "dictationMicUnavailableWindows": "マイクを開けませんでした。Clipy の録画設定で選んだマイクと、Windows の設定のプライバシーとセキュリティ、マイクでアクセスがオンになっているかを確認してください。",
-      "talkKeyUnsupportedWindows": "キーを1つだけ使ってください: Ctrl、右 Ctrl、右 Shift、または F1 から F20。文字キーは押している間に入力されてしまい、Alt は離すとアプリのメニューが開き、Windows キーは Win+H などの Windows のショートカットに使われます。"
+      "talkKeyUnsupportedWindows": "キーを1つだけ使ってください: Ctrl、右 Ctrl、右 Shift、または F1 から F20。文字キーは押している間に入力されてしまい、Alt は離すとアプリのメニューが開き、Windows キーは Win+H などの Windows のショートカットに使われます。",
+      "waylandNoPortalLinux": "Clipy はデスクトップの画面共有ポータルを通じて Wayland を録画しますが、このセッションにはポータルがありません。xdg-desktop-portal とお使いのデスクトップ用のバックエンド（xdg-desktop-portal-gnome、-kde、-wlr、または -hyprland）をインストールしてログインし直すか、ログイン画面で「X11」または「Xorg」セッションを選んでください。",
+      "x11NoDisplayLinux": "Clipy が X11 ディスプレイに接続できなかったため、画面を録画できません。デスクトップ セッションから Clipy を起動して（DISPLAY が設定されている必要があります）、もう一度お試しください。",
+      "waylandPickWindowLinux": "Wayland では、ウィンドウはシステムのダイアログで選びます。「システムのダイアログで選択」を選んでから、そこでウィンドウを選んでください。",
+      "waylandNoAreaLinux": "Wayland では、画面の一部の録画にはまだ対応していません。代わりに画面かウィンドウを録画してください。",
+      "displayDisconnectedLinux": "録画中のディスプレイが切断されたため、録画を停止しました。その時点までの内容はすべて保存されています。",
+      "x11ServerGoneLinux": "Clipy と X11 ディスプレイの接続が切れたため、録画を停止しました。その時点までの内容はすべて保存されています。",
+      "screenShareEndedLinux": "デスクトップから画面共有が停止されたため、録画を停止しました。その時点までの内容はすべて保存されています。",
+      "cameraEndedLinux": "カメラから映像が送られなくなったため、録画を停止しました。その時点までの内容はすべて保存されています。",
+      "portalNoPictureLinux": "画面共有ポータルは起動しましたが、映像が送られてきませんでした。",
+      "screenShareCancelledLinux": "システムのダイアログで画面共有がキャンセルされました。",
+      "portalMissingLinux": "この Wayland デスクトップには画面共有ポータルがありません。xdg-desktop-portal とお使いのデスクトップ用のバックエンド（xdg-desktop-portal-gnome、-kde、-wlr、または -hyprland）をインストールしてから、ログアウトしてログインし直してください。",
+      "portalNoWindowLinux": "このデスクトップの画面共有ポータルは、単一のウィンドウを共有できません。代わりに画面全体を録画してください。",
+      "portalNoScreenLinux": "このデスクトップの画面共有ポータルは、画面を共有できません。",
+      "sharedSourceGoneLinux": "共有中の画面またはウィンドウが使えなくなりました（閉じられた、取り外された、またはデスクトップから共有が停止された）。",
+      "x11DisplayUnsetLinux": "X11 セッションですが DISPLAY が設定されていないため、録画できる画面がありません。ターミナルやサービスからではなく、デスクトップ セッションから Clipy を起動してください。",
+      "noGraphicalSessionLinux": "グラフィカル セッションが見つかりません（WAYLAND_DISPLAY も DISPLAY も設定されていません）。デスクトップ セッション内から Clipy を起動してください。",
+      "cameraPermissionLinux": "Clipy がカメラを開けません。お使いのユーザーがビデオ デバイスを使用できること（ほとんどのシステムでは「video」グループ）を確認してから、もう一度お試しください。",
+      "cameraBusyLinux": "カメラは別のアプリで使用中です。そのアプリでカメラを閉じてから、もう一度お試しください。",
+      "talkKeyUnsupportedLinux": "キーを1つだけ使ってください: Ctrl、右 Ctrl、右 Shift、または F1 から F20。文字キーは押している間に入力されてしまい、Alt は離すとアプリのメニューが開き、Super キーはデスクトップのショートカットに使われます。",
+      "dictationMicUnavailableLinux": "マイクを開けませんでした。Clipy の録画設定で選んだマイクと、サウンド設定でミュートになっていないかを確認してください。"
+    },
+    "sources": {
+      "chooseInSystemDialogLinux": "システムのダイアログで選択"
     }
   },
   "app": {

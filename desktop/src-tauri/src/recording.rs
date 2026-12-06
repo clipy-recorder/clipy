@@ -7725,9 +7725,12 @@ async fn stop_after_source_ended<R: Runtime>(
         }
     }
     tracing::warn!(recording_id = %recording_id, "the recorded source ended; stopping the take: {message}");
+    // The person reads it in their language; an agent below gets the English
+    // sentence, which is stable.
+    let shown = crate::i18n::localize_message(&message);
     let _ = app.emit(
         EVENT_RECORDING_AUDIO_WARNING,
-        serde_json::json!({ "message": message }),
+        serde_json::json!({ "message": shown }),
     );
     {
         use tauri_plugin_notification::NotificationExt;
@@ -7735,7 +7738,7 @@ async fn stop_after_source_ended<R: Runtime>(
             .notification()
             .builder()
             .title(crate::edition::APP_NAME)
-            .body(&message)
+            .body(&shown)
             .show();
     }
     // An agent's take is stopped the way the agent's own `stop` does it, so

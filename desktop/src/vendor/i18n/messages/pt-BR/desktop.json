@@ -57,7 +57,8 @@
       "dictateFailed": "O Clipy não conseguiu transformar este ditado em texto, então nada foi colado.",
       "dictateInterrupted": "O ditado parou porque uma gravação começou. Nada foi colado.",
       "dictateNeedsModelWindows": "O Ditado transforma suas palavras em texto neste PC. Baixe o modelo de transcrição em Configurações do Clipy, Transcrição e segure a tecla de novo.",
-      "talkCopiedOnlyWindows": "Copiado. Pressione Ctrl+V para colar."
+      "talkCopiedOnlyWindows": "Copiado. Pressione Ctrl+V para colar.",
+      "dictateNeedsModelLinux": "O Ditado transforma suas palavras em texto neste computador. Baixe um modelo de transcrição em Configurações do Clipy, Transcrição e segure a tecla de novo."
     },
     "windowTitles": {
       "whatsNew": "Novidades do Clipy",
@@ -115,7 +116,30 @@
       "dictationMicUnavailable": "Não foi possível abrir o microfone. Confira o microfone escolhido nas configurações de gravação do Clipy e o acesso ao Microfone em Ajustes do Sistema, Privacidade e Segurança.",
       "talkKeyInUse": "Essa tecla já é usada pelo outro tipo de gravação (Option inclui o Option direito). Escolha outra tecla ou remova-a lá primeiro.",
       "dictationMicUnavailableWindows": "Não foi possível abrir o microfone. Confira o microfone escolhido nas configurações de gravação do Clipy e se o acesso ao microfone está ativado em Configurações do Windows, Privacidade e segurança, Microfone.",
-      "talkKeyUnsupportedWindows": "Use uma tecla sozinha: Ctrl, Ctrl direito, Shift direito ou F1 a F20. Letras seriam digitadas enquanto você segura, o Alt abre o menu do app quando você solta, e a tecla do Windows pertence a atalhos do Windows como Win+H."
+      "talkKeyUnsupportedWindows": "Use uma tecla sozinha: Ctrl, Ctrl direito, Shift direito ou F1 a F20. Letras seriam digitadas enquanto você segura, o Alt abre o menu do app quando você solta, e a tecla do Windows pertence a atalhos do Windows como Win+H.",
+      "waylandNoPortalLinux": "O Clipy grava o Wayland pelo portal de compartilhamento de tela da área de trabalho, e esta sessão não tem nenhum. Instale o xdg-desktop-portal e o backend da sua área de trabalho (xdg-desktop-portal-gnome, -kde, -wlr ou -hyprland) e entre de novo, ou escolha uma sessão “X11” ou “Xorg” na tela de login.",
+      "x11NoDisplayLinux": "O Clipy não conseguiu acessar a sua tela do X11, então não pode gravar a tela. Inicie o Clipy pela sua sessão da área de trabalho (DISPLAY precisa estar definido) e tente de novo.",
+      "waylandPickWindowLinux": "No Wayland, as janelas são escolhidas na caixa de diálogo do sistema. Escolha “Escolher na caixa de diálogo do sistema” e depois selecione a janela lá.",
+      "waylandNoAreaLinux": "Gravar parte da tela ainda não está disponível no Wayland. Grave uma tela ou uma janela em vez disso.",
+      "displayDisconnectedLinux": "A tela que estava sendo gravada foi desconectada, então a gravação parou. Tudo até esse momento está salvo.",
+      "x11ServerGoneLinux": "O Clipy perdeu a conexão com a tela do X11, então a gravação parou. Tudo até esse momento está salvo.",
+      "screenShareEndedLinux": "O compartilhamento de tela foi interrompido pela área de trabalho, então a gravação parou. Tudo até esse momento está salvo.",
+      "cameraEndedLinux": "A câmera parou de enviar imagens, então a gravação parou. Tudo até esse momento está salvo.",
+      "portalNoPictureLinux": "O portal de compartilhamento de tela foi iniciado, mas não enviou nenhuma imagem.",
+      "screenShareCancelledLinux": "O compartilhamento de tela foi cancelado na caixa de diálogo do sistema.",
+      "portalMissingLinux": "Esta área de trabalho Wayland não tem um portal de compartilhamento de tela. Instale o xdg-desktop-portal e o backend da sua área de trabalho (xdg-desktop-portal-gnome, -kde, -wlr ou -hyprland), depois saia da sessão e entre de novo.",
+      "portalNoWindowLinux": "O portal de compartilhamento de tela desta área de trabalho não consegue compartilhar uma única janela. Grave a tela inteira em vez disso.",
+      "portalNoScreenLinux": "O portal de compartilhamento de tela desta área de trabalho não consegue compartilhar uma tela.",
+      "sharedSourceGoneLinux": "A tela ou janela compartilhada deixou de estar disponível (foi fechada, desconectada ou o compartilhamento foi interrompido pela área de trabalho).",
+      "x11DisplayUnsetLinux": "Esta é uma sessão X11, mas DISPLAY não está definido, então não há tela para gravar. Inicie o Clipy pela sua sessão da área de trabalho, e não por um terminal ou serviço.",
+      "noGraphicalSessionLinux": "Nenhuma sessão gráfica encontrada (nem WAYLAND_DISPLAY nem DISPLAY está definido). Inicie o Clipy de dentro da sua sessão da área de trabalho.",
+      "cameraPermissionLinux": "O Clipy não consegue abrir a câmera. Confirme que o seu usuário pode usar dispositivos de vídeo (na maioria dos sistemas, o grupo “video”) e tente de novo.",
+      "cameraBusyLinux": "A câmera está sendo usada por outro app. Feche-a nesse app e tente de novo.",
+      "talkKeyUnsupportedLinux": "Use uma tecla sozinha: Ctrl, Ctrl direito, Shift direito ou F1 a F20. Letras seriam digitadas enquanto você segura, o Alt abre o menu do app quando você solta, e a tecla Super pertence aos atalhos da sua área de trabalho.",
+      "dictationMicUnavailableLinux": "Não foi possível abrir o microfone. Confira o microfone escolhido nas configurações de gravação do Clipy e se ele não está mudo nas configurações de som."
+    },
+    "sources": {
+      "chooseInSystemDialogLinux": "Escolher na caixa de diálogo do sistema"
     }
   },
   "app": {
