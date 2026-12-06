@@ -10,7 +10,7 @@
 //! else in the sidecar (cursor shapes, source metadata, render positions) is
 //! never copied, so it cannot reach a provider.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use clipy_local_moments::{
     CaptureGeometry, CaptureSample, ClickElement, Input, InteractionEvent, KeycodeDialect, Plan,
@@ -254,7 +254,7 @@ fn classify(events: &[InteractionEvent]) -> Classes {
     let mut classes = Classes::default();
     // Presses waiting for their release, per key code or button.
     let mut open: HashMap<(bool, Option<u32>), VecDeque<Press>> = HashMap::new();
-    let mut held = 0u32;
+    let mut held_controls: HashSet<u32> = HashSet::new();
     for (i, event) in events.iter().enumerate() {
         let kind = event.kind.as_str();
         let is_key = kind.starts_with("key_");
@@ -262,18 +262,40 @@ fn classify(events: &[InteractionEvent]) -> Classes {
         // Both are whole numbers in range (see `integer_in`).
         let id = (is_key, code.map(|c| c as u32));
         match kind {
-            "move" if held > 0 => classes.held_moves.push(i),
+            "move" if !held_controls.is_empty() => classes.held_moves.push(i),
             "move" => classes.moves.push(i),
             "scroll" => classes.scrolls.push(i),
             "key_down" | "key_up" if code.is_some_and(is_control) => {
-                held = if kind == "key_down" { held + 1 } else { 0 };
+                if let Some(c) = code.map(|c| c as u32) {
+                    if kind == "key_down" {
+                        held_controls.insert(c);
+                    } else {
+                        held_controls.remove(&c);
+                    }
+                }
                 classes.gestures.push(vec![i]);
             }
-            "key_down" if held > 0 && code.is_some_and(|c| !is_modifier(c)) => {
+            "key_down" if !held_controls.is_empty() && code.is_some_and(|c| !is_modifier(c)) => {
                 classes.gestures.push(vec![i]);
-                open.entry(id).or_default().push_back(Press::Chord);
+                let pending = open.entry(id).or_default();
+                if pending.is_empty() {
+                    pending.push_back(Press::Chord);
+                }
             }
             "key_down" => {
+                if code.is_some() {
+                    match open.get(&id).and_then(VecDeque::front).copied() {
+                        Some(Press::Chord) => {
+                            classes.gestures.push(vec![i]);
+                            continue;
+                        }
+                        Some(Press::Typing(unit)) => {
+                            classes.typing[unit].push(i);
+                            continue;
+                        }
+                        _ => {}
+                    }
+                }
                 open.entry(id)
                     .or_default()
                     .push_back(Press::Typing(classes.typing.len()));
@@ -311,17 +333,22 @@ fn evenly<T: Clone>(items: &[T], count: usize) -> Vec<T> {
 
 /// Whole units, spread across the recording, holding at most `room` events.
 fn sample_units(units: &[Unit], room: usize) -> Vec<usize> {
-    if units.iter().map(Vec::len).sum::<usize>() <= room {
-        return units.concat();
+    let eligible: Vec<&Unit> = units.iter().filter(|u| u.len() <= room).collect();
+    if eligible.is_empty() {
+        return Vec::new();
     }
-    let mut count = units.len().min(room);
+    if eligible.iter().map(|u| u.len()).sum::<usize>() <= room {
+        return eligible.into_iter().flatten().copied().collect();
+    }
+    let mut count = eligible.len().min(room);
     loop {
-        let chosen = evenly(units, count).concat();
-        if chosen.len() <= room {
-            return chosen;
+        let chosen = evenly(&eligible, count);
+        let total: usize = chosen.iter().map(|u| u.len()).sum();
+        if total <= room {
+            return chosen.into_iter().flatten().copied().collect();
         }
-        // Over by n events: units hold at most two, so drop at least n / 2.
-        count -= (chosen.len() - room).div_ceil(2).min(count);
+        let max_len = chosen.iter().map(|u| u.len()).max().unwrap_or(1).max(1);
+        count -= (total - room).div_ceil(max_len).min(count);
     }
 }
 
@@ -579,6 +606,65 @@ mod tests {
                 .count()
         };
         assert_eq!((codes(59.0), codes(8.0)), (2, 2));
+    }
+
+    #[test]
+    fn chords_survive_when_one_of_two_held_control_keys_is_released() {
+        let mut events = Vec::new();
+        for i in 0..6000 {
+            key(&mut events, i as f64 * 100.0, 0);
+        }
+        // Hold left Control (59) and right Control (62), release left Control, then press a chord.
+        events.push(json!({"kind":"key_down","time_ms":601_000.0,"key_code":59}));
+        events.push(json!({"kind":"key_down","time_ms":601_050.0,"key_code":62}));
+        events.push(json!({"kind":"key_up","time_ms":601_100.0,"key_code":59}));
+        key(&mut events, 601_200.0, 40);
+        events.push(json!({"kind":"key_up","time_ms":601_400.0,"key_code":62}));
+
+        let input = provider_input(&[], &sidecar(events), 700_000);
+        let chord_count = input
+            .interactions
+            .iter()
+            .filter(|e| e.key_code == Some(40.0))
+            .count();
+        assert_eq!(chord_count, 2);
+    }
+
+    #[test]
+    fn auto_repeated_chords_and_keys_keep_later_plain_presses_paired() {
+        let mut events = Vec::new();
+        // Auto-repeated chord followed by a later plain press of the same key.
+        events.push(json!({"kind":"key_down","time_ms":10.0,"key_code":59}));
+        events.push(json!({"kind":"key_down","time_ms":20.0,"key_code":40}));
+        events.push(json!({"kind":"key_down","time_ms":30.0,"key_code":40}));
+        events.push(json!({"kind":"key_up","time_ms":40.0,"key_code":40}));
+        events.push(json!({"kind":"key_up","time_ms":50.0,"key_code":59}));
+        events.push(json!({"kind":"key_down","time_ms":60.0,"key_code":40}));
+        events.push(json!({"kind":"key_up","time_ms":70.0,"key_code":40}));
+        // Auto-repeated plain key hold followed by another plain press of the same key.
+        events.push(json!({"kind":"key_down","time_ms":80.0,"key_code":41}));
+        events.push(json!({"kind":"key_down","time_ms":90.0,"key_code":41}));
+        events.push(json!({"kind":"key_up","time_ms":100.0,"key_code":41}));
+        events.push(json!({"kind":"key_down","time_ms":110.0,"key_code":41}));
+        events.push(json!({"kind":"key_up","time_ms":120.0,"key_code":41}));
+
+        let parsed = rules_input(&[], &sidecar(events), 1_000).interactions;
+        let classes = classify(&parsed);
+        assert_eq!(
+            classes.typing,
+            vec![vec![5, 6], vec![7, 8, 9], vec![10, 11]]
+        );
+        assert_eq!(
+            classes.gestures,
+            vec![vec![0], vec![1], vec![2], vec![3], vec![4]]
+        );
+    }
+
+    #[test]
+    fn sample_units_keeps_fitting_pairs_when_a_long_hold_exceeds_room() {
+        let units = vec![vec![0, 1], vec![2, 3], (4..14).collect()];
+        assert_eq!(sample_units(&units, 4), vec![0, 1, 2, 3]);
+        assert_eq!(sample_units(&[vec![0, 1, 2], vec![3, 4]], 2), vec![3, 4]);
     }
 
     #[test]

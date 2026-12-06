@@ -84,13 +84,18 @@ interface EdgeEvent {
 
 /** Whole units (a press and its release), spread evenly, holding at most `room` events. */
 function sampleUnits(units: number[][], room: number): number[] {
+  const eligible = units.filter((u) => u.length <= room);
+  if (eligible.length === 0) return [];
   const size = (list: number[][]) => list.reduce((n, u) => n + u.length, 0);
-  if (size(units) <= room) return units.flat();
-  let count = Math.min(units.length, room);
-  let chosen = evenly(units.map((_u, k) => k), count).map((k) => units[k]);
-  while (size(chosen) > room && count > 0) {
-    count = Math.max(0, count - Math.ceil((size(chosen) - room) / 2));
-    chosen = evenly(units.map((_u, k) => k), count).map((k) => units[k]);
+  if (size(eligible) <= room) return eligible.flat();
+  let count = Math.min(eligible.length, room);
+  let chosen = evenly(eligible.map((_u, k) => k), count).map((k) => eligible[k]);
+  let total = size(chosen);
+  while (total > room && count > 0) {
+    const maxLen = chosen.reduce((m, u) => Math.max(m, u.length), 1);
+    count = Math.max(0, count - Math.ceil((total - room) / maxLen));
+    chosen = evenly(eligible.map((_u, k) => k), count).map((k) => eligible[k]);
+    total = size(chosen);
   }
   return chosen.flat();
 }

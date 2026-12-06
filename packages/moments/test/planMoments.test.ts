@@ -688,12 +688,27 @@ it("keeps an auto-repeated plain key and its release together when thinning", ()
   ];
 
   expect(boundInteractions(events, 3)).toEqual(events.slice(0, 3));
+  // Budget 2 cannot hold the 3-event auto-repeated hold, so it keeps the 2-event pair that fits.
+  expect(boundInteractions(events, 2)).toEqual(events.slice(3, 5));
   for (let limit = 1; limit < events.length; limit++) {
     const kept = new Set(boundInteractions(events, limit));
     expect(kept.has(events[0])).toBe(kept.has(events[1]));
     expect(kept.has(events[1])).toBe(kept.has(events[2]));
     expect(kept.has(events[3])).toBe(kept.has(events[4]));
   }
+});
+
+it("keeps fitting pairs when a long auto-repeated hold exceeds the remaining budget", () => {
+  const events: LocalMomentInput["interactions"] = [
+    { kind: "key_down", time_ms: 0, key_code: 1 },
+    { kind: "key_up", time_ms: 1, key_code: 1 },
+    { kind: "key_down", time_ms: 2, key_code: 2 },
+    { kind: "key_up", time_ms: 3, key_code: 2 },
+    ...Array.from({ length: 9 }, (_, i) => ({ kind: "key_down" as const, time_ms: 4 + i, key_code: 3 })),
+    { kind: "key_up", time_ms: 13, key_code: 3 },
+  ];
+
+  expect(boundInteractions(events, 4)).toEqual(events.slice(0, 4));
 });
 
 describe("Control chords when the edges are thinned", () => {
