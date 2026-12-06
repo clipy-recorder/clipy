@@ -5,9 +5,9 @@
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { buildFfmpegArgs } from "../src/ffmpegArgs.js";
 import { checkCapture, listSources, startCapture, startVirtualDisplay } from "../src/index.js";
 import { findExecutable } from "../src/proc.js";
@@ -34,6 +34,14 @@ function ffprobe(path: string): { codec: string; pixFmt: string; width: number; 
 /** Decode every frame: proves the file is playable, not just parseable. */
 function decodes(path: string): boolean {
   return spawnSync("ffmpeg", ["-v", "error", "-xerror", "-i", path, "-f", "null", "-"], { encoding: "utf8" }).status === 0;
+}
+function crashRecorder(out: string): void {
+  const r = spawnSync("pkill", ["-TERM", "-f", `ffmpeg.*${basename(out)}`]);
+  if (r.status !== 0) throw new Error(`no ffmpeg was recording ${out}`);
+}
+
+function stoppedEarly(warnings: string[]): boolean {
+  return warnings.some((w) => w.startsWith("ffmpeg stopped early"));
 }
 
 /** Moves the pointer and clicks on the display, through XTest (libXtst). */
@@ -254,6 +262,56 @@ describe.skipIf(!enabled)("Linux capture on a virtual display", () => {
     expect(result.durationMs).toBeLessThan(2600);
     expect(decodes(out)).toBe(true);
   });
+  it("reports an early stop when stop() follows ended in the same millisecond", async () => {
+    const out = join(dir, "same-ms-crash.mp4");
+    const session = await startCapture({ outPath: out, xDisplay: display.display, fps: 30 });
+    await new Promise((r) => setTimeout(r, 2000));
+
+    const now = Date.now();
+    vi.spyOn(Date, "now").mockReturnValue(now);
+    try {
+      crashRecorder(out);
+      await session.ended;
+      const result = await session.stop();
+
+      expect(stoppedEarly(result.warnings)).toBe(true);
+      expect(decodes(out)).toBe(true);
+    } finally {
+      vi.restoreAllMocks();
+    }
+  }, 30000);
+
+  it("does not resume after the recorder dies and pause() is called", async () => {
+    const out = join(dir, "crash-paused.mp4");
+    const session = await startCapture({ outPath: out, xDisplay: display.display, fps: 30 });
+    await new Promise((r) => setTimeout(r, 2000));
+
+    crashRecorder(out);
+    await session.ended;
+    await session.pause();
+
+    await expect(session.resume()).rejects.toThrow(/stopped by itself/);
+
+    const result = await session.stop();
+    expect(stoppedEarly(result.warnings)).toBe(true);
+    expect(decodes(out)).toBe(true);
+  }, 30000);
+
+  it("does not resume after maxSeconds has been reached and pause() is called", async () => {
+    const out = join(dir, "limit-paused.mp4");
+    const session = await startCapture({ outPath: out, xDisplay: display.display, maxSeconds: 2 });
+
+    await session.ended;
+    await session.pause();
+
+    await expect(session.resume()).rejects.toThrow(/stopped by itself/);
+
+    const result = await session.stop();
+    expect(result.warnings).toEqual([]);
+    expect(result.durationMs).toBeGreaterThan(1500);
+    expect(result.durationMs).toBeLessThan(2600);
+    expect(decodes(out)).toBe(true);
+  }, 30000);
 
   it("keeps a recording that reaches maxSeconds during startup", async () => {
     const out = join(dir, "short-limited.mp4");
