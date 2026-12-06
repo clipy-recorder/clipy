@@ -193,15 +193,21 @@ fn toggle_recording_from_hotkey(app: tauri::AppHandle) {
 /// Elsewhere the tray menu's record entry is the way in. The portal may ask
 /// the user to confirm, and the user may pick another key in the desktop's
 /// settings; either way presses arrive here. Runs on its own thread for the
-/// app's lifetime, holding the binding.
+/// app's lifetime, holding the binding, and binds again with the new key when
+/// Settings changes the hotkey (`rebind_wayland_portal_hotkey`).
 #[cfg(target_os = "linux")]
 fn spawn_wayland_portal_hotkey(app: tauri::AppHandle, accelerator: String) {
     use crate::capture::linux_global_shortcuts::{
         global_shortcuts_available, PortalShortcut, ShortcutEvent,
     };
+    use std::sync::mpsc::RecvTimeoutError;
     if crate::capture::linux::backend() != crate::capture::linux::Backend::Wayland {
         return;
     }
+    let (rebind_tx, rebind_rx) = std::sync::mpsc::channel::<String>();
+    *WAYLAND_PORTAL_REBIND
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(rebind_tx);
     let spawned = std::thread::Builder::new()
         .name("clipy-portal-hotkey".into())
         .spawn(move || {
@@ -209,26 +215,67 @@ fn spawn_wayland_portal_hotkey(app: tauri::AppHandle, accelerator: String) {
                 tracing::info!("no GlobalShortcuts portal: record from the tray menu");
                 return;
             }
-            let bound = PortalShortcut::bind(
-                "toggle-recording",
-                "Start or stop a recording",
-                &accelerator,
-            );
-            let (_binding, events) = match bound {
-                Ok(bound) => bound,
-                Err(err) => {
-                    tracing::warn!("portal hotkey not bound: {err}");
-                    return;
-                }
-            };
-            for event in events {
-                if event == ShortcutEvent::Activated {
-                    toggle_recording_from_hotkey(app.clone());
+            let mut accelerator = accelerator;
+            loop {
+                let bound = PortalShortcut::bind(
+                    "toggle-recording",
+                    "Start or stop a recording",
+                    &accelerator,
+                );
+                // Until the binding ends or Settings picks another key.
+                let next = match bound {
+                    Ok((binding, events)) => loop {
+                        match events.recv_timeout(std::time::Duration::from_millis(250)) {
+                            Ok(ShortcutEvent::Activated) => {
+                                toggle_recording_from_hotkey(app.clone())
+                            }
+                            Ok(ShortcutEvent::Deactivated) | Err(RecvTimeoutError::Timeout) => {}
+                            Err(RecvTimeoutError::Disconnected) => {
+                                tracing::warn!("portal hotkey session ended");
+                                drop(binding);
+                                break rebind_rx.recv().ok();
+                            }
+                        }
+                        let newest = rebind_rx.try_iter().last();
+                        if newest.as_ref().is_some_and(|key| *key != accelerator) {
+                            // Close this session before opening the next.
+                            drop(binding);
+                            break newest;
+                        }
+                    },
+                    Err(err) => {
+                        tracing::warn!("portal hotkey not bound: {err}");
+                        rebind_rx.recv().ok()
+                    }
+                };
+                match next {
+                    Some(key) => accelerator = key,
+                    None => return,
                 }
             }
         });
     if let Err(err) = spawned {
         tracing::warn!("portal hotkey thread: {err}");
+    }
+}
+
+/// Where Settings sends a new record hotkey for the Wayland portal binding;
+/// `None` off Wayland.
+#[cfg(target_os = "linux")]
+static WAYLAND_PORTAL_REBIND: std::sync::Mutex<Option<std::sync::mpsc::Sender<String>>> =
+    std::sync::Mutex::new(None);
+
+/// Binds the Wayland portal hotkey again with `accelerator`, after Settings
+/// changed it. The desktop may keep a key the user chose in its own settings;
+/// the new key is only its suggestion, as at the first bind.
+#[cfg(target_os = "linux")]
+pub(crate) fn rebind_wayland_portal_hotkey(accelerator: &str) {
+    if let Some(tx) = WAYLAND_PORTAL_REBIND
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .as_ref()
+    {
+        let _ = tx.send(accelerator.to_owned());
     }
 }
 

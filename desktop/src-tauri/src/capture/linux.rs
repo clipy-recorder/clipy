@@ -528,6 +528,7 @@ pub struct ScreenCapturer {
     stop: Option<Box<dyn FnOnce() + Send>>,
     ended: EndReason,
     origin: Option<crate::cursor_track::SharedCaptureOrigin>,
+    content: Option<crate::cursor_track::SharedContentPlacement>,
 }
 
 impl ScreenCapturer {
@@ -538,6 +539,7 @@ impl ScreenCapturer {
             stop: Some(stop),
             ended: EndReason::default(),
             origin: None,
+            content: None,
         }
     }
 
@@ -551,6 +553,14 @@ impl ScreenCapturer {
     /// cameras and Wayland. The cursor tracker follows it.
     pub fn capture_origin(&self) -> Option<crate::cursor_track::SharedCaptureOrigin> {
         self.origin.clone()
+    }
+
+    /// Where an X11 window take's pixels sit inside the frame, in output
+    /// pixels, while a resize has them letterboxed (`None` inside while the
+    /// window fills the frame); `None` for every other take. The cursor
+    /// tracker maps the window's bounds onto it (`window_capture_viewport`).
+    pub fn content_placement(&self) -> Option<crate::cursor_track::SharedContentPlacement> {
+        self.content.clone()
     }
 
     pub async fn list_sources() -> Result<CaptureSourcesDto> {
@@ -1235,6 +1245,23 @@ pub fn within_rounding(src_w: u32, src_h: u32, dst_w: u32, dst_h: u32) -> bool {
     close(src_w, dst_w) && close(src_h, dst_h)
 }
 
+/// Where a window of `window` size lands when letterboxed into a `frame` of
+/// the take's size (`fit_inside`), in output pixels (`output_scale` is output
+/// pixels per frame pixel).
+fn letterbox_placement(
+    window: (u32, u32),
+    frame: (u32, u32),
+    output_scale: (f64, f64),
+) -> crate::cursor_track::ContentPlacement {
+    let (x, y, w, h) = fit_inside(window.0, window.1, frame.0, frame.1);
+    crate::cursor_track::ContentPlacement {
+        x: f64::from(x) * output_scale.0,
+        y: f64::from(y) * output_scale.1,
+        width: f64::from(w) * output_scale.0,
+        height: f64::from(h) * output_scale.1,
+    }
+}
+
 /// How a window's rectangle on screen becomes the take's frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum WindowRead {
@@ -1346,6 +1373,12 @@ struct FrameSource {
     /// When the anchored display was first seen missing.
     display_missing_since: Option<Instant>,
     letterbox: Letterbox,
+    /// Where a window take's pixels sit in the output frame while a resize
+    /// has them letterboxed, for the cursor tracker (`None` otherwise).
+    content: Option<crate::cursor_track::SharedContentPlacement>,
+    /// Output pixels per frame pixel, per axis: the encoder scales the frame
+    /// to the take's size, and the tracker's placement is in output pixels.
+    output_scale: (f64, f64),
     /// The last picture of a window take; display and region takes keep
     /// none (copying every 4K frame for nothing costs ~1 GB/s).
     last: Option<Vec<u8>>,
@@ -1361,6 +1394,12 @@ enum WindowState {
 }
 
 impl FrameSource {
+    fn publish_content(&self, placement: Option<crate::cursor_track::ContentPlacement>) {
+        if let Some(content) = &self.content {
+            *content.lock() = placement;
+        }
+    }
+
     fn size(&self) -> (u32, u32) {
         match self.target {
             Target::Fixed(r) => (r.width, r.height),
@@ -1396,9 +1435,17 @@ impl FrameSource {
         let pixels = match rect {
             Some(rect) if rect.width >= 2 && rect.height >= 2 => {
                 match window_read(rect, width, height) {
-                    WindowRead::Exact(exact) => self.grabber.grab(exact)?,
+                    WindowRead::Exact(exact) => {
+                        self.publish_content(None);
+                        self.grabber.grab(exact)?
+                    }
                     WindowRead::Scaled(whole) => {
                         let pixels = self.grabber.grab(whole)?;
+                        self.publish_content(Some(letterbox_placement(
+                            (whole.width, whole.height),
+                            (width, height),
+                            self.output_scale,
+                        )));
                         self.letterbox
                             .fit(&pixels, whole.width, whole.height, width, height)?
                     }
@@ -1572,11 +1619,19 @@ fn start_x11(
         origin: origin.clone(),
         display_missing_since: None,
         letterbox: Letterbox { ctx: None },
+        content: matches!(target, Target::Window { .. })
+            .then(crate::cursor_track::SharedContentPlacement::default),
+        output_scale: (1.0, 1.0),
         last: None,
         window_state: WindowState::Visible,
     };
     let (src_w, src_h) = frames.size();
     let (width, height) = crate::capture::output_size::fit_capture_size(src_w, src_h, max_height);
+    frames.output_scale = (
+        f64::from(width) / f64::from(src_w.max(1)),
+        f64::from(height) / f64::from(src_h.max(1)),
+    );
+    let content = frames.content.clone();
 
     // The first frame is read here, so a capture that cannot work fails the
     // start instead of producing an empty take.
@@ -1624,6 +1679,7 @@ fn start_x11(
             stop: Some(stop_fn),
             ended,
             origin,
+            content,
         },
         ScreenCaptureHandles {
             video_rx,
@@ -1815,6 +1871,7 @@ fn start_wayland(
             stop: Some(stop_fn),
             ended,
             origin: None,
+            content: None,
         },
         ScreenCaptureHandles {
             video_rx,
@@ -2893,6 +2950,22 @@ mod tests {
                 1080
             ),
             None
+        );
+    }
+
+    #[test]
+    fn a_letterboxed_window_is_placed_in_output_pixels() {
+        // A 1000x500 window letterboxed into an 800x600 frame encoded at
+        // 400x300: full width, 100 px bars top and bottom in the frame.
+        let placement = super::letterbox_placement((1000, 500), (800, 600), (0.5, 0.5));
+        assert_eq!(
+            placement,
+            crate::cursor_track::ContentPlacement {
+                x: 0.0,
+                y: 50.0,
+                width: 400.0,
+                height: 200.0,
+            }
         );
     }
 

@@ -6289,6 +6289,8 @@ pub async fn update_hotkey(app: AppHandle, hotkey: String) -> Result<(), String>
     if let Some(old_sc) = old_sc.filter(|old| *old != new_sc) {
         let _ = app.global_shortcut().unregister(old_sc);
     }
+    #[cfg(target_os = "linux")]
+    crate::rebind_wayland_portal_hotkey(&hotkey);
     crate::recorder_actions::init(&app, &hotkey);
     Ok(())
 }

@@ -52,9 +52,6 @@ const SCREEN_CHARM_MICROPHONE_FILE_NAME: &str = "microphone.wav";
 const SCREEN_CHARM_MICROPHONE_ENHANCED_FILE_NAME: &str = "microphone_enhanced.wav";
 const SCREEN_CHARM_SYSTEM_AUDIO_FILE_NAME: &str = "system_audio.wav";
 const MIC_SILENCE_WARNING_MS: u64 = 5_000;
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-const LINUX_MIC_NOT_STARTED: &str = "Microphone could not be started. Check that a microphone \
-     is connected and not muted in your sound settings, or choose another input.";
 const MIC_CAPTURE_UNAVAILABLE: &str =
     "Microphone unavailable. Turn Microphone off to record without it.";
 /// How much limiter gain the mix recovers per drained audio block (80 ms), so a
@@ -1283,18 +1280,15 @@ impl RecordingController {
                 || (active.pause.unmuted_mic_ms() >= MIC_SILENCE_WARNING_MS
                     && !active.pause.had_mic_signal()));
         if mic_input_missing {
-            let message = if cfg!(target_os = "linux") && !mic_capture_started {
-                // The catalog only has macOS and Windows wording for this.
-                LINUX_MIC_NOT_STARTED.to_string()
+            let message = crate::i18n::t(if mic_capture_started {
+                "notifications.micSilent"
+            } else if cfg!(target_os = "linux") {
+                "notifications.micNotStartedLinux"
+            } else if cfg!(target_os = "windows") {
+                "notifications.micNotStartedWindows"
             } else {
-                crate::i18n::t(if mic_capture_started {
-                    "notifications.micSilent"
-                } else if cfg!(target_os = "windows") {
-                    "notifications.micNotStartedWindows"
-                } else {
-                    "notifications.micNotStartedMac"
-                })
-            };
+                "notifications.micNotStartedMac"
+            });
             tracing::warn!(recording_id = %recording_id, "recording finished without microphone input");
             let _ = app.emit(
                 EVENT_RECORDING_AUDIO_WARNING,
@@ -6636,8 +6630,9 @@ fn windows_mic_error_code(err: &anyhow::Error) -> &'static str {
 }
 
 // Linux wording of the Windows mic warnings above, under the same names so
-// the shared pump below reads one identifier on both. English for now: the
-// message catalog has no Linux sentences yet, so these show untranslated.
+// the shared pump below reads one identifier on both. Each is a
+// `native.errors` value (micStartFailedLinux, micSilentLinux, and the shared
+// micStoppedWindows), so the HUD shows it translated.
 #[cfg(target_os = "linux")]
 const WINDOWS_MIC_START_FAILED: &str = "Clipy could not start your microphone, so this \
      recording has no mic audio. Check that a microphone is connected and not muted in your \
@@ -7384,15 +7379,16 @@ async fn start_capture<R: Runtime>(
     // On Linux a window take follows its window (the X11 backend re-reads
     // the window's geometry every frame), so the tracker samples the
     // window's viewport too, exactly as the macOS window take does (#596).
-    // A resized window is letterboxed into the first size; no placement is
-    // published for that yet, so the viewport stays the window itself.
+    // A resized window is letterboxed into the first size; the capture
+    // thread publishes where its pixels then sit, so the viewport widens by
+    // the bars as it does on the Mac.
     #[cfg(target_os = "linux")]
     let capture_timeline = match (source, cursor_capture) {
         (Some(CaptureSourceDto::Window { id }), Some(initial)) => {
             Some(crate::cursor_track::CaptureTimelineConfig {
                 window_id: *id,
                 initial,
-                content: Arc::new(parking_lot::Mutex::new(None)),
+                content: screen.content_placement().unwrap_or_default(),
             })
         }
         _ => None,
@@ -7503,7 +7499,7 @@ async fn start_capture<R: Runtime>(
         #[cfg(target_os = "windows")]
         let mic_start_failed = crate::i18n::t("notifications.windowsMicStartFailed");
         #[cfg(target_os = "linux")]
-        let mic_start_failed = WINDOWS_MIC_START_FAILED.to_string();
+        let mic_start_failed = crate::i18n::t("notifications.linuxMicStartFailed");
         let _ = app.emit(
             EVENT_RECORDING_AUDIO_WARNING,
             serde_json::json!({ "message": mic_start_failed }),
@@ -11657,7 +11653,7 @@ mod recovery_tests {
     }
 }
 
-#[cfg(all(test, target_os = "windows"))]
+#[cfg(all(test, any(target_os = "windows", target_os = "linux")))]
 mod windows_mic_warning_tests {
     /// The HUD shows these through `i18n::localize_message`, which only
     /// translates a sentence that is a `native.errors` value word for word.
