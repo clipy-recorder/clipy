@@ -1179,10 +1179,20 @@ mod platform {
     /// has it.
     pub fn can_paste() -> bool {
         use x11rb::protocol::xtest::ConnectionExt as _;
-        crate::linux_x11::connect()
-            .ok()
-            .and_then(|(conn, _)| conn.xtest_get_version(2, 2).ok()?.reply().ok())
-            .is_some()
+        paste_possible(&crate::linux_x11::session_type(), || {
+            crate::linux_x11::connect()
+                .ok()
+                .and_then(|(conn, _)| conn.xtest_get_version(2, 2).ok()?.reply().ok())
+                .is_some()
+        })
+    }
+
+    /// On Wayland, XTest reaches only XWayland: a Ctrl+V pressed there never
+    /// gets to the native Wayland app the user is typing in. So no paste is
+    /// pressed, and the copy-only path (a notification, or the Copy pop-up)
+    /// tells the user to press Ctrl+V themselves.
+    pub(super) fn paste_possible(session_type: &str, has_xtest: impl FnOnce() -> bool) -> bool {
+        session_type != "wayland" && has_xtest()
     }
 
     pub fn own_app_frontmost() -> bool {
@@ -1255,6 +1265,8 @@ pub fn init(app: &AppHandle) {
     let history = ClipboardHistory::load(path, is_enabled(app));
     history.expire(now_ms());
     app.manage(history);
+    #[cfg(target_os = "linux")]
+    close_picker_when_a_take_starts(app);
 
     let app = app.clone();
     let spawned = std::thread::Builder::new()
@@ -1403,9 +1415,56 @@ fn create_window(app: &AppHandle) -> Result<tauri::WebviewWindow, String> {
         })?;
     }
     // Copied text can be anything, passwords included: never in a recording.
+    // (On Linux nothing can keep a window out of the capture, so the picker
+    // stays closed during a take instead: see `take_under_way`.)
     #[cfg(target_os = "windows")]
     crate::commands::exclude_window_from_capture(&window);
     Ok(window)
+}
+
+/// Whether a take is under way: counting down, recording or paused.
+///
+/// Linux capture reads the whole root window (X11) or the desktop's
+/// screen-cast stream (Wayland), and neither lets an app keep one of its
+/// windows out of it the way macOS's sharing type and Windows' display
+/// affinity do. So while this is true, Clipy shows no copied or dictated
+/// words in a window of its own: the clipboard picker stays closed (a
+/// notification says why) and the paste pop-up gives way to a notification.
+/// Refusing beats a masked picker, which would be useless (nothing to pick
+/// from) and still look like it was working. The countdown counts because a
+/// window opened then would still be on screen when capture starts.
+#[cfg(target_os = "linux")]
+pub(crate) fn take_under_way(app: &AppHandle) -> bool {
+    app.try_state::<crate::recording::RecordingController>()
+        .is_some_and(|rec| phase_is_recorded(rec.dto().phase))
+}
+
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn phase_is_recorded(phase: crate::types::RecordingPhase) -> bool {
+    use crate::types::RecordingPhase;
+    matches!(phase, RecordingPhase::Countdown | RecordingPhase::Recording | RecordingPhase::Paused)
+}
+
+/// On Linux, a take that starts while the picker is open closes it, for the
+/// reason `take_under_way` gives.
+#[cfg(target_os = "linux")]
+fn close_picker_when_a_take_starts(app: &AppHandle) {
+    use tauri::Listener;
+    let handle = app.clone();
+    app.listen_any(crate::types::EVENT_RECORDING_STATE_CHANGED, move |event| {
+        let Ok(state) = serde_json::from_str::<crate::types::RecordingStateDto>(event.payload()) else {
+            return;
+        };
+        if !phase_is_recorded(state.phase) {
+            return;
+        }
+        let open = handle
+            .get_webview_window(LABEL)
+            .is_some_and(|window| window.is_visible().unwrap_or(false));
+        if open {
+            return_focus(&handle);
+        }
+    });
 }
 
 /// Centers the picker on the display under the pointer, where the user is
@@ -1461,6 +1520,11 @@ pub async fn toggle_picker(app: AppHandle) -> Result<(), String> {
             return_focus(&app);
             return Ok(());
         }
+    }
+    #[cfg(target_os = "linux")]
+    if take_under_way(&app) {
+        notify(&app, &crate::i18n::t("notifications.clipboardClosedWhileRecording"));
+        return Ok(());
     }
     // Read before Clipy takes focus, or the frontmost app is Clipy itself.
     let target = platform::current_target();
@@ -1519,6 +1583,10 @@ pub async fn paste_clipboard_entry(app: AppHandle, id: u64) -> Result<PasteOutco
         // Back in the user's app first, so the ⌘V they press lands there and
         // not in the picker's search field.
         return_focus(&app);
+        // Linux has no Accessibility switch: it cannot paste on Wayland.
+        #[cfg(target_os = "linux")]
+        notify_copied_only(&app);
+        #[cfg(not(target_os = "linux"))]
         notify(
             &app,
             "Copied. Press ⌘V to paste. Turn on Clipy in System Settings → Privacy & Security → Accessibility to paste automatically.",
@@ -1895,6 +1963,27 @@ pub fn set_clipboard_history_enabled(app: AppHandle, enabled: bool) -> Result<()
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn copied_words_stay_off_screen_from_the_countdown_until_the_take_stops() {
+        use crate::types::RecordingPhase;
+        assert!(phase_is_recorded(RecordingPhase::Countdown));
+        assert!(phase_is_recorded(RecordingPhase::Recording));
+        assert!(phase_is_recorded(RecordingPhase::Paused));
+        assert!(!phase_is_recorded(RecordingPhase::Idle));
+        assert!(!phase_is_recorded(RecordingPhase::Stopping));
+        assert!(!phase_is_recorded(RecordingPhase::Uploading));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn wayland_never_presses_a_paste_into_xwayland() {
+        assert!(platform::paste_possible("x11", || true));
+        assert!(!platform::paste_possible("x11", || false));
+        assert!(!platform::paste_possible("wayland", || true));
+        // Unknown sessions go by XTest, as before.
+        assert!(platform::paste_possible("", || true));
+    }
 
     fn texts(entries: &[ClipEntry]) -> Vec<&str> {
         entries.iter().map(|e| e.text.as_str()).collect()

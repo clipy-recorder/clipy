@@ -55,7 +55,10 @@
       "dictateFailed": "Clipy could not turn this dictation into words, so nothing was pasted.",
       "dictateInterrupted": "Dictation stopped because a recording started. Nothing was pasted.",
       "dictateNeedsModelWindows": "Dictate turns your words into text on this PC. Download the transcription model in Clipy Settings, Transcription, then hold the key again.",
-      "talkCopiedOnlyWindows": "Copied. Press Ctrl+V to paste."
+      "talkCopiedOnlyWindows": "Copied. Press Ctrl+V to paste.",
+      "talkCopiedWhileRecording": "Copied. Press Ctrl+V to paste. Your words are not shown on screen while you record, and are kept in Clipy, Transcribe.",
+      "talkKeptWhileRecording": "Your words are not shown on screen while you record. They are kept in Clipy, Transcribe.",
+      "clipboardClosedWhileRecording": "Clipboard history stays closed while you record, so what you copied stays out of the recording."
     },
     "windowTitles": {
       "dictation": "Clipy dictation",
@@ -1795,6 +1798,7 @@
     "reasons": {
       "clipboardFailed": "Clipy could not put this on the clipboard. Copy it here.",
       "noAccessibility": "Turn on Clipy in System Settings, Privacy & Security, Accessibility to paste automatically.",
+      "noAccessibilityLinux": "Clipy cannot paste into this app for you. It is on your clipboard: press Ctrl+V.",
       "notPasted": "Clipy could not paste this. It is on your clipboard.",
       "intoClipy": "Clipy was in front, so this may not have been pasted where you wanted.",
       "appChanged": "You switched apps, so this may not have been pasted where you wanted.",

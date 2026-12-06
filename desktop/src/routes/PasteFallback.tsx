@@ -8,6 +8,7 @@ import {
 } from "../lib/bridge";
 import { Icon } from "../components/recorder/ui";
 import { useDesktopT } from "../lib/messages";
+import { isLinux } from "../lib/platform";
 
 /**
  * The corner pop-up shown when a Talk take's paste may not have landed
@@ -73,7 +74,12 @@ export default function PasteFallback() {
           <div className="min-w-0 flex-1">
             <p className="text-[13px] font-bold leading-tight">{t(`pasteFallback.title.${fallback.kind}`)}</p>
             <p className="mt-0.5 text-[11.5px] leading-snug text-ink-secondary">
-              {t(`pasteFallback.reasons.${fallback.reason}`)}
+              {t(
+                // Linux has no Accessibility switch; it cannot paste on Wayland.
+                isLinux && fallback.reason === "noAccessibility"
+                  ? "pasteFallback.reasons.noAccessibilityLinux"
+                  : `pasteFallback.reasons.${fallback.reason}`,
+              )}
             </p>
           </div>
           <button
