@@ -183,6 +183,25 @@ jobs:
       - name: Install ffprobe
         run: brew install ffmpeg
 
+      # rust-cache keeps sherpa-onnx-sys's build-script output but prunes the
+      # target/sherpa-onnx-prebuilt folder that output links from. When a
+      # restored cache is partial and the crate's rlib has to be rebuilt, the
+      # link then fails with "could not find native static library". Make the
+      # build script run again (it re-downloads the archive) whenever the
+      # folder it points at is gone.
+      - name: Drop stale sherpa-onnx build output
+        working-directory: desktop/src-tauri
+        run: |
+          for out in target/debug/build/sherpa-onnx-sys-*/output; do
+            [ -f "$out" ] || continue
+            dir=$(sed -n 's/^cargo:rustc-link-search=\(native=\)\{0,1\}//p' "$out" | head -1)
+            if [ -n "$dir" ] && [ ! -d "$dir" ]; then
+              echo "sherpa-onnx-sys links from missing $dir; cleaning it"
+              cargo clean --locked -p sherpa-onnx-sys
+              break
+            fi
+          done
+
       - name: Rust tests
         run: bash scripts/test-rust.sh --locked --lib
 
