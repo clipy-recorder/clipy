@@ -116,7 +116,7 @@ async function unreadableInput(inputPath: string, stderr: string): Promise<strin
     await (await open(inputPath, "r")).close();
   } catch (err) {
     const code = (err as NodeJS.ErrnoException).code;
-    if (code === "ENOENT") return `${inputPath} does not exist`;
+    if (code === "ENOENT" || code === "ENOTDIR") return `${inputPath} does not exist`;
     if (code === "EACCES" || code === "EPERM") return `${inputPath} cannot be opened: permission denied`;
     return null;
   }
