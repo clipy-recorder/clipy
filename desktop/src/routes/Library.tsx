@@ -259,7 +259,13 @@ export function dayLabel(t: ReturnType<typeof useTranslations<"desktop.library">
   if (ms >= start.getTime()) return t("today");
   const yesterday = new Date(start.getFullYear(), start.getMonth(), start.getDate() - 1);
   if (ms >= yesterday.getTime()) return t("yesterday");
-  return format.dateTime(new Date(ms), { weekday: "long", month: "long", day: "numeric" });
+  const date = new Date(ms);
+  return format.dateTime(
+    date,
+    date.getFullYear() === start.getFullYear()
+      ? { weekday: "long", month: "long", day: "numeric" }
+      : { weekday: "long", month: "long", day: "numeric", year: "numeric" },
+  );
 }
 
 function RecordingList({

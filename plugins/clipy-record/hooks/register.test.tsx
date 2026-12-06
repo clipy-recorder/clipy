@@ -34,9 +34,11 @@ type Cli = {
   submitDeny?: string
   /** Claude Code holds each prompt until the test answers it, as when it queues one behind a turn. */
   holdSubmit?: true
-  /** Screens: the host app's bundle id, what `lsappinfo find` prints, and `clipy sources --json`. */
+  /** Screens: the host app's bundle id, what `lsappinfo` prints, and `clipy sources --json`. */
   bundle?: string
   find?: string
+  front?: string
+  info?: string
   sources?: unknown
   /** The app refuses any --display, as after that monitor was unplugged. */
   noDisplay?: true
@@ -73,7 +75,16 @@ function host(on: On, cli: Cli, platform: 'macos' | 'linux' = 'macos') {
   on('process.run', (_, e) => {
     calls.push([...e.argv])
     const args = e.argv.join(' ')
-    if (e.argv[0] === 'lsappinfo') return ran({ exitCode: 0, stdout: args.includes('find') ? (cli.find ?? '') : '', stderr: '' })
+    if (e.argv[0] === 'lsappinfo') {
+      const stdout = args.includes('find')
+        ? (cli.find ?? '')
+        : args.includes('front')
+          ? (cli.front ?? '')
+          : args.includes('info')
+            ? (cli.info ?? '')
+            : ''
+      return ran({ exitCode: 0, stdout, stderr: '' })
+    }
     if (args.includes(' sources ') || args.endsWith('sources --json') || args.includes("'sources'")) {
       return ran({ exitCode: 0, stdout: JSON.stringify(cli.sources ?? { displays: [], windows: [] }), stderr: '' })
     }
@@ -1142,7 +1153,27 @@ test('the screen Claude Code is on is the one recorded', () => {
 test('lsappinfo output gives the host app name', () => {
   expect(nameFromFind('ASN:0x0-0x392d92a-"Claude":\n')).toBe('Claude')
   expect(nameFromFind('')).toBeNull()
+  expect(nameFromInfo('"LSDisplayName"="Terminal"\n')).toBe('Terminal')
+  expect(nameFromInfo('"LSDisplayName" = "Google Chrome"')).toBe('Google Chrome')
   expect(nameFromInfo('"iTerm2" ASN:0x0-0x16e16e0: (in front)\n    bundleID=[ NULL ]')).toBe('iTerm2')
+  expect(nameFromInfo('')).toBeNull()
+})
+
+test('Record falls back to frontmost app when bundle id is unset', async ($, on) => {
+  const { calls } = host(on, {
+    version: '0.20.0',
+    front: 'ASN:0x0-0x16e16e0-\n',
+    info: '"LSDisplayName"="iTerm2"\n',
+    sources: {
+      ...SCREENS,
+      windows: [{ app_name: 'iTerm2', x: -400, y: -900, width: 1000, height: 600 }],
+    },
+  })
+  const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  await ui.press({ key: 'record' })
+  const start = calls.find(c => c.join(' ').includes('session start'))!
+  expect(start).toEqual(expect.arrayContaining(['--display', '3']))
+  await ui.unmount()
 })
 
 test('Record passes the display of the app running Claude Code', async ($, on) => {
