@@ -4168,13 +4168,17 @@ mod window_picker_tests {
 pub struct StartRecordingError {
     /// Always present and always safe to show a human.
     pub message: String,
-    /// e.g. `pro_required`, `upgrade_required`. Absent for local failures
-    /// (permissions, disk space, no capture source).
+    /// e.g. `pro_required`, `upgrade_required`, or `local_storage_*`. Absent
+    /// for other local failures (permissions, no capture source).
     pub code: Option<String>,
     /// For `pro_required`: `soft` | `hard` | `quota`.
     pub level: Option<String>,
     /// Free-tier usage, passed through from the server verbatim.
     pub quota: Option<serde_json::Value>,
+    /// Present for `local_storage_*` failures so the UI knows whether to
+    /// offer Restore default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub storage_is_custom: Option<bool>,
 }
 
 impl StartRecordingError {
@@ -4184,16 +4188,27 @@ impl StartRecordingError {
             code: None,
             level: None,
             quota: None,
+            storage_is_custom: None,
         }
     }
 
     fn from_anyhow(err: &anyhow::Error) -> Self {
+        if let Some(storage) = err.downcast_ref::<crate::local::storage::StorageError>() {
+            return Self {
+                message: storage.message.clone(),
+                code: Some(storage.error_code().to_string()),
+                level: None,
+                quota: None,
+                storage_is_custom: Some(storage.is_custom),
+            };
+        }
         match crate::api_error::refusal_of(err) {
             Some(refusal) => Self {
                 message: refusal.message.clone(),
                 code: refusal.code.clone(),
                 level: refusal.level.clone(),
                 quota: refusal.quota.clone(),
+                storage_is_custom: None,
             },
             // A failure that knows its cause carries a message written for
             // the user ("Update Windows…"), so show that alone.
@@ -4233,7 +4248,7 @@ pub async fn start_recording(
     let token = if local {
         crate::local::preflight_new_recording(&app)
             .await
-            .map_err(|e| StartRecordingError::message(e.to_string()))?;
+            .map_err(|e| StartRecordingError::from_anyhow(&e))?;
         String::new()
     } else {
         // The local edition records Local takes only: nothing else has

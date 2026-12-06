@@ -27,6 +27,13 @@ pub mod viewer;
 mod export;
 /// The Local library window.
 pub mod library;
+/// Where local recordings are stored, preflight checks, and folder selection.
+pub mod storage;
+
+pub use storage::{
+    get_local_recordings_folder, init_storage, pick_local_recordings_folder,
+    reset_local_recordings_folder, shutdown_storage,
+};
 
 /// What the UI calls this machine.
 const DEVICE: &str = if cfg!(target_os = "macos") {
@@ -407,12 +414,16 @@ fn native_windows(input: Value) -> Result<Value> {
 }
 
 pub(super) fn root<R: Runtime>(app: &AppHandle<R>) -> Result<PathBuf> {
-    Ok(app.path().app_data_dir()?.join("local-recordings"))
+    storage::default_root(app)
 }
 
 pub fn directory<R: Runtime>(app: &AppHandle<R>, id: &str) -> Result<PathBuf> {
+    storage::find_take_directory(app, id)
+}
+
+pub fn new_take_directory<R: Runtime>(app: &AppHandle<R>, id: &str) -> Result<PathBuf> {
     uuid::Uuid::parse_str(id).context("Invalid local recording id")?;
-    Ok(root(app)?.join(id))
+    Ok(storage::prepare_active_root(app)?.join(id))
 }
 
 fn write_json(path: &Path, value: &impl Serialize) -> Result<()> {
@@ -748,10 +759,12 @@ pub async fn local_setup() -> Result<Value, String> {
     .map_err(|e| e.to_string())
 }
 
-/// Local edition: no account and no recording gate, only the native checks.
-/// On Windows a missing speech model is fetched again now, so it can be ready
-/// when the take ends.
+/// Local edition: validate the recordings folder first, trigger any pending
+/// Windows speech model download, then run native checks.
 pub async fn preflight_new_recording<R: Runtime>(app: &AppHandle<R>) -> Result<()> {
+    let storage_app = app.clone();
+    tauri::async_runtime::spawn_blocking(move || storage::prepare_active_root(&storage_app))
+        .await??;
     settings::kick_model_download(app);
     preflight(app).await
 }
@@ -2626,9 +2639,95 @@ pub struct LocalListing {
     pub recordings: Vec<Status>,
 }
 
-/// One pass over the recordings folder: expire, reclaim, then measure.
+/// One pass over all recordings folders: expire, reclaim, then measure.
 /// Takes `trash` as a parameter so the policy is testable without the
-/// macOS-only bridge.
+/// platform bridge.
+fn scan_local_recording_roots(
+    roots: &[PathBuf],
+    busy: bool,
+    now_ms: u64,
+    retention_days: u32,
+    trash: &dyn Fn(&Path) -> Result<()>,
+) -> Result<Vec<Status>> {
+    let mut rows = Vec::new();
+    let mut seen_ids = std::collections::HashSet::new();
+    for root in roots {
+        if !root.exists() {
+            continue;
+        }
+        let entries = match std::fs::read_dir(root) {
+            Ok(entries) => entries,
+            Err(error) => {
+                tracing::warn!(root = %root.display(), "skipping unreadable recordings folder: {error}");
+                continue;
+            }
+        };
+        for entry in entries {
+            let Ok(entry) = entry else {
+                continue;
+            };
+            let dir = entry.path();
+            let Ok(bytes) = std::fs::read(dir.join("status.json")) else {
+                continue;
+            };
+            let Ok(mut row) = serde_json::from_slice::<Status>(&bytes) else {
+                continue;
+            };
+            if !seen_ids.insert(row.id.clone()) {
+                continue;
+            }
+            // Trust the folder this was found in over the path recorded inside it,
+            // which can predate a moved or renamed application data directory.
+            row.directory = dir.clone();
+            // Stop publishes the AREC immediately; a worker status checkpoint
+            // can still predate that file until its next background update.
+            row.arec_path = dir
+                .join("recording.arec")
+                .is_file()
+                .then(|| dir.join("recording.arec"));
+            if !busy && !["ready", "failed"].contains(&row.stage.as_str()) {
+                row.stage = "failed".into();
+                row.message =
+                    "Processing interrupted. Saved files remain local; retry to finish.".into();
+            }
+            row.kept = dir.join("keep").exists();
+            row.expires_at_ms = (!row.kept && retention_days != RETENTION_NEVER).then(|| {
+                clipy_local_edition::retention::expires_at_ms(
+                    &dir,
+                    row.updated_at_ms,
+                    u64::from(retention_days) * DAY_MS,
+                )
+            });
+            row.title = normalized_title(&dir);
+            // Never expire while a recording is processing: the busy folder is not
+            // identifiable from here, and a wrong guess deletes live evidence.
+            if !busy && row.expires_at_ms.is_some_and(|at| at <= now_ms) {
+                match trash(&dir) {
+                    Ok(()) => continue,
+                    Err(error) => {
+                        tracing::warn!(id = %row.id, "could not expire local recording: {error:#}")
+                    }
+                }
+            }
+            // Recordings finished by an earlier build still hold the derivative
+            // files; shrink them here, then correct the document that described them.
+            if row.stage == "ready" && reclaim(&dir) > 0 {
+                rewrite_audio_line(&dir);
+            }
+            row.bytes = dir_bytes(&dir);
+            row.transcript_retry = row.stage == "ready" && transcript_needs_retry(&dir);
+            row.recorded_at_ms = viewer::recorded_at_ms(
+                &viewer::read_json(&dir.join("metadata.json")),
+                row.updated_at_ms,
+            );
+            rows.push(row);
+        }
+    }
+    rows.sort_by_key(|row| std::cmp::Reverse(row.updated_at_ms));
+    Ok(rows)
+}
+
+#[cfg(test)]
 fn scan_local_recordings(
     root: &Path,
     busy: bool,
@@ -2636,69 +2735,7 @@ fn scan_local_recordings(
     retention_days: u32,
     trash: &dyn Fn(&Path) -> Result<()>,
 ) -> Result<Vec<Status>> {
-    if !root.exists() {
-        return Ok(Vec::new());
-    }
-    let mut rows = Vec::new();
-    for entry in std::fs::read_dir(root)? {
-        let Ok(entry) = entry else {
-            continue;
-        };
-        let dir = entry.path();
-        let Ok(bytes) = std::fs::read(dir.join("status.json")) else {
-            continue;
-        };
-        let Ok(mut row) = serde_json::from_slice::<Status>(&bytes) else {
-            continue;
-        };
-        // Trust the folder this was found in over the path recorded inside it,
-        // which can predate a moved or renamed application data directory.
-        row.directory = dir.clone();
-        // Stop publishes the AREC immediately; a worker status checkpoint
-        // can still predate that file until its next background update.
-        row.arec_path = dir
-            .join("recording.arec")
-            .is_file()
-            .then(|| dir.join("recording.arec"));
-        if !busy && !["ready", "failed"].contains(&row.stage.as_str()) {
-            row.stage = "failed".into();
-            row.message =
-                "Processing interrupted. Saved files remain local; retry to finish.".into();
-        }
-        row.kept = dir.join("keep").exists();
-        row.expires_at_ms = (!row.kept && retention_days != RETENTION_NEVER).then(|| {
-            clipy_local_edition::retention::expires_at_ms(
-                &dir,
-                row.updated_at_ms,
-                u64::from(retention_days) * DAY_MS,
-            )
-        });
-        row.title = normalized_title(&dir);
-        // Never expire while a recording is processing: the busy folder is not
-        // identifiable from here, and a wrong guess deletes live evidence.
-        if !busy && row.expires_at_ms.is_some_and(|at| at <= now_ms) {
-            match trash(&dir) {
-                Ok(()) => continue,
-                Err(error) => {
-                    tracing::warn!(id = %row.id, "could not expire local recording: {error:#}")
-                }
-            }
-        }
-        // Recordings finished by an earlier build still hold the derivative
-        // files; shrink them here, then correct the document that described them.
-        if row.stage == "ready" && reclaim(&dir) > 0 {
-            rewrite_audio_line(&dir);
-        }
-        row.bytes = dir_bytes(&dir);
-        row.transcript_retry = row.stage == "ready" && transcript_needs_retry(&dir);
-        row.recorded_at_ms = viewer::recorded_at_ms(
-            &viewer::read_json(&dir.join("metadata.json")),
-            row.updated_at_ms,
-        );
-        rows.push(row);
-    }
-    rows.sort_by_key(|row| std::cmp::Reverse(row.updated_at_ms));
-    Ok(rows)
+    scan_local_recording_roots(&[root.to_path_buf()], busy, now_ms, retention_days, trash)
 }
 
 /// Clipy Local on Windows: the transcript ended on a gap the user can fix
@@ -2723,8 +2760,12 @@ fn trash_folder(dir: &Path) -> Result<()> {
 fn sweep<R: Runtime>(app: &AppHandle<R>) -> Result<LocalListing> {
     let busy = app.state::<LocalState>().busy.load(Ordering::SeqCst);
     let retention_days = retention_days(app);
+    let roots = storage::all_scan_roots(app)?;
     let recordings =
-        scan_local_recordings(&root(app)?, busy, now_ms()?, retention_days, &trash_folder)?;
+        scan_local_recording_roots(&roots, busy, now_ms()?, retention_days, &trash_folder)?;
+    for row in &recordings {
+        storage::allow_take_asset_dir(app, &row.directory);
+    }
     Ok(LocalListing {
         retention_days,
         recordings,
@@ -2890,8 +2931,7 @@ pub fn open_local_recordings_folder(app: AppHandle) -> Result<(), String> {
 }
 
 pub(crate) fn open_recordings_folder<R: Runtime>(app: &AppHandle<R>) -> Result<()> {
-    let dir = root(app)?;
-    std::fs::create_dir_all(&dir).context("Could not create the local recordings folder")?;
+    let dir = storage::active_root_for_open(app)?;
     open_recording_directory(&dir)
 }
 
@@ -4037,6 +4077,35 @@ mod tests {
         assert!(rows[0].bytes > 1000 && rows[0].bytes < 2000);
         // The recorded path is ignored in favour of the folder actually found.
         assert_eq!(rows[0].directory, fresh);
+    }
+
+    #[test]
+    fn multi_root_scan_merges_default_and_custom_takes_and_skips_missing_roots() {
+        let temp = tempfile::tempdir().unwrap();
+        let default_root = temp.path().join("default");
+        let custom_root = temp.path().join("custom");
+        let missing_root = temp.path().join("unplugged");
+        std::fs::create_dir_all(&default_root).unwrap();
+        std::fs::create_dir_all(&custom_root).unwrap();
+
+        let id_default = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+        let id_custom = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+        let dir_default = ready_recording(&default_root, id_default, 10_000);
+        let dir_custom = ready_recording(&custom_root, id_custom, 20_000);
+
+        let rows = scan_local_recording_roots(
+            &[custom_root, default_root, missing_root],
+            false,
+            25_000,
+            RETENTION_NEVER,
+            &|_| Ok(()),
+        )
+        .unwrap();
+
+        let ids: Vec<&str> = rows.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(ids, [id_custom, id_default]);
+        assert_eq!(rows[0].directory, dir_custom);
+        assert_eq!(rows[1].directory, dir_default);
     }
 
     #[test]

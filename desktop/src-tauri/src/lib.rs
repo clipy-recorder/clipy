@@ -403,6 +403,9 @@ pub fn run() {
             local::retry_local_recording,
             local::open_local_recording,
             local::open_local_recordings_folder,
+            local::get_local_recordings_folder,
+            local::pick_local_recordings_folder,
+            local::reset_local_recordings_folder,
             local::viewer::read_local_recording,
             local::viewer::show_local_viewer,
             local::viewer::reveal_local_recording_file,
@@ -489,6 +492,9 @@ pub fn run() {
             // pointer position, not from webview hover events.
             webcam_controls::ensure_running(app.handle());
             // RecordingController and LocalState are managed on the builder.
+            // Resolve saved recordings folder bookmarks and warm the root cache before
+            // the launch sweep reads from them.
+            local::init_storage(app.handle());
             // Expire stale local recordings once per launch, not only while the
             // Local panel happens to be open.
             local::sweep_on_launch(app.handle());
@@ -711,6 +717,9 @@ pub fn run() {
                 if shutdown::report_exit_with_work_in_flight(app, *code) {
                     api.prevent_exit();
                 }
+            }
+            if matches!(event, tauri::RunEvent::Exit) {
+                local::shutdown_storage();
             }
             // macOS sends Reopen when the user clicks the dock icon. We always
             // surface the main window, even when other Clipy windows (the webcam

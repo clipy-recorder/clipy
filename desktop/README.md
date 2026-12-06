@@ -220,6 +220,14 @@ Each prints the path of the take's `recording.arec` last. `clipy sources
 its app data folder that only your user can open; nothing goes over the
 network. The first take an agent starts asks for your consent in the app.
 
+## Where recordings are stored
+
+By default, Clipy Local stores each take in its app data folder (`local-recordings` inside `app_data_dir()`). You can choose another folder—such as an external drive—in **Settings → Preferences → Recordings folder**, or click **Restore default** at any time.
+
+- **Follows the chosen folder:** each take's `<id>` directory containing `recording.mp4` (including the growing fragmented MP4 while recording), `recording.arec` (and `.tmp` writes), `frames/`, intermediate `audio/` chunks, capture sidecars (`recording.cursor.json`, `recording.input-events.json`, `recording.record-info.json`), `status.json`, `capture.json`, `metadata.json`, `transcript.json`, `moments.json`, `frames.json`, `frame-gaps.json`, `disclosure.json`, `meeting.json`, `meeting-notes.md`, `processing-diagnostic.json`, and per-take markers (`keep`, `unkept-at`, `agent-marks.json`, `agent-details.json`, `agent-take`, `talk-take`, `cancelled`).
+- **Stays in app data:** `settings.json`, `local-retention-days`, `local-recordings-folder.json`, `ui-locale`, `local-keys.json`, downloaded speech models, clipboard/dictation history, and agent bridge files (socket/pipe discovery, token, consent, and active mark journal).
+- **Existing takes & safety:** changing the folder never moves or deletes existing recordings; the Local library shows takes from both the default location and previously used custom folders, and retention sweeps also move expired (unkept) takes in previously used folders to the Trash/Recycle Bin when those folders are available. Broad locations (such as your home folder, a drive root, or Clipy's app-data directory and its parent) are refused, and webview asset access is scoped to verified individual take folders rather than the entire custom root. Before starting a take, Clipy checks that the active folder exists, is writable, and has at least 5 GB free. If a custom folder is missing, disconnected, read-only, or full, Clipy refuses to start with a clear error and a way to pick another folder or restore the default—never falling back silently. On macOS, access across launches is retained via a security-scoped bookmark rather than broad disk access.
+
 ## What stays on your machine
 
 Everything, unless you choose otherwise in Settings:

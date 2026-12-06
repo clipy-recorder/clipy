@@ -828,17 +828,19 @@ export interface StartRecordingFailure {
   code: string | null;
   level: RecordingGateLevel | null;
   quota: RecordingQuota | null;
+  storageIsCustom: boolean | null;
 }
 
 export function describeStartError(err: unknown): StartRecordingFailure {
   if (err && typeof err === "object" && !(err instanceof Error)) {
-    const { message, code, level, quota } = err as Record<string, unknown>;
+    const { message, code, level, quota, storageIsCustom } = err as Record<string, unknown>;
     if (typeof message === "string" && message.trim()) {
       return {
         message,
         code: typeof code === "string" ? code : null,
         level: isGateLevel(level) ? level : null,
         quota: coerceQuota(quota),
+        storageIsCustom: typeof storageIsCustom === "boolean" ? storageIsCustom : null,
       };
     }
   }
@@ -847,7 +849,12 @@ export function describeStartError(err: unknown): StartRecordingFailure {
     code: null,
     level: null,
     quota: null,
+    storageIsCustom: null,
   };
+}
+
+export function isLocalStorageError(failure: StartRecordingFailure): boolean {
+  return Boolean(failure.code?.startsWith("local_storage_"));
 }
 
 export interface UpdateInfo {
@@ -2215,6 +2222,49 @@ export function saveLocalRecordingVideo(id: string, name: string): Promise<Saved
 /** Export as ZIP…: `null` when the save dialog was cancelled. */
 export function exportLocalRecordingZip(id: string, name: string): Promise<SavedFileDto | null> {
   return invoke<SavedFileDto | null>("export_local_recording_zip", { id, name });
+}
+
+export type StorageFailureKind =
+  | "config_corrupt"
+  | "missing_or_unmounted"
+  | "not_a_directory"
+  | "not_writable"
+  | "low_space"
+  | "too_broad";
+
+export interface StorageIssueDto {
+  kind: StorageFailureKind;
+  message: string;
+}
+
+export interface LocalRecordingsFolderDto {
+  path: string;
+  defaultPath: string;
+  isCustom: boolean;
+  availableBytes: number | null;
+  issue: StorageIssueDto | null;
+}
+
+export function getLocalRecordingsFolder(): Promise<LocalRecordingsFolderDto | null> {
+  if (!hasTauriRuntime()) return Promise.resolve(null);
+  return invoke<LocalRecordingsFolderDto>("get_local_recordings_folder");
+}
+
+/** Opens the OS folder picker. `null` when the user cancelled the dialog. */
+export function pickLocalRecordingsFolder(): Promise<LocalRecordingsFolderDto | null> {
+  return invoke<LocalRecordingsFolderDto | null>("pick_local_recordings_folder");
+}
+
+export function resetLocalRecordingsFolder(): Promise<LocalRecordingsFolderDto> {
+  return invoke<LocalRecordingsFolderDto>("reset_local_recordings_folder");
+}
+
+export function onLocalRecordingsFolderChanged(
+  handler: (folder: LocalRecordingsFolderDto) => void,
+): Promise<UnlistenFn> {
+  return listenIfAvailable<LocalRecordingsFolderDto>("local-recordings-folder-changed", (event) =>
+    handler(event.payload),
+  );
 }
 
 /** The library window was asked to show a recording while already open. */
