@@ -319,7 +319,8 @@ test("Linux bundles deb, AppImage and rpm with a .desktop entry, MIME type and e
   const base = readConfig("tauri.conf.json");
   const linux = readConfig("tauri.linux.conf.json");
   assert.deepEqual(linux.bundle.targets, ["deb", "appimage", "rpm"]);
-  // A fixed, space-free binary name: /usr/bin/clipy-local, clipy-local.desktop.
+  // A fixed, space-free binary name: /usr/bin/clipy-local. (The installed
+  // entry is still named after the product: "Clipy Local.desktop".)
   assert.equal(linux.mainBinaryName, "clipy-local");
 
   // .arec gets its own MIME type (a Markdown subclass), never text/markdown
@@ -363,6 +364,10 @@ test("Linux bundles deb, AppImage and rpm with a .desktop entry, MIME type and e
     assert.ok(sizes.includes(`${size}.png`), `${size} icon`);
   }
   assert.ok(sizes.includes("icon.png"), "512 icon");
+  // tauri-codegen embeds the first .png as the default window icon, and the
+  // tray icon is built from it: 256px stays sharp at every tray and window
+  // size (16px would be blurry) at a quarter of the 512's embedded RGBA.
+  assert.equal(linux.bundle.icon.find((icon) => icon.endsWith(".png")), "icons/hicolor/256x256.png");
   // Tauri files a `@2x` icon under a `256x256@2` folder no icon theme reads.
   assert.ok(!sizes.some((icon) => icon.includes("@2x")), "no @2x icon on Linux");
   const wrapper = readFileSync(path.join(desktopDir, "scripts/tauri-local.mjs"), "utf8");

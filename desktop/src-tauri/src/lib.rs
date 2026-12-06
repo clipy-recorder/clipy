@@ -159,7 +159,6 @@ use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut,
 use tauri_plugin_store::StoreExt;
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt, EnvFilter};
 
-/// Describe a missing native operation in the error returned to the webview.
 /// The record hotkey: start the source picker when idle, stop a running take.
 /// Shared by the global-shortcut plugin and, on Wayland, the GlobalShortcuts
 /// portal (`spawn_wayland_portal_hotkey`).
@@ -233,6 +232,7 @@ fn spawn_wayland_portal_hotkey(app: tauri::AppHandle, accelerator: String) {
     }
 }
 
+/// Describe a missing native operation in the error returned to the webview.
 fn unsupported_on_this_platform(operation: &str) -> String {
     let platform = if cfg!(target_os = "linux") {
         "Linux"

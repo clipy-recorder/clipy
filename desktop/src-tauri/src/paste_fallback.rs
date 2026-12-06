@@ -316,6 +316,16 @@ mod mac {
             field,
         };
         if let Some(reason) = decide(&signals) {
+            // Nothing keeps the pop-up out of a Linux recording, so during a
+            // take a notification without the words stands in for it.
+            #[cfg(target_os = "linux")]
+            if crate::clipboard_history::take_under_way(app) {
+                tracing::info!(
+                    "talk paste may not have landed ({reason:?}); a take is under way, so no copy pop-up"
+                );
+                notify_while_recording(app, report.clipboard_written);
+                return report.keystroke_sent;
+            }
             tracing::info!(
                 "talk paste may not have landed ({reason:?}); showing the copy pop-up ({} chars)",
                 text.chars().count()
@@ -329,6 +339,21 @@ mod mac {
             }
         }
         report.keystroke_sent
+    }
+
+    #[cfg(target_os = "linux")]
+    fn notify_while_recording(app: &AppHandle, copied: bool) {
+        use tauri_plugin_notification::NotificationExt;
+        let _ = app
+            .notification()
+            .builder()
+            .title(crate::i18n::t("notifications.talkTitle"))
+            .body(crate::i18n::t(if copied {
+                "notifications.talkCopiedWhileRecording"
+            } else {
+                "notifications.talkKeptWhileRecording"
+            }))
+            .show();
     }
 
     fn notify_copied_only(app: &AppHandle) {
@@ -386,7 +411,8 @@ mod mac {
             }
             #[cfg(target_os = "windows")]
             crate::commands::exclude_window_from_capture(&sharing_window);
-            // X11 has no per-window capture exclusion.
+            // Linux has no per-window capture exclusion: the pop-up is not
+            // shown during a take instead (`clipboard_history::take_under_way`).
             #[cfg(target_os = "linux")]
             let _ = &sharing_window;
             Ok(())
@@ -477,6 +503,12 @@ mod mac {
                 return;
             };
             if !window.is_visible().unwrap_or(false) {
+                return;
+            }
+            // A take starting while it is up: gone before capture begins.
+            #[cfg(target_os = "linux")]
+            if crate::clipboard_history::take_under_way(&app) {
+                hide(&app, false);
                 return;
             }
             let hovered = pointer_over(&app, &window);

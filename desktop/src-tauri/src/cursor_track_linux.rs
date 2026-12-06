@@ -22,7 +22,12 @@
 //!   machine, including other sessions'. Clipy never opens it.
 //!
 //! Raw events are what a normal X client may select on its own connection;
-//! they carry a device's button number or keycode, never text. The tracker
+//! they carry a device's button number or keycode, never text. Buttons are
+//! selected while anything uses the monitor (the camera bubble, click-to-
+//! select); keys only while a recording's tracker subscribes, and the
+//! monitor closes its connection a few seconds after its last use. Escape
+//! outside a take (to cancel click-to-select, the pointer or the pen) is read
+//! from the Escape key's state alone ([`escape_watch`]). The tracker
 //! keeps only what the sidecar already stores on macOS and Windows (which
 //! modifier, or "a key that is not a modifier", see
 //! `cursor_track::sidecar_key_code`).
@@ -451,28 +456,76 @@ pub(crate) fn wheel_delta(button: u8) -> Option<(i32, i32)> {
 
 type EdgeQueue = Arc<Mutex<VecDeque<Edge>>>;
 
-#[derive(Default)]
+/// How long the monitor outlives its last use: a subscriber dropped, or the
+/// last poll of `primary_pressed_recently` / `current_cursor_type`. Then it
+/// closes its connection, which takes its selections off the server.
+const MONITOR_IDLE_STOP: Duration = Duration::from_secs(3);
+/// How often the monitor thread wakes, with no event, to see whether it is
+/// still used.
+const MONITOR_TICK: Duration = Duration::from_millis(50);
+
 struct Shared {
     subscribers: Vec<Weak<Mutex<VecDeque<Edge>>>>,
+    /// Raw key events are selected: only while a subscriber (the recording's
+    /// cursor tracker) is alive.
+    keys_selected: bool,
     last_escape_press: Option<Instant>,
     last_primary_press: Option<Instant>,
     cursor_name: String,
+    last_used: Instant,
+}
+
+impl Shared {
+    fn new(cursor_name: String) -> Self {
+        Self {
+            subscribers: Vec::new(),
+            keys_selected: false,
+            last_escape_press: None,
+            last_primary_press: None,
+            cursor_name,
+            last_used: Instant::now(),
+        }
+    }
+
+    fn has_subscribers(&self) -> bool {
+        self.subscribers
+            .iter()
+            .any(|queue| queue.strong_count() > 0)
+    }
+}
+
+/// The raw events the monitor selects: buttons always (clicks, the camera
+/// bubble's drag, click-to-select), keys only for a recording's tracker.
+/// Outside a take Clipy is told of no key at all.
+pub(crate) fn raw_event_mask(keys: bool) -> xinput::XIEventMask {
+    let buttons = xinput::XIEventMask::RAW_BUTTON_PRESS | xinput::XIEventMask::RAW_BUTTON_RELEASE;
+    if keys {
+        buttons | xinput::XIEventMask::RAW_KEY_PRESS | xinput::XIEventMask::RAW_KEY_RELEASE
+    } else {
+        buttons
+    }
 }
 
 pub(crate) struct Monitor {
     shared: Mutex<Shared>,
     alive: AtomicBool,
+    /// Shared with the monitor thread: x11rb connections take requests from
+    /// any thread while one waits for events.
+    conn: Arc<RustConnection>,
+    root: Window,
 }
 
 static MONITOR: Mutex<Option<Arc<Monitor>>> = parking_lot::const_mutex(None);
 static MONITOR_FAILED_AT: Mutex<Option<Instant>> = parking_lot::const_mutex(None);
 
-/// The process-wide raw-event monitor, started on first use. `None` when the
-/// server has no XInput 2.0 (then callers fall back to polling state).
+/// The process-wide raw-event monitor, started on first use and stopped
+/// [`MONITOR_IDLE_STOP`] after its last. `None` when the server has no
+/// XInput 2.0 (then callers fall back to polling state).
 fn monitor() -> Option<Arc<Monitor>> {
     let mut guard = MONITOR.lock();
     if let Some(monitor) = guard.as_ref() {
         if monitor.alive.load(Ordering::SeqCst) {
+            monitor.shared.lock().last_used = Instant::now();
             return Some(monitor.clone());
         }
         *guard = None;
@@ -497,6 +550,15 @@ fn monitor() -> Option<Arc<Monitor>> {
     }
 }
 
+/// The running monitor, if there is one, without starting it.
+fn running_monitor() -> Option<Arc<Monitor>> {
+    MONITOR
+        .lock()
+        .as_ref()
+        .filter(|monitor| monitor.alive.load(Ordering::SeqCst))
+        .cloned()
+}
+
 impl Monitor {
     fn start() -> anyhow::Result<Arc<Self>> {
         use anyhow::Context;
@@ -514,21 +576,7 @@ impl Monitor {
                 version.minor_version
             );
         }
-        let mask = xinput::XIEventMask::RAW_KEY_PRESS
-            | xinput::XIEventMask::RAW_KEY_RELEASE
-            | xinput::XIEventMask::RAW_BUTTON_PRESS
-            | xinput::XIEventMask::RAW_BUTTON_RELEASE;
-        conn.xinput_xi_select_events(
-            root,
-            // XIAllMasterDevices: one event per physical action, whichever
-            // keyboard or mouse it came from (XTest included).
-            &[xinput::EventMask {
-                deviceid: 1,
-                mask: vec![mask],
-            }],
-        )?
-        .check()
-        .context("select XInput2 raw events")?;
+        select_raw_events(&conn, root, false).context("select XInput2 raw events")?;
 
         let mut cursor_name = String::new();
         let xfixes = conn
@@ -553,28 +601,70 @@ impl Monitor {
         let keymap = KeyMap::load(&conn).unwrap_or_default();
 
         let monitor = Arc::new(Self {
-            shared: Mutex::new(Shared {
-                cursor_name,
-                ..Shared::default()
-            }),
+            shared: Mutex::new(Shared::new(cursor_name)),
             alive: AtomicBool::new(true),
+            conn: Arc::new(conn),
+            root,
         });
         let thread_monitor = monitor.clone();
         std::thread::Builder::new()
             .name("clipy-x11-input".into())
             .spawn(move || {
-                thread_monitor.run(conn, root, keymap);
+                thread_monitor.run(keymap);
                 thread_monitor.alive.store(false, Ordering::SeqCst);
             })
             .context("spawn the X11 input thread")?;
         Ok(monitor)
     }
 
-    fn run(&self, conn: RustConnection, root: Window, mut keymap: KeyMap) {
+    /// Selects raw keys too while `keys`, buttons only otherwise. Called
+    /// with `shared` locked, so the selection always matches the
+    /// subscribers.
+    fn set_keys_selected(&self, shared: &mut Shared, keys: bool) {
+        if shared.keys_selected == keys {
+            return;
+        }
+        match select_raw_events(&self.conn, self.root, keys) {
+            Ok(()) => shared.keys_selected = keys,
+            Err(error) => tracing::debug!("X11 input monitor selection (keys {keys}): {error:#}"),
+        }
+    }
+
+    /// Whether the monitor should stop now: nothing subscribed and nothing
+    /// polled it for [`MONITOR_IDLE_STOP`]. Decided with `MONITOR` locked so
+    /// `monitor()` never hands out one that is stopping.
+    fn stop_if_idle(self: &Arc<Self>) -> bool {
+        let mut guard = MONITOR.lock();
+        {
+            let shared = self.shared.lock();
+            if shared.has_subscribers() || shared.last_used.elapsed() < MONITOR_IDLE_STOP {
+                return false;
+            }
+        }
+        self.alive.store(false, Ordering::SeqCst);
+        if guard.as_ref().is_some_and(|m| Arc::ptr_eq(m, self)) {
+            *guard = None;
+        }
+        true
+    }
+
+    fn run(self: &Arc<Self>, mut keymap: KeyMap) {
+        let conn = &*self.conn;
+        let root = self.root;
         let mut atom_names: HashMap<u32, String> = HashMap::new();
         loop {
-            let event = match conn.wait_for_event() {
-                Ok(event) => event,
+            let event = match conn.poll_for_event() {
+                Ok(Some(event)) => event,
+                Ok(None) => {
+                    if self.stop_if_idle() {
+                        // Dropping the last reference to the connection
+                        // closes it, and the server forgets its selections.
+                        tracing::debug!("X11 input monitor stopped: no longer used");
+                        return;
+                    }
+                    wait_readable(conn, MONITOR_TICK);
+                    continue;
+                }
                 Err(error) => {
                     tracing::debug!("X11 input monitor stopped: {error}");
                     return;
@@ -582,8 +672,8 @@ impl Monitor {
             };
             let at = Instant::now();
             let edge = match event {
-                Event::XinputRawButtonPress(e) => button_edge(&conn, root, e.detail, true),
-                Event::XinputRawButtonRelease(e) => button_edge(&conn, root, e.detail, false),
+                Event::XinputRawButtonPress(e) => button_edge(conn, root, e.detail, true),
+                Event::XinputRawButtonRelease(e) => button_edge(conn, root, e.detail, false),
                 Event::XinputRawKeyPress(e) => key_edge(&keymap, e.detail, true),
                 Event::XinputRawKeyRelease(e) => key_edge(&keymap, e.detail, false),
                 Event::XfixesCursorNotify(e) => {
@@ -605,7 +695,7 @@ impl Monitor {
                     None
                 }
                 Event::MappingNotify(_) => {
-                    if let Some(fresh) = KeyMap::load(&conn) {
+                    if let Some(fresh) = KeyMap::load(conn) {
                         keymap = fresh;
                     }
                     None
@@ -633,6 +723,10 @@ impl Monitor {
             } => shared.last_primary_press = Some(edge.at),
             _ => {}
         }
+        if matches!(edge.kind, EdgeKind::Key { .. }) && !shared.has_subscribers() {
+            // A key event already on its way when the last subscriber left.
+            return;
+        }
         shared.subscribers.retain(|queue| {
             let Some(queue) = queue.upgrade() else {
                 return false;
@@ -645,6 +739,32 @@ impl Monitor {
             true
         });
     }
+}
+
+fn select_raw_events(conn: &RustConnection, root: Window, keys: bool) -> anyhow::Result<()> {
+    conn.xinput_xi_select_events(
+        root,
+        // XIAllMasterDevices: one event per physical action, whichever
+        // keyboard or mouse it came from (XTest included).
+        &[xinput::EventMask {
+            deviceid: 1,
+            mask: vec![raw_event_mask(keys)],
+        }],
+    )?
+    .check()?;
+    Ok(())
+}
+
+/// Waits until the connection has something to read, or `timeout`.
+fn wait_readable(conn: &RustConnection, timeout: Duration) {
+    use std::os::fd::AsRawFd;
+    let mut fd = libc::pollfd {
+        fd: conn.stream().as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    // SAFETY: one valid pollfd, on a socket the connection keeps open.
+    unsafe { libc::poll(&mut fd, 1, timeout.as_millis() as libc::c_int) };
 }
 
 fn button_edge(
@@ -678,11 +798,12 @@ fn key_edge(keymap: &KeyMap, detail: u32, pressed: bool) -> Option<EdgeKind> {
     })
 }
 
-/// An ordered feed of presses and releases for one reader (the cursor
-/// tracker). Edges before `subscribe` are not included.
+/// An ordered feed of presses and releases for one reader (the recording's
+/// cursor tracker). Edges before `subscribe` are not included. Raw key
+/// events are selected while at least one subscription is alive.
 pub(crate) struct Subscription {
     queue: EdgeQueue,
-    _monitor: Arc<Monitor>,
+    monitor: Arc<Monitor>,
 }
 
 impl Subscription {
@@ -691,28 +812,43 @@ impl Subscription {
     }
 }
 
+impl Drop for Subscription {
+    fn drop(&mut self) {
+        let mut shared = self.monitor.shared.lock();
+        let ours = Arc::as_ptr(&self.queue);
+        shared
+            .subscribers
+            .retain(|queue| queue.as_ptr() != ours && queue.strong_count() > 0);
+        shared.last_used = Instant::now();
+        if !shared.has_subscribers() {
+            self.monitor.set_keys_selected(&mut shared, false);
+        }
+    }
+}
+
 pub(crate) fn subscribe() -> Option<Subscription> {
     let monitor = monitor()?;
     let queue: EdgeQueue = Arc::new(Mutex::new(VecDeque::new()));
-    monitor
-        .shared
-        .lock()
-        .subscribers
-        .push(Arc::downgrade(&queue));
-    Some(Subscription {
-        queue,
-        _monitor: monitor,
-    })
+    {
+        let mut shared = monitor.shared.lock();
+        shared.subscribers.push(Arc::downgrade(&queue));
+        monitor.set_keys_selected(&mut shared, true);
+    }
+    Some(Subscription { queue, monitor })
 }
 
-/// Escape was pressed within the last [`PRESS_LATCH`].
+/// Escape was pressed within the last [`PRESS_LATCH`]: from the raw key
+/// events while a recording's tracker has them selected, and otherwise from
+/// [`escape_watch`], which reads only the Escape key's state while someone
+/// keeps asking (click-to-select, the pointer, the pen).
 pub(crate) fn escape_pressed_recently() -> bool {
-    monitor().is_some_and(|m| {
+    let from_events = running_monitor().is_some_and(|m| {
         m.shared
             .lock()
             .last_escape_press
             .is_some_and(|at| at.elapsed() < PRESS_LATCH)
-    })
+    });
+    escape_watch::pressed_recently() || from_events
 }
 
 /// The primary button was pressed within the last [`PRESS_LATCH`].
@@ -729,6 +865,90 @@ pub(crate) fn primary_pressed_recently() -> bool {
 /// caller cares about is not the one that starts it.
 pub(crate) fn warm_up() {
     let _ = monitor();
+}
+
+/// Escape taps for callers outside a recording, without selecting any key
+/// event: a thread reads the Escape key's bit from `QueryKeymap` every few
+/// milliseconds, and only while a caller has asked within [`LINGER`]. Fast
+/// enough for a tap far shorter than the callers' own polls (an
+/// `xdotool key Escape` is held a few milliseconds).
+mod escape_watch {
+    use super::*;
+
+    const POLL: Duration = Duration::from_millis(2);
+    const LINGER: Duration = Duration::from_secs(1);
+
+    struct State {
+        running: bool,
+        last_asked: Option<Instant>,
+        last_press: Option<Instant>,
+        failed_at: Option<Instant>,
+    }
+
+    static STATE: Mutex<State> = parking_lot::const_mutex(State {
+        running: false,
+        last_asked: None,
+        last_press: None,
+        failed_at: None,
+    });
+
+    pub(super) fn pressed_recently() -> bool {
+        let mut state = STATE.lock();
+        state.last_asked = Some(Instant::now());
+        if !state.running
+            && state
+                .failed_at
+                .is_none_or(|at| at.elapsed() >= RECONNECT_AFTER)
+        {
+            let spawned = std::thread::Builder::new()
+                .name("clipy-x11-escape".into())
+                .spawn(watch);
+            state.running = spawned.is_ok();
+        }
+        state
+            .last_press
+            .is_some_and(|at| at.elapsed() < PRESS_LATCH)
+    }
+
+    #[cfg(test)]
+    pub(super) fn running() -> bool {
+        STATE.lock().running
+    }
+
+    fn watch() {
+        let connected = crate::linux_x11::connect().ok().and_then(|(conn, _)| {
+            let escape = KeyMap::load(&conn)?.keycode_for(XK_ESCAPE)?;
+            Some((conn, escape))
+        });
+        let Some((conn, escape)) = connected else {
+            let mut state = STATE.lock();
+            state.running = false;
+            state.failed_at = Some(Instant::now());
+            return;
+        };
+        let mut was_down = false;
+        loop {
+            {
+                let mut state = STATE.lock();
+                if state.last_asked.is_none_or(|at| at.elapsed() >= LINGER) {
+                    state.running = false;
+                    return;
+                }
+            }
+            let Some(keys) = conn.query_keymap().ok().and_then(|c| c.reply().ok()) else {
+                let mut state = STATE.lock();
+                state.running = false;
+                state.failed_at = Some(Instant::now());
+                return;
+            };
+            let down = keymap_bit(&keys.keys, escape);
+            if down && !was_down {
+                STATE.lock().last_press = Some(Instant::now());
+            }
+            was_down = down;
+            std::thread::sleep(POLL);
+        }
+    }
 }
 
 /// Folds key edges into held state: one press per physical key (autorepeat
@@ -963,6 +1183,17 @@ pub(crate) fn live_x11_test_lock() -> parking_lot::MutexGuard<'static, ()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keys_are_selected_only_when_asked_for() {
+        use xinput::XIEventMask as M;
+        let buttons = raw_event_mask(false);
+        assert!(buttons.contains(M::RAW_BUTTON_PRESS) && buttons.contains(M::RAW_BUTTON_RELEASE));
+        assert!(!buttons.contains(M::RAW_KEY_PRESS) && !buttons.contains(M::RAW_KEY_RELEASE));
+        let keys = raw_event_mask(true);
+        assert!(keys.contains(M::RAW_KEY_PRESS) && keys.contains(M::RAW_KEY_RELEASE));
+        assert!(keys.contains(M::RAW_BUTTON_PRESS));
+    }
 
     #[test]
     fn keysym_rows_classify_modifiers_escape_and_typing() {
@@ -1243,6 +1474,91 @@ mod live_tests {
             events.len(),
             displays.len()
         );
+    }
+
+    /// What the monitor has selected on the root, as the server has it.
+    fn selected_on_root(monitor: &Monitor) -> Option<xinput::XIEventMask> {
+        let reply = monitor
+            .conn
+            .xinput_xi_get_selected_events(monitor.root)
+            .ok()?
+            .reply()
+            .ok()?;
+        reply
+            .masks
+            .iter()
+            .find(|m| m.deviceid == 1)
+            .and_then(|m| m.mask.first().copied())
+    }
+
+    #[test]
+    fn keys_are_selected_only_while_a_recording_subscribes() {
+        let Some(display) = live_display() else {
+            return;
+        };
+        let _x11 = live_x11_test_lock();
+        use xinput::XIEventMask as M;
+        // Outside a take (the camera bubble, click-to-select): buttons only.
+        let monitor = monitor().unwrap_or_else(|| panic!("XInput2 raw events on {display}"));
+        let selected = selected_on_root(&monitor).expect("a selection on the root");
+        assert!(selected.contains(M::RAW_BUTTON_PRESS), "{selected:?}");
+        assert!(
+            !selected.contains(M::RAW_KEY_PRESS),
+            "keys outside a take: {selected:?}"
+        );
+        assert!(
+            !selected.contains(M::RAW_KEY_RELEASE),
+            "keys outside a take: {selected:?}"
+        );
+
+        // A recording's tracker subscribes: keys too, while it lasts.
+        let first = subscribe().expect("subscription");
+        let second = subscribe().expect("subscription");
+        let selected = selected_on_root(&monitor).unwrap();
+        assert!(selected.contains(M::RAW_KEY_PRESS) && selected.contains(M::RAW_KEY_RELEASE));
+        drop(first);
+        assert!(selected_on_root(&monitor)
+            .unwrap()
+            .contains(M::RAW_KEY_PRESS));
+        xdotool(&["key", "a"]);
+        settle();
+        assert!(second
+            .drain()
+            .iter()
+            .any(|e| matches!(e.kind, EdgeKind::Key { .. })));
+        drop(second);
+        let selected = selected_on_root(&monitor).unwrap();
+        assert!(
+            !selected.contains(M::RAW_KEY_PRESS),
+            "keys after the take: {selected:?}"
+        );
+        assert!(selected.contains(M::RAW_BUTTON_PRESS));
+
+        // Escape still cancels outside a take, read from its state alone:
+        // a tap far shorter than a poll is seen, with no key selected.
+        assert!(!escape_pressed_recently());
+        assert!(escape_watch::running());
+        std::thread::sleep(Duration::from_millis(50));
+        xdotool(&["key", "Escape"]);
+        assert!(escape_pressed_recently(), "the Escape tap");
+        assert!(!selected_on_root(&monitor)
+            .unwrap()
+            .contains(M::RAW_KEY_PRESS));
+
+        // Unused, the monitor stops and closes its connection.
+        let started = Instant::now();
+        while monitor.alive.load(Ordering::SeqCst) {
+            assert!(
+                started.elapsed() < MONITOR_IDLE_STOP + Duration::from_secs(2),
+                "the monitor outlived its last use"
+            );
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        assert!(running_monitor().is_none());
+        drop(monitor);
+        // The Escape watch stops too once nobody asks.
+        std::thread::sleep(Duration::from_millis(1200));
+        assert!(!escape_watch::running());
     }
 
     #[test]

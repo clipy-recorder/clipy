@@ -55,7 +55,10 @@
       "dictateFailed": "Clipy could not turn this dictation into words, so nothing was pasted.",
       "dictateInterrupted": "Dictation stopped because a recording started. Nothing was pasted.",
       "dictateNeedsModelWindows": "Dictate turns your words into text on this PC. Download the transcription model in Clipy Settings, Transcription, then hold the key again.",
-      "talkCopiedOnlyWindows": "Copied. Press Ctrl+V to paste."
+      "talkCopiedOnlyWindows": "Copied. Press Ctrl+V to paste.",
+      "talkCopiedWhileRecording": "Copied. Press Ctrl+V to paste. Your words are not shown on screen while you record, and are kept in Clipy, Transcribe.",
+      "talkKeptWhileRecording": "Your words are not shown on screen while you record. They are kept in Clipy, Transcribe.",
+      "clipboardClosedWhileRecording": "Clipboard history stays closed while you record, so what you copied stays out of the recording."
     },
     "windowTitles": {
       "dictation": "Clipy dictation",
@@ -818,6 +821,7 @@
     "camera": {
       "permissionBubble": "Camera permission is needed for the webcam bubble. Enable Camera access for Clipy in System Settings.",
       "noCamera": "No camera detected. Connect a camera (or open the MacBook lid) to use the bubble.",
+      "noCameraOnDevice": "No camera detected. Connect a camera to this {device} to use the bubble.",
       "failedToStart": "Camera failed to start: {error}",
       "settingsUnavailable": "Camera settings unavailable: {error}",
       "permissionList": "Camera permission is needed to use the webcam bubble. Enable Camera access for Clipy in System Settings.",
@@ -1526,11 +1530,11 @@
         "unknown": "Session not detected"
       },
       "title": "Nothing to allow on Linux",
-      "titleWayland": "Your desktop asks before each recording",
-      "bodyX11": "You are on an <b>X11</b> session, so Clipy can record the screen, a window or an area you pick without asking for anything. It only captures while you record.",
-      "bodyWayland": "You are on a <b>Wayland</b> session. Wayland lets no app read the screen by itself, so when you start a recording your desktop shows its own <b>Share your screen</b> dialog. Pick the screen or window there, and Clipy records it.",
+      "titleWayland": "Your desktop asks before Clipy records",
+      "bodyX11": "You are on an <b>X11</b> session, so Clipy can record the screen, a window or an area you pick without asking for anything. It only captures while you record, and then it also notes your clicks and which kind of key you press (Ctrl, Shift or any other key), never what you type.",
+      "bodyWayland": "You are on a <b>Wayland</b> session. Wayland lets no app read the screen by itself, so when you start a recording your desktop shows its own <b>Share your screen</b> dialog. Pick the screen or window there, and Clipy records it. Your desktop may remember that choice, so later recordings start without asking, until you take it back in your desktop's settings.",
       "waylandClicks": "Recordings on Wayland may not show your clicks yet. Log in to an X11 session (\"Ubuntu on Xorg\", or \"Plasma (X11)\") to get click markers.",
-      "bodyUnknown": "Clipy could not tell which session this is. On <b>X11</b> it records the screen directly. On <b>Wayland</b> your desktop shows its own <b>Share your screen</b> dialog when a recording starts, and Clipy records what you pick there.",
+      "bodyUnknown": "Clipy could not tell which session this is. On <b>X11</b> it records the screen directly. On <b>Wayland</b> your desktop shows its own <b>Share your screen</b> dialog when a recording starts (it may remember your choice for later ones), and Clipy records what you pick there.",
       "devices": "The microphone and camera need no permission on Linux. Turn them on in the recorder when you want them."
     },
     "transcription": {
@@ -1794,6 +1798,7 @@
     "reasons": {
       "clipboardFailed": "Clipy could not put this on the clipboard. Copy it here.",
       "noAccessibility": "Turn on Clipy in System Settings, Privacy & Security, Accessibility to paste automatically.",
+      "noAccessibilityLinux": "Clipy cannot paste into this app for you. It is on your clipboard: press Ctrl+V.",
       "notPasted": "Clipy could not paste this. It is on your clipboard.",
       "intoClipy": "Clipy was in front, so this may not have been pasted where you wanted.",
       "appChanged": "You switched apps, so this may not have been pasted where you wanted.",

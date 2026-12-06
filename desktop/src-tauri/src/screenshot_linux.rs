@@ -344,6 +344,22 @@ pub(crate) fn reveal_in_file_manager(path: &Path) -> Result<(), String> {
         .map_err(|e| format!("open the screenshots folder: {e}"))
 }
 
+/// The screenshot the webview asks to reveal, canonicalized: an absolute
+/// path to an existing regular file inside the screenshots folder `dir`.
+pub(crate) fn screenshot_to_reveal(dir: &Path, path: &str) -> Result<std::path::PathBuf, String> {
+    let refuse = || "Only screenshots in the Clipy Screenshots folder can be shown.".to_string();
+    let path = Path::new(path);
+    if !path.is_absolute() {
+        return Err(refuse());
+    }
+    let dir = std::fs::canonicalize(dir).map_err(|_| refuse())?;
+    let file = std::fs::canonicalize(path).map_err(|_| refuse())?;
+    if !file.starts_with(&dir) || !std::fs::metadata(&file).is_ok_and(|m| m.is_file()) {
+        return Err(refuse());
+    }
+    Ok(file)
+}
+
 /// A `file://` URI for an absolute path, percent-encoding everything but
 /// unreserved characters and `/`.
 pub(crate) fn file_uri(path: &Path) -> String {
@@ -361,6 +377,35 @@ pub(crate) fn file_uri(path: &Path) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_saved_screenshots_are_revealed() {
+        use super::screenshot_to_reveal;
+        let base = tempfile::tempdir().unwrap();
+        let dir = base.path().join("Clipy Screenshots");
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        let shot = dir.join("Shot 1.png");
+        std::fs::write(&shot, b"png").unwrap();
+        std::fs::write(base.path().join("secret.png"), b"no").unwrap();
+        let canonical = std::fs::canonicalize(&shot).unwrap();
+
+        let reveal = |path: &str| screenshot_to_reveal(&dir, path);
+        assert_eq!(reveal(shot.to_str().unwrap()), Ok(canonical.clone()));
+        // Through a `..` that comes back inside: canonicalized first.
+        let roundabout = dir.join("sub/../Shot 1.png");
+        assert_eq!(reveal(roundabout.to_str().unwrap()), Ok(canonical));
+        // Relative, a URL, a folder, outside, missing, escaping by `..`.
+        assert!(reveal("Shot 1.png").is_err());
+        assert!(reveal("https://example.com/x.png").is_err());
+        assert!(reveal(dir.join("sub").to_str().unwrap()).is_err());
+        assert!(reveal(base.path().join("secret.png").to_str().unwrap()).is_err());
+        assert!(reveal(dir.join("missing.png").to_str().unwrap()).is_err());
+        assert!(reveal(dir.join("../secret.png").to_str().unwrap()).is_err());
+        // A symlink in the folder pointing out of it.
+        let link = dir.join("link.png");
+        std::os::unix::fs::symlink(base.path().join("secret.png"), &link).unwrap();
+        assert!(reveal(link.to_str().unwrap()).is_err());
+    }
+
     use super::*;
 
     const BGRX: PixelFormat = PixelFormat {
