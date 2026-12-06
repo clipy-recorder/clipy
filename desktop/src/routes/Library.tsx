@@ -665,6 +665,9 @@ function RecordingDetail({ row, onChanged }: { row: LocalLibraryRowDto; onChange
           </div>
         ) : recording ? (
           <video
+            // A take selected while it records loaded the growing file's
+            // length; start the player over once the file is sealed.
+            key={row.sealed ? "sealed" : "live"}
             ref={videoRef}
             src={videoSrc}
             controls

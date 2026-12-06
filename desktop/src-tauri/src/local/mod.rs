@@ -1013,6 +1013,16 @@ pub fn finish(dir: &Path, metadata: &crate::types::RecordingMetadata) -> Result<
     if metadata.bytes == 0 {
         bail!("Local capture produced no usable video. Saved files remain on this {DEVICE}.");
     }
+    // The encoder has finished by now. It writes the real length into
+    // `mvhd` when it finishes cleanly; when it could not (a flush error),
+    // `mvhd` still says 0 and GStreamer, the Linux library's player, would
+    // show a few seconds. Fill it in while nothing else writes the file.
+    #[cfg(target_os = "linux")]
+    if metadata.duration_ms > 0
+        && crate::mp4_boxes::fill_movie_duration_in(&metadata.file_path, metadata.duration_ms)
+    {
+        tracing::info!(duration_ms = metadata.duration_ms, "filled a take's movie duration at stop");
+    }
     let mut value = serde_json::to_value(metadata)?;
     value["mode"] = json!("local");
     value["mediaType"] = json!("video/mp4");
@@ -1262,10 +1272,10 @@ fn process<R: Runtime>(
     status(app, dir, "transcribing", &edition::transcribing_message(app))?;
     #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
     let video = dir.join("recording.mp4");
-    // The encoder writes the real length into `mvhd` when it finishes
-    // cleanly; a take it never finished (a crash, a flush error) or that an
-    // older build wrote still says 0, and GStreamer, the Linux library's
-    // player, then shows a few seconds and a seek bar to match.
+    // A take that is processed again (Retry) after a crash, or that an
+    // older build wrote, can still say 0 in `mvhd` (see `finish`, which
+    // covers new takes): fill it from metadata.json, which only exists once
+    // the encoder is done. A new take gets here before that file exists.
     #[cfg(target_os = "linux")]
     if let Some(duration_ms) = std::fs::read(dir.join("metadata.json"))
         .ok()
@@ -4354,6 +4364,41 @@ mod tests {
         assert_eq!(std::fs::read(video).unwrap(), b"saved video");
         // Preserve corrupt evidence for diagnosis; don't silently discard it.
         assert_eq!(std::fs::read(dir.path().join("transcript.json")).unwrap(), b"{");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn stop_fills_a_zero_movie_duration() {
+        // ftyp, then a moov whose mvhd (version 0, timescale 1000) says 0,
+        // as a take the encoder could not finish cleanly is left.
+        fn boxed(kind: &[u8; 4], payload: &[u8]) -> Vec<u8> {
+            let mut out = ((8 + payload.len()) as u32).to_be_bytes().to_vec();
+            out.extend_from_slice(kind);
+            out.extend_from_slice(payload);
+            out
+        }
+        let mut mvhd = vec![0u8; 12];
+        mvhd.extend_from_slice(&1000u32.to_be_bytes());
+        mvhd.extend_from_slice(&0u32.to_be_bytes());
+        mvhd.extend(std::iter::repeat_n(0u8, 80));
+        let mut bytes = boxed(b"ftyp", &[0u8; 20]);
+        bytes.extend(boxed(b"moov", &boxed(b"mvhd", &mvhd)));
+        bytes.extend(boxed(b"mdat", &[1u8; 64]));
+
+        let dir = tempfile::tempdir().unwrap();
+        let video = dir.path().join("recording.mp4");
+        std::fs::write(&video, &bytes).unwrap();
+        finish(dir.path(), &crate::types::RecordingMetadata {
+            recording_id: "mvhd-test".into(),
+            file_path: video.clone(),
+            bytes: bytes.len() as u64,
+            duration_ms: 4_250,
+        })
+        .unwrap();
+        let after = std::fs::read(&video).unwrap();
+        let at = 28 + 8 + 8 + 16;
+        assert_eq!(after[at..at + 4], 4_250u32.to_be_bytes());
+        assert_eq!(after.len(), bytes.len());
     }
 
     #[test]

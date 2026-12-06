@@ -496,7 +496,9 @@ impl Shared {
 
 /// The raw events the monitor selects: buttons always (clicks, the camera
 /// bubble's drag, click-to-select), keys only for a recording's tracker.
-/// Outside a take Clipy is told of no key at all.
+/// Outside a take no key event is selected; the pointer and pen shortcuts
+/// read only the state of Ctrl, Shift and Escape (`QueryKeymap`), and keep
+/// nothing else.
 pub(crate) fn raw_event_mask(keys: bool) -> xinput::XIEventMask {
     let buttons = xinput::XIEventMask::RAW_BUTTON_PRESS | xinput::XIEventMask::RAW_BUTTON_RELEASE;
     if keys {
@@ -842,13 +844,16 @@ pub(crate) fn subscribe() -> Option<Subscription> {
 /// [`escape_watch`], which reads only the Escape key's state while someone
 /// keeps asking (click-to-select, the pointer, the pen).
 pub(crate) fn escape_pressed_recently() -> bool {
+    let mut keys_selected = false;
     let from_events = running_monitor().is_some_and(|m| {
-        m.shared
-            .lock()
+        let shared = m.shared.lock();
+        keys_selected = shared.has_subscribers();
+        shared
             .last_escape_press
             .is_some_and(|at| at.elapsed() < PRESS_LATCH)
     });
-    escape_watch::pressed_recently() || from_events
+    // During a take the raw key events already carry Escape: no polling.
+    from_events || (!keys_selected && escape_watch::pressed_recently())
 }
 
 /// The primary button was pressed within the last [`PRESS_LATCH`].
@@ -868,14 +873,15 @@ pub(crate) fn warm_up() {
 }
 
 /// Escape taps for callers outside a recording, without selecting any key
-/// event: a thread reads the Escape key's bit from `QueryKeymap` every few
-/// milliseconds, and only while a caller has asked within [`LINGER`]. Fast
-/// enough for a tap far shorter than the callers' own polls (an
-/// `xdotool key Escape` is held a few milliseconds).
+/// event: a thread reads the Escape key's bit from `QueryKeymap` every
+/// [`POLL`], and only while a caller has asked within [`LINGER`]. A person's
+/// tap holds the key 30 ms or more, so 15 ms catches it at a fraction of the
+/// wake-ups (Show Pointer can keep asking for hours). While a recording has
+/// raw key events selected, they answer instead and this does not run.
 mod escape_watch {
     use super::*;
 
-    const POLL: Duration = Duration::from_millis(2);
+    const POLL: Duration = Duration::from_millis(15);
     const LINGER: Duration = Duration::from_secs(1);
 
     struct State {
@@ -1535,11 +1541,14 @@ mod live_tests {
         assert!(selected.contains(M::RAW_BUTTON_PRESS));
 
         // Escape still cancels outside a take, read from its state alone:
-        // a tap far shorter than a poll is seen, with no key selected.
+        // a person's tap (held well past one poll) is seen, with no key
+        // selected.
         assert!(!escape_pressed_recently());
         assert!(escape_watch::running());
         std::thread::sleep(Duration::from_millis(50));
-        xdotool(&["key", "Escape"]);
+        xdotool(&["keydown", "Escape"]);
+        std::thread::sleep(Duration::from_millis(40));
+        xdotool(&["keyup", "Escape"]);
         assert!(escape_pressed_recently(), "the Escape tap");
         assert!(!selected_on_root(&monitor)
             .unwrap()

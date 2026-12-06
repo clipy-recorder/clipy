@@ -4384,8 +4384,10 @@ mod window_picker_tests {
         std::thread::sleep(Duration::from_millis(300));
         let (picked, _) = pick_after(click_at(px, py));
         assert_eq!(picked, Some(a.id));
-        // Escape, tapped faster than the loop polls, cancels.
-        let (picked, _) = pick_after(vec![args(&["key", "Escape"])]);
+        // Escape, tapped as a person does (shorter than the loop's polls),
+        // cancels.
+        let (picked, _) =
+            pick_after(vec![args(&["keydown", "Escape", "sleep", "0.04", "keyup", "Escape"])]);
         assert_eq!(picked, None);
         // Put B back where it was.
         xdotool(&args(&[

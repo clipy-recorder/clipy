@@ -33,8 +33,6 @@ use tokio::net::{TcpListener, TcpStream};
 const MAX_CONNECTIONS: usize = 32;
 /// How long a connection may take to send its request headers.
 const HEADER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
-/// How long one write of the body may wait on a player that does not read.
-const WRITE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
 struct Server {
     port: u16,
@@ -218,23 +216,10 @@ async fn serve(stream: TcpStream, root: &Path, token: &str, port: u16) -> Result
     write.write_all(header.as_bytes()).await?;
     if method == "GET" && length > 0 {
         handle.seek(std::io::SeekFrom::Start(start)).await?;
-        // A player that stops reading must not hold the file and the
-        // connection slot forever: give up once a write stalls.
-        let mut remaining = length;
-        let mut chunk = vec![0u8; 64 * 1024];
-        while remaining > 0 {
-            let want = chunk
-                .len()
-                .min(usize::try_from(remaining).unwrap_or(usize::MAX));
-            let read = handle.read(&mut chunk[..want]).await?;
-            if read == 0 {
-                break;
-            }
-            tokio::time::timeout(WRITE_TIMEOUT, write.write_all(&chunk[..read]))
-                .await
-                .context("the player stopped reading")??;
-            remaining -= read as u64;
-        }
+        // No write timeout: a paused player stops reading and resumes on
+        // the same connection, and only a client holding the token gets
+        // this far, so a stalled read costs that client its own slot.
+        tokio::io::copy(&mut handle.take(length), &mut write).await?;
     }
     write.shutdown().await.ok();
     Ok(())
