@@ -1,19 +1,31 @@
-import { useEffect, useState } from "react";
-import { onCountdownTick } from "../lib/bridge";
+import { useEffect, useRef, useState } from "react";
+import { onCountdownTick, onRecordingStateChanged } from "../lib/bridge";
 
 export default function Countdown() {
   const [n, setN] = useState<number | null>(null);
   const [tick, setTick] = useState(0);
+  const recordingIdRef = useRef<string | null>(null);
 
   useEffect(() => {
     let unlisten: (() => void) | undefined;
-    onCountdownTick((value) => {
+    let unlistenState: (() => void) | undefined;
+    onCountdownTick((value, recordingId) => {
+      if (recordingId !== recordingIdRef.current) return;
       setN(value);
       setTick((t) => t + 1);
     }).then((fn) => {
       unlisten = fn;
     });
-    return () => unlisten?.();
+    onRecordingStateChanged((state) => {
+      recordingIdRef.current = state.phase === "countdown" ? state.recording_id : null;
+      if (state.phase !== "countdown") setN(null);
+    }).then((fn) => {
+      unlistenState = fn;
+    });
+    return () => {
+      unlisten?.();
+      unlistenState?.();
+    };
   }, []);
 
   return (
