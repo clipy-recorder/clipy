@@ -1056,7 +1056,7 @@ impl RecordingController {
         // watchdog and any later `clipy session stop` can't act on a stale
         // session. No-op on the agent's own stop path (it already took SESSION)
         // and on plain human/web recordings (no session to match).
-        crate::agent_bridge::clear_session_for(&recording_id);
+        crate::agent_bridge::clear_session_for(app, &recording_id, true);
 
         // Stop the cursor tracker FIRST so we capture as much of the
         // user's final interaction as possible. We harvest the events
@@ -1667,7 +1667,7 @@ impl RecordingController {
             }
             // Same as stop(): clear any agent session bound to this recording so
             // a human Cancel can't leave a stale session for the watchdog.
-            crate::agent_bridge::clear_session_for(&active.recording_id);
+            crate::agent_bridge::clear_session_for(app, &active.recording_id, false);
             // Stop the cursor tracker first so its thread joins cleanly;
             // we discard the events because a cancelled recording has no
             // sidecar consumer.
