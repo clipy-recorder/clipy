@@ -355,6 +355,112 @@ export function tokensInCore(plan: ChunkPlan, tokens: string[], timestamps: numb
   return out;
 }
 
+type TimedToken = { token: string; t: number };
+
+export interface ChunkTokenResult {
+  plan: ChunkPlan;
+  tokens: string[];
+  /** Seconds relative to the audio this piece was given. */
+  timestamps: number[];
+}
+
+/** Most tokens per side to align, so the DP table stays small. An overlap of a few seconds holds far fewer. */
+const MAX_ALIGN_TOKENS = 256;
+/** How far apart two pieces may time the same token. */
+const MAX_TOKEN_DRIFT_SEC = 0.5;
+
+/**
+ * Put the pieces' tokens on the recording's timeline as one list. Where two
+ * pieces heard the same token in their shared audio, switch from one to the
+ * other right after it (the match nearest the cut), so timing drift cannot
+ * drop, double or reorder tokens there. With no match, each side keeps its core.
+ */
+export function mergeChunkTokens(chunks: ChunkTokenResult[]): TimedToken[] {
+  let out: TimedToken[] = [];
+  let prev: ChunkPlan | undefined;
+  for (const { plan, tokens, timestamps } of chunks) {
+    const next: TimedToken[] = [];
+    for (let i = 0; i < tokens.length; i++) {
+      const rel = timestamps[i];
+      if (typeof rel !== "number" || !Number.isFinite(rel)) continue;
+      next.push({ token: tokens[i], t: rel + plan.extractStartSec });
+    }
+    if (!prev) {
+      out = next.filter((x) => x.t >= plan.keepStartSec);
+    } else {
+      const seam = findSeam(out, next, prev, plan);
+      const { keepEndSec } = prev;
+      out = seam
+        ? out.slice(0, seam[0] + 1).concat(next.slice(seam[1] + 1))
+        : out.filter((x) => x.t < keepEndSec).concat(next.filter((x) => x.t >= plan.keepStartSec));
+    }
+    prev = plan;
+  }
+  const end = prev?.keepEndSec ?? Infinity;
+  // The two pieces' clocks differ slightly; never let time step back at a seam,
+  // or a later sort by time would reorder tokens.
+  let last = -Infinity;
+  return out.filter((x) => x.t < end).map(({ token, t }) => ({ token, t: (last = Math.max(last, t)) }));
+}
+
+/**
+ * Align the tokens both pieces heard (longest common subsequence, ties broken
+ * by least timing drift) and return the indexes into `left` and `right` of the
+ * matched pair nearest the cut, or null when nothing matches.
+ */
+function findSeam(left: TimedToken[], right: TimedToken[], leftPlan: ChunkPlan, rightPlan: ChunkPlan): [number, number] | null {
+  const from = Math.max(leftPlan.extractStartSec, rightPlan.extractStartSec);
+  const to = Math.min(leftPlan.extractStartSec + leftPlan.extractDurSec, rightPlan.extractStartSec + rightPlan.extractDurSec);
+  if (!(to > from)) return null;
+  const cut = rightPlan.keepStartSec;
+  const shared = (items: TimedToken[]) => {
+    const all = items.map((x, index) => ({ ...x, index })).filter((x) => x.t >= from && x.t < to);
+    if (all.length <= MAX_ALIGN_TOKENS) return all;
+    // Keep the tokens around the cut.
+    const at = all.filter((x) => x.t < cut).length;
+    const start = Math.max(0, Math.min(at - MAX_ALIGN_TOKENS / 2, all.length - MAX_ALIGN_TOKENS));
+    return all.slice(start, start + MAX_ALIGN_TOKENS);
+  };
+  const a = shared(left);
+  const b = shared(right);
+
+  type Cell = { count: number; drift: number; step: "up" | "left" | "match" };
+  const better = (x: Cell, y: Cell) => x.count > y.count || (x.count === y.count && x.drift < y.drift);
+  const dp: Cell[][] = Array.from({ length: a.length + 1 }, () =>
+    Array.from({ length: b.length + 1 }, (): Cell => ({ count: 0, drift: 0, step: "up" })),
+  );
+  for (let i = 1; i <= a.length; i++) {
+    for (let j = 1; j <= b.length; j++) {
+      let best: Cell = better(dp[i][j - 1], dp[i - 1][j]) ? { ...dp[i][j - 1], step: "left" } : { ...dp[i - 1][j], step: "up" };
+      const drift = Math.abs(a[i - 1].t - b[j - 1].t);
+      if (a[i - 1].token === b[j - 1].token && drift <= MAX_TOKEN_DRIFT_SEC) {
+        const diag = dp[i - 1][j - 1];
+        const matched: Cell = { count: diag.count + 1, drift: diag.drift + drift, step: "match" };
+        if (better(matched, best)) best = matched;
+      }
+      dp[i][j] = best;
+    }
+  }
+
+  let seam: [number, number] | null = null;
+  let nearest = Infinity;
+  for (let i = a.length, j = b.length; i > 0 && j > 0; ) {
+    const { step } = dp[i][j];
+    if (step === "up") i--;
+    else if (step === "left") j--;
+    else {
+      const x = a[--i];
+      const y = b[--j];
+      const distance = Math.abs((x.t + y.t) / 2 - cut);
+      if (distance < nearest) {
+        nearest = distance;
+        seam = [x.index, y.index];
+      }
+    }
+  }
+  return seam;
+}
+
 /**
  * Segments that are already on the recording's timeline (seconds) as sorted,
  * non-overlapping ms segments, clamped to [0, totalSec].
