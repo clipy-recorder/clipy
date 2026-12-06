@@ -2100,6 +2100,10 @@ export function hideNotesWindow(): Promise<void> {
   return invoke<void>("hide_notes_window");
 }
 
+export function focusNotesWindow(): Promise<void> {
+  return invoke<void>("focus_notes_window");
+}
+
 export function toggleNotesWindow(): Promise<boolean> {
   return invoke<boolean>("toggle_notes_window");
 }

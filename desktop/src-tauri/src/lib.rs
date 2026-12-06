@@ -355,6 +355,7 @@ pub fn run() {
             clipboard_history::get_clipboard_key_clash,
             clipboard_history::set_clipboard_history_enabled,
             notes_window::hide_notes_window,
+            notes_window::focus_notes_window,
             notes_window::toggle_notes_window,
             notes_window::notes_window_visible,
             onboarding::show_onboarding_window,

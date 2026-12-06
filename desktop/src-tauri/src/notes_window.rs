@@ -5,6 +5,18 @@
 
 use tauri::{AppHandle, LogicalPosition, LogicalSize, Manager, WebviewUrl, WebviewWindowBuilder};
 
+#[cfg(target_os = "macos")]
+extern "C" {
+    fn clipy_notes_show(ns_window: *mut std::ffi::c_void, focus: std::os::raw::c_int);
+    fn clipy_notes_focus_if_needed(ns_window: *mut std::ffi::c_void);
+    fn clipy_notes_ensure_webview_first_responder(ns_window: *mut std::ffi::c_void);
+}
+
+#[inline]
+fn resolve_show_focus(focus: Option<bool>) -> bool {
+    focus.unwrap_or(true)
+}
+
 const LABEL: &str = "notes";
 const WIDTH: f64 = 300.0;
 const HEIGHT: f64 = 340.0;
@@ -82,6 +94,16 @@ fn create(app: &AppHandle) -> Result<tauri::WebviewWindow, String> {
     #[cfg(target_os = "macos")]
     {
         let _ = window.set_visible_on_all_workspaces(true);
+        let focus_window = window.clone();
+        window.on_window_event(move |event| {
+            if let tauri::WindowEvent::Focused(true) = event {
+                if let Ok(ns_window) = focus_window.ns_window() {
+                    // SAFETY: `on_window_event` executes on the AppKit main
+                    // thread for the live `notes` NSWindow.
+                    unsafe { clipy_notes_ensure_webview_first_responder(ns_window) };
+                }
+            }
+        });
         // This command runs on a Tokio worker, and `setSharingType:` goes
         // through NSWindowManagement, which aborts the process off the main
         // thread ("Must only be used from the main thread"). Block until it
@@ -91,7 +113,10 @@ fn create(app: &AppHandle) -> Result<tauri::WebviewWindow, String> {
             if let Ok(ns_window) = sharing_window.ns_window() {
                 // SAFETY: the live Tauri window owns this NSWindow, and AppKit
                 // is called on the main thread.
-                unsafe { crate::commands::set_window_sharing_none(ns_window) };
+                unsafe {
+                    crate::commands::set_window_sharing_none(ns_window);
+                    clipy_notes_ensure_webview_first_responder(ns_window);
+                }
             }
             Ok(())
         })?;
@@ -107,22 +132,80 @@ fn create(app: &AppHandle) -> Result<tauri::WebviewWindow, String> {
 /// a window there deadlocks on Windows (the window never opens and every other
 /// main-thread call hangs behind it).
 ///
-/// `focus: false` is for the automatic show when a take starts: `set_focus`
-/// activates Clipy, which would pull keyboard focus off the app the user is
-/// about to demo.
+/// `focus: false` is for the automatic show when a take starts: ordering front
+/// without activating Clipy avoids pulling keyboard focus off the app the user
+/// is about to demo.
 #[tauri::command]
 pub async fn show_notes_window(app: AppHandle, focus: Option<bool>) -> Result<(), String> {
     let window = match app.get_webview_window(LABEL) {
         Some(w) => w,
         None => create(&app)?,
     };
+    let should_focus = resolve_show_focus(focus);
     // Again on every show: the window is reused, and whether exclusion draws
     // it black depends on the session, which can change in between.
     #[cfg(target_os = "windows")]
     crate::commands::exclude_window_from_capture(&window);
-    window.show().map_err(|e| e.to_string())?;
-    if focus.unwrap_or(true) {
-        window.set_focus().ok();
+    #[cfg(target_os = "macos")]
+    {
+        let target = window.clone();
+        crate::commands::run_on_main_thread_result(&app, "notes window show", move |_| {
+            if let Ok(ns_window) = target.ns_window() {
+                // SAFETY: `ns_window` belongs to the live `target` window and
+                // we are executing synchronously on the AppKit main thread.
+                unsafe {
+                    crate::commands::set_window_sharing_none(ns_window);
+                    clipy_notes_show(ns_window, if should_focus { 1 } else { 0 });
+                }
+                Ok(())
+            } else {
+                target.show().map_err(|e| e.to_string())?;
+                if should_focus {
+                    target.set_focus().ok();
+                }
+                Ok(())
+            }
+        })?;
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        window.show().map_err(|e| e.to_string())?;
+        if should_focus {
+            window.set_focus().ok();
+        }
+    }
+    Ok(())
+}
+
+/// Activates and promotes the visible Notes window + WKWebView responder when
+/// the user clicks inside it after a passive (`focus: false`) or backgrounded
+/// open.
+#[tauri::command]
+pub async fn focus_notes_window(app: AppHandle) -> Result<(), String> {
+    let Some(window) = app.get_webview_window(LABEL) else {
+        return Ok(());
+    };
+    if !window.is_visible().unwrap_or(false) {
+        return Ok(());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let target = window.clone();
+        crate::commands::run_on_main_thread_result(&app, "notes window focus", move |_| {
+            if let Ok(ns_window) = target.ns_window() {
+                // SAFETY: live NSWindow on the AppKit main thread.
+                unsafe { clipy_notes_focus_if_needed(ns_window) };
+            } else {
+                target.set_focus().ok();
+            }
+            Ok(())
+        })?;
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        if !window.is_focused().unwrap_or(false) {
+            window.set_focus().ok();
+        }
     }
     Ok(())
 }
@@ -154,4 +237,16 @@ pub fn notes_window_visible(app: AppHandle) -> bool {
     app.get_webview_window(LABEL)
         .map(|w| w.is_visible().unwrap_or(false))
         .unwrap_or(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::resolve_show_focus;
+
+    #[test]
+    fn show_focus_defaults_to_true_and_respects_explicit_false() {
+        assert!(resolve_show_focus(None));
+        assert!(resolve_show_focus(Some(true)));
+        assert!(!resolve_show_focus(Some(false)));
+    }
 }

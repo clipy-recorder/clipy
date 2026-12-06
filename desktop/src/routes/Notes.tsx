@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { useTranslations } from "use-intl";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { LazyStore } from "@tauri-apps/plugin-store";
-import { hideNotesWindow } from "../lib/bridge";
+import { focusNotesWindow, hideNotesWindow } from "../lib/bridge";
 
 const settingsStore = new LazyStore("settings.json");
 const RECORDING_NOTES_KEY = "recording_notes";
@@ -22,6 +23,22 @@ export default function Notes() {
   const [loaded, setLoaded] = useState(false);
   const localEditRef = useRef(false);
   const userChangedFontRef = useRef(false);
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+
+  const focusEditor = () => {
+    const el = textareaRef.current;
+    if (!el || typeof document === "undefined") return;
+    if (document.activeElement !== el) {
+      el.focus({ preventScroll: true });
+    }
+  };
+
+  const ensureNativeFocus = () => {
+    if (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) {
+      void focusNotesWindow().catch(() => {});
+    }
+    focusEditor();
+  };
   
   useEffect(() => {
     let disposed = false;
@@ -99,6 +116,33 @@ useEffect(() => {
   window.addEventListener("keydown", onKeyDown);
   return () => window.removeEventListener("keydown", onKeyDown);
 });
+
+  useEffect(() => {
+    focusEditor();
+    const onWindowFocus = () => {
+      focusEditor();
+    };
+    window.addEventListener("focus", onWindowFocus);
+
+    let disposed = false;
+    let unlistenFocus: (() => void) | undefined;
+    if ("__TAURI_INTERNALS__" in window) {
+      void getCurrentWindow()
+        .onFocusChanged(({ payload: focused }) => {
+          if (focused) focusEditor();
+        })
+        .then((fn) => {
+          if (disposed) fn();
+          else unlistenFocus = fn;
+        })
+        .catch(() => {});
+    }
+    return () => {
+      disposed = true;
+      window.removeEventListener("focus", onWindowFocus);
+      unlistenFocus?.();
+    };
+  }, []);
   
   const fontSize = FONT_SIZES[fontIndex];
   const pitch = Math.round(fontSize * 1.65);
@@ -142,7 +186,11 @@ useEffect(() => {
         </button>
       </header>
       <textarea
+        ref={textareaRef}
+        autoFocus
         value={text}
+        onPointerDown={ensureNativeFocus}
+        onContextMenu={ensureNativeFocus}
         onChange={(e) => {
           localEditRef.current = true;
           setText(e.target.value);
