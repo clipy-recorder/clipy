@@ -154,9 +154,45 @@ pub fn assemble(input: &Input) -> Meeting {
     }
 }
 
+/// A deliberately narrow English cue guard, not semantic polarity analysis.
+/// Keep this local: shared content words also serve unrelated note matching.
+fn has_english_negation(value: &str) -> bool {
+    value
+        .to_lowercase()
+        .replace(['’', '‘', 'ʼ'], "'")
+        .split(|c: char| !c.is_alphabetic() && c != '\'')
+        .any(|word| {
+            matches!(
+                word.trim_matches('\''),
+                "no" | "not"
+                    | "never"
+                    | "none"
+                    | "nobody"
+                    | "nothing"
+                    | "neither"
+                    | "nor"
+                    | "cannot"
+            ) || word.trim_matches('\'').ends_with("n't")
+        })
+}
+
 fn is_echo(seg: &TrackSegment, input: &Input) -> bool {
     let words = text::content_words(&seg.text);
     if words.len() >= ECHO_TEXT_MIN_WORDS {
+        // A similar line with different explicit negation is evidence against
+        // echo, even if envelope correlation is high. Keep ambiguous speech.
+        let negated = has_english_negation(&seg.text);
+        for call in input.call.iter().filter(|c| {
+            c.start_ms <= seg.end_ms + ECHO_WINDOW_MS && c.end_ms + ECHO_WINDOW_MS >= seg.start_ms
+        }) {
+            let call_words = text::content_words(&call.text);
+            let call_set = call_words.iter().map(String::as_str).collect();
+            if text::containment(&words, &call_set).1 >= ECHO_TEXT_SHARE
+                && negated != has_english_negation(&call.text)
+            {
+                return false;
+            }
+        }
         let near: HashSet<String> = input
             .call
             .iter()
@@ -433,6 +469,179 @@ mod tests {
         assert_eq!(
             m.utterances[1].text,
             "That matches what we hear on support calls"
+        );
+    }
+
+    #[test]
+    fn explicit_disagreement_survives_echo_filtering() {
+        let positive = "I approve moving the production database migration to Friday.";
+        let negative = "I do not approve moving the production database migration to Friday.";
+        for (call_text, mic_text) in [(positive, negative), (negative, positive)] {
+            let call = [seg(1_000, 4_000, call_text)];
+            let mic = [seg(4_100, 7_000, mic_text)];
+            let m = assemble(&Input {
+                mic: &mic,
+                call: &call,
+                duration_ms: 7_000,
+                ..Default::default()
+            });
+            assert_eq!(m.echo_dropped, 0, "{:?}", m.utterances);
+            assert_eq!(m.utterances.len(), 2);
+            assert_eq!(m.utterances[1].speaker, YOU);
+            assert_eq!(m.utterances[1].text, mic_text);
+        }
+    }
+
+    #[test]
+    fn negation_controls_preserve_disagreement_and_real_echoes() {
+        let positive = "We approve moving the production database migration to Friday.";
+        for negative in [
+            "We do not approve moving the production database migration to Friday.",
+            "We don't approve moving the production database migration to Friday.",
+            "We don’t approve moving the production database migration to Friday.",
+            "We cannot approve moving the production database migration to Friday.",
+            "We won't approve moving the production database migration to Friday.",
+            "We never approve moving the production database migration to Friday.",
+        ] {
+            for (call_text, mic_text, dropped) in [
+                (positive, negative, 0),
+                (negative, positive, 0),
+                (negative, negative, 1),
+                (positive, positive, 1),
+            ] {
+                let call = [seg(1000, 4000, call_text)];
+                let mic = [seg(4100, 7000, mic_text)];
+                let m = assemble(&Input {
+                    mic: &mic,
+                    call: &call,
+                    ..Default::default()
+                });
+                assert_eq!(m.echo_dropped, dropped, "{call_text} / {mic_text}");
+                if dropped == 0 {
+                    assert!(m
+                        .utterances
+                        .iter()
+                        .any(|u| u.speaker == YOU && u.text == mic_text));
+                }
+            }
+        }
+        let call = [seg(1000, 4000, positive)];
+        let mic = [seg(8000, 10000, positive)];
+        assert_eq!(
+            assemble(&Input {
+                mic: &mic,
+                call: &call,
+                ..Default::default()
+            })
+            .echo_dropped,
+            0
+        );
+    }
+
+    #[test]
+    fn unrelated_negation_and_contraction_variants_do_not_block_real_echoes() {
+        let expanded = "We do not approve moving the production database migration to Friday.";
+        for contracted in [
+            "We don't approve moving the production database migration to Friday.",
+            "We don’t approve moving the production database migration to Friday.",
+            "We donʼt approve moving the production database migration to Friday.",
+        ] {
+            for (call_text, mic_text) in [(expanded, contracted), (contracted, expanded)] {
+                let call = [seg(1000, 4000, call_text)];
+                let mic = [seg(4100, 7000, mic_text)];
+                assert_eq!(
+                    assemble(&Input {
+                        mic: &mic,
+                        call: &call,
+                        ..Default::default()
+                    })
+                    .echo_dropped,
+                    1
+                );
+            }
+        }
+        let positive = "We approve moving the production database migration to Friday.";
+        let call = [
+            seg(1000, 4000, positive),
+            seg(4100, 7000, "No flowers are blooming in the garden."),
+        ];
+        let mic = [seg(4100, 7000, positive)];
+        assert_eq!(
+            assemble(&Input {
+                mic: &mic,
+                call: &call,
+                ..Default::default()
+            })
+            .echo_dropped,
+            1
+        );
+    }
+
+    #[test]
+    fn conflicting_nearby_text_is_not_overridden_by_envelopes_or_other_lines() {
+        let positive = "We approve moving the production database migration to Friday.";
+        let negative = "We do not approve moving the production database migration to Friday.";
+        let mic = [seg(4100, 7000, negative)];
+        let mut state = 17u64;
+        let mut noise = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            -40.0 + (state % 2000) as f32 / 100.0
+        };
+        let call_level: Vec<f32> = (0..400).map(|_| noise()).collect();
+        let independent: Vec<f32> = (0..400).map(|_| noise()).collect();
+        assert!(
+            level::follow_score(&call_level, &call_level, 4100, 7000).unwrap()
+                >= level::ECHO_CORRELATION
+        );
+        assert!(
+            level::follow_score(&independent, &call_level, 4100, 7000).unwrap()
+                < level::ECHO_CORRELATION
+        );
+        for mic_level in [&call_level, &independent] {
+            for extra in [false, true] {
+                let mut call = vec![seg(1000, 4000, positive)];
+                if extra {
+                    call.push(seg(4100, 7000, negative));
+                }
+                let m = assemble(&Input {
+                    mic: &mic,
+                    call: &call,
+                    mic_level: Some(mic_level),
+                    call_level: Some(&call_level),
+                    ..Default::default()
+                });
+                assert_eq!(m.echo_dropped, 0);
+                assert!(m
+                    .utterances
+                    .iter()
+                    .any(|u| u.speaker == YOU && u.text == negative));
+            }
+        }
+        // Without similar contrary text the independent envelope path still works.
+        let call = [seg(1000, 4000, "The garden flowers look beautiful today.")];
+        assert_eq!(
+            assemble(&Input {
+                mic: &mic,
+                call: &call,
+                mic_level: Some(&call_level),
+                call_level: Some(&call_level),
+                ..Default::default()
+            })
+            .echo_dropped,
+            1
+        );
+        assert_eq!(
+            assemble(&Input {
+                mic: &mic,
+                call: &call,
+                mic_level: Some(&independent),
+                call_level: Some(&call_level),
+                ..Default::default()
+            })
+            .echo_dropped,
+            0
         );
     }
 
