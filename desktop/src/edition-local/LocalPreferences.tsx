@@ -254,13 +254,19 @@ function ModelProviderSection({
   const [replacingKey, setReplacingKey] = useState(false);
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState<SaveMessage | null>(null);
+  // A save owns only the edits present when it was submitted.
+  const revision = useRef(0);
+  const edited = () => {
+    revision.current += 1;
+    setMessage(null);
+  };
   const info = PROVIDERS.find((p) => p.value === preset) ?? PROVIDERS[0];
   // A stored key belongs to the stored provider; a newly picked one starts empty.
   const hasKey = stored.hasApiKey && preset === stored.preset;
 
   const choose = (next: ModelPreset) => {
+    edited();
     setPreset(next);
-    setMessage(null);
     setKeyDraft("");
     setReplacingKey(false);
     if (next !== stored.preset) {
@@ -273,6 +279,7 @@ function ModelProviderSection({
   };
 
   const save = async () => {
+    const submittedRevision = revision.current;
     setSaving(true);
     setMessage(null);
     try {
@@ -288,9 +295,10 @@ function ModelProviderSection({
               : keyUpdate(keyDraft, replacingKey),
         },
       });
+      onSaved(next);
+      if (revision.current !== submittedRevision) return;
       setKeyDraft("");
       setReplacingKey(false);
-      onSaved(next);
       setMessage({
         tone: "ok",
         text:
@@ -325,8 +333,13 @@ function ModelProviderSection({
             hasKey={hasKey}
             draft={keyDraft}
             replacing={replacingKey}
-            onDraft={setKeyDraft}
-            onReplace={setReplacingKey}
+            onDraft={(value) => {
+              edited();
+              setKeyDraft(value);
+              // A first key save can make hasKey true while this draft is newer.
+              setReplacingKey(true);
+            }}
+            onReplace={(value) => { edited(); setReplacingKey(value); }}
             optional={info.key === "optional"}
             t={t}
           />
@@ -342,7 +355,7 @@ function ModelProviderSection({
                 : t("local.preferences.model.modelPlaceholder")
             }
             value={model}
-            onChange={(event) => setModel(event.target.value)}
+            onChange={(event) => { edited(); setModel(event.target.value); }}
             className={FIELD}
           />
         )}
@@ -357,7 +370,7 @@ function ModelProviderSection({
                 : t("local.preferences.model.baseUrlPlaceholder")
             }
             value={baseUrl}
-            onChange={(event) => setBaseUrl(event.target.value)}
+            onChange={(event) => { edited(); setBaseUrl(event.target.value); }}
             className={FIELD}
           />
         )}
@@ -506,6 +519,12 @@ function TranscriptionSection({
   const [replacingKey, setReplacingKey] = useState(false);
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState<SaveMessage | null>(null);
+  // A save owns only the edits present when it was submitted.
+  const revision = useRef(0);
+  const edited = () => {
+    revision.current += 1;
+    setMessage(null);
+  };
   const [removing, setRemoving] = useState<LocalModelId | null>(null);
   const [models, setModels] = useState<LocalModelStatusDto[]>([]);
   const [progress, setProgress] = useState<LocalModelProgressDto | null>(null);
@@ -557,14 +576,15 @@ function TranscriptionSection({
   }, [refreshModels]);
 
   const choose = (next: TranscriptionChoice) => {
+    edited();
     setChoice(next);
-    setMessage(null);
     setKeyDraft("");
     setReplacingKey(false);
     setModel(next === choiceOf(stored) ? stored.model ?? "" : "");
   };
 
   const save = async () => {
+    const submittedRevision = revision.current;
     setSaving(true);
     setMessage(null);
     try {
@@ -576,9 +596,10 @@ function TranscriptionSection({
           apiKey: keyed ? keyUpdate(keyDraft, replacingKey) : { action: "keep" },
         },
       });
+      onSaved(next);
+      if (revision.current !== submittedRevision) return;
       setKeyDraft("");
       setReplacingKey(false);
-      onSaved(next);
       setMessage({ tone: "ok", text: t("local.preferences.transcription.saved") });
     } catch (err) {
       setMessage({ tone: "error", text: String(err) });
@@ -664,8 +685,13 @@ function TranscriptionSection({
             hasKey={hasKey}
             draft={keyDraft}
             replacing={replacingKey}
-            onDraft={setKeyDraft}
-            onReplace={setReplacingKey}
+            onDraft={(value) => {
+              edited();
+              setKeyDraft(value);
+              // A first key save can make hasKey true while this draft is newer.
+              setReplacingKey(true);
+            }}
+            onReplace={(value) => { edited(); setReplacingKey(value); }}
             t={t}
           />
         )}
@@ -676,7 +702,7 @@ function TranscriptionSection({
             aria-label={t("local.preferences.transcription.modelLabel")}
             placeholder={t("local.preferences.transcription.modelPlaceholder")}
             value={model}
-            onChange={(event) => setModel(event.target.value)}
+            onChange={(event) => { edited(); setModel(event.target.value); }}
             className={FIELD}
           />
         )}
