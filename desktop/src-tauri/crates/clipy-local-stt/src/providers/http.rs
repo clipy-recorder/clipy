@@ -132,22 +132,42 @@ pub(crate) fn retry_after(header: Option<&str>, now: SystemTime) -> Duration {
 
 /// An IMF-fixdate (`Sun, 06 Nov 1994 08:49:37 GMT`), the form HTTP servers send.
 fn http_date(value: &str) -> Option<SystemTime> {
+    const WEEKDAYS: [&str; 7] = ["Sun,", "Mon,", "Tue,", "Wed,", "Thu,", "Fri,", "Sat,"];
     const MONTHS: [&str; 12] = [
         "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
     ];
     let parts: Vec<&str> = value.split_ascii_whitespace().collect();
-    let [weekday, day, month, year, time, "GMT"] = parts[..] else {
+    let [weekday, day, month, year_str, time, "GMT"] = parts[..] else {
         return None;
     };
-    if !weekday.ends_with(',') {
+    if !WEEKDAYS.contains(&weekday)
+        || year_str.len() != 4
+        || !year_str.bytes().all(|b| b.is_ascii_digit())
+    {
         return None;
     }
     let day: u64 = day.parse().ok()?;
     let month = MONTHS.iter().position(|m| *m == month)? as u64 + 1;
-    let year: u64 = year.parse().ok()?;
+    let year: u64 = year_str.parse().ok()?;
+    let max_day = match month {
+        2 => {
+            if (year % 4 == 0 && year % 100 != 0) || year % 400 == 0 {
+                29
+            } else {
+                28
+            }
+        }
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    };
     let mut hms = time.split(':').map(|p| p.parse::<u64>().ok());
     let (h, m, s) = (hms.next()??, hms.next()??, hms.next()??);
-    if hms.next().is_some() || !(1..=31).contains(&day) || year < 1970 || h > 23 || m > 59 || s > 60
+    if hms.next().is_some()
+        || !(1..=max_day).contains(&day)
+        || !(1970..=9999).contains(&year)
+        || h > 23
+        || m > 59
+        || s > 60
     {
         return None;
     }
@@ -160,7 +180,10 @@ fn http_date(value: &str) -> Option<SystemTime> {
     let yoe = y % 400;
     let doe = yoe * 365 + yoe / 4 - yoe / 100 + (153 * mp + 2) / 5 + day - 1;
     let days = (y / 400) * 146_097 + doe - 719_468;
-    Some(UNIX_EPOCH + Duration::from_secs(days * 86_400 + h * 3_600 + m * 60 + s))
+    let secs = days
+        .checked_mul(86_400)?
+        .checked_add(h * 3_600 + m * 60 + s)?;
+    UNIX_EPOCH.checked_add(Duration::from_secs(secs))
 }
 
 pub(crate) fn request_json_capped(

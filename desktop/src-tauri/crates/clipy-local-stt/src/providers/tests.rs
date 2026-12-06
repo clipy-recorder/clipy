@@ -280,6 +280,7 @@ fn retry_after_reads_seconds_and_http_dates_capped_at_30_s() {
     assert_eq!(secs(Some("Mon, 07 Nov 1994 08:49:37 GMT")), 30.0);
     assert_eq!(secs(Some("Sun, 06 Nov 1994 08:49:00 GMT")), 0.0);
     assert_eq!(secs(Some("Tue, 29 Feb 2028 00:00:00 GMT")), 30.0);
+    assert_eq!(secs(Some("Fri, 31 Dec 9999 23:59:59 GMT")), 30.0);
     // Anything else waits 1 s.
     for h in [
         None,
@@ -288,6 +289,12 @@ fn retry_after_reads_seconds_and_http_dates_capped_at_30_s() {
         Some("1.5"),
         Some("soon"),
         Some("Sun, 06 Nov 1994 08:49:47"),
+        Some("foo, 06 Nov 1994 08:49:47 GMT"),
+        Some("Sat, 29 Feb 2025 00:00:00 GMT"),
+        Some("Sun, 31 Apr 2026 00:00:00 GMT"),
+        Some("Sun, 06 Nov 99999 08:49:47 GMT"),
+        Some("Sun, 06 Nov 300000000000 08:49:47 GMT"),
+        Some("Sun, 06 Nov 999999999999 08:49:47 GMT"),
     ] {
         assert_eq!(secs(h), 1.0, "{h:?}");
     }
