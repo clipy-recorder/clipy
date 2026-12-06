@@ -7752,6 +7752,19 @@ async fn stop_after_source_ended<R: Runtime>(
     let Some(rec) = app.try_state::<RecordingController>() else {
         return;
     };
+    // `stop` takes no id: make sure the take is still this one, since the
+    // agent bridge may have waited, and the user may have started another.
+    let state = rec.dto();
+    let active = rec.active_recording_id();
+    if source_ended_action(
+        state.phase,
+        state.recording_id.as_deref(),
+        active.as_deref(),
+        recording_id.as_str(),
+    ) != SourceEndedAction::Stop
+    {
+        return;
+    }
     if let Err(err) = rec.stop(app).await {
         if !is_benign_stop_error(&err) {
             tracing::error!("stopping a take whose source ended failed: {err:#}");

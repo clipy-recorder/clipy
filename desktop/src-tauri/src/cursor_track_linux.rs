@@ -847,7 +847,7 @@ pub(crate) fn escape_pressed_recently() -> bool {
     let mut keys_selected = false;
     let from_events = running_monitor().is_some_and(|m| {
         let shared = m.shared.lock();
-        keys_selected = shared.has_subscribers();
+        keys_selected = shared.keys_selected;
         shared
             .last_escape_press
             .is_some_and(|at| at.elapsed() < PRESS_LATCH)

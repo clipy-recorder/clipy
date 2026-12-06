@@ -2,7 +2,8 @@
 //!   * macOS — ScreenCaptureKit (`macos`) + cpal mic (`audio`)
 //!   * Windows — Windows Graphics Capture API + WASAPI loopback (`windows`)
 //!   * Linux — X11 (XShm) + cpal/ALSA mic + PulseAudio/PipeWire monitor
-//!     (`linux`); a Wayland session is refused until its backend lands
+//!     (`linux`); a Wayland session goes through the ScreenCast portal and
+//!     PipeWire (`linux_wayland`)
 
 #![allow(dead_code)]
 

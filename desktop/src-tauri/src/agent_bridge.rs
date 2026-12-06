@@ -911,29 +911,42 @@ enum StopCause {
 /// next `stop` gets the take's result with the reason in `sourceEnded`
 /// (instead of `stopped_from_app`, which would be untrue). `false` when no
 /// agent session drives `recording_id`; the caller then stops the take
-/// itself. Only Linux captures report a source ending by themselves.
+/// itself, and also when stopping it here failed, so the caller's own stop
+/// still ends the capture. Only Linux captures report a source ending by
+/// themselves.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub(crate) async fn stop_for_source_ended<R: Runtime>(
     app: &AppHandle<R>,
     recording_id: &str,
     reason: &str,
 ) -> bool {
+    let ours = || {
+        SESSION
+            .lock()
+            .as_ref()
+            .is_some_and(|s| s.recording_id == recording_id)
+    };
+    // Checked before waiting for COMMAND_LOCK, which an agent's `stop` holds
+    // for as long as local processing takes: a take no agent drives must not
+    // keep recording a dead source until then.
+    if !ours() {
+        return false;
+    }
     let _guard = COMMAND_LOCK.lock().await;
-    let ours = SESSION
-        .lock()
-        .as_ref()
-        .is_some_and(|s| s.recording_id == recording_id);
-    if !ours {
+    if !ours() {
         return false;
     }
     tracing::info!(
         recording_id,
         "agent session's source ended; stopping it for the agent"
     );
-    if let Err(err) = finish_session(app, &StopCause::SourceEnded(reason.to_string())).await {
-        tracing::error!("stopping an agent take whose source ended failed: {err:#}");
+    match finish_session(app, &StopCause::SourceEnded(reason.to_string())).await {
+        Ok(_) => true,
+        Err(err) => {
+            tracing::error!("stopping an agent take whose source ended failed: {err:#}");
+            false
+        }
     }
-    true
 }
 
 /// Stop the active session: a Local take returns its AREC, an uploading take

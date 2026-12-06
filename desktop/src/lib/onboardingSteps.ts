@@ -29,7 +29,7 @@ export type StepId =
  * so it skips Screen Recording, Accessibility and Camera and mic. Its one
  * step of its own, "session", explains X11 against Wayland: on Wayland the
  * desktop shows its own "share your screen" dialog when a take starts. Talk
- * is not built on Linux yet, so no Dictation step either.
+ * is opt in on Linux (Settings), so there is no Dictation step either.
  *
  * A webview we do not ship on gets the Windows steps: nothing there asks for
  * macOS grants it could never give.

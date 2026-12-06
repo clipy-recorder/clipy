@@ -33,6 +33,8 @@ use tokio::net::{TcpListener, TcpStream};
 const MAX_CONNECTIONS: usize = 32;
 /// How long a connection may take to send its request headers.
 const HEADER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+/// How long one write of a video response may wait for the player to read.
+const WRITE_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10 * 60);
 
 struct Server {
     port: u16,
@@ -216,10 +218,20 @@ async fn serve(stream: TcpStream, root: &Path, token: &str, port: u16) -> Result
     write.write_all(header.as_bytes()).await?;
     if method == "GET" && length > 0 {
         handle.seek(std::io::SeekFrom::Start(start)).await?;
-        // No write timeout: a paused player stops reading and resumes on
-        // the same connection, and only a client holding the token gets
-        // this far, so a stalled read costs that client its own slot.
-        tokio::io::copy(&mut handle.take(length), &mut write).await?;
+        // A paused player stops reading and resumes on the same connection,
+        // so a write may wait a long time, but not forever: a connection
+        // a player abandoned without closing would keep its slot.
+        let mut body = handle.take(length);
+        let mut buf = vec![0u8; 64 * 1024];
+        loop {
+            let n = body.read(&mut buf).await?;
+            if n == 0 {
+                break;
+            }
+            tokio::time::timeout(WRITE_IDLE_TIMEOUT, write.write_all(&buf[..n]))
+                .await
+                .map_err(|_| anyhow::anyhow!("the player stopped reading"))??;
+        }
     }
     write.shutdown().await.ok();
     Ok(())

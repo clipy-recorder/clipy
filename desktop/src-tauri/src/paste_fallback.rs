@@ -38,9 +38,8 @@
 //!
 //! Linux (X11): the same pop-up and rules as Windows. The paste is Ctrl+V
 //! (Ctrl+Shift+V in a terminal) sent with XTest to the focused window, and
-//! there is no field check yet (that would need AT-SPI). Until `lib.rs`
-//! registers the three commands below for Linux, the pop-up window cannot
-//! read its text.
+//! there is no field check yet (that would need AT-SPI). `lib.rs` registers
+//! the three commands below for Linux too, so the pop-up can read its text.
 //!
 //! Threading: the Accessibility read runs on a blocking worker and only ever
 //! queries a foreign pid (checked before and after), never Clipy's own UI:
@@ -209,7 +208,7 @@ pub(crate) fn corner_position(
 }
 
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
-// Talk on Linux (the local agent's) is the caller to come.
+// Talk delivers through it on Linux too.
 #[cfg_attr(target_os = "linux", allow(unused_imports))]
 pub(crate) use mac::deliver;
 

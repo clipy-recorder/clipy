@@ -196,7 +196,6 @@ jobs:
           stale=""
           for lib in "$prebuilt"/*/lib; do
             [ -d "$lib" ] || continue
-            ls -la "$lib"
             [ -f "$lib/libsherpa-onnx-c-api.a" ] || stale="$lib has no libsherpa-onnx-c-api.a"
           done
           for out in target/debug/build/sherpa-onnx-sys-*/output; do
