@@ -392,7 +392,7 @@ fn set_favorite(entries: &mut Vec<ClipEntry>, id: u64, favorite: bool, now_ms: i
 /// Replaces a text item's text in place; it keeps its position and time. If
 /// the new text matches another item, the two become one (still a favorite
 /// if either was).
-fn edit_text(entries: &mut Vec<ClipEntry>, id: u64, text: String) -> Result<(), String> {
+fn edit_text(entries: &mut Vec<ClipEntry>, id: u64, text: String, now_ms: i64) -> Result<(), String> {
     if text.trim().is_empty() {
         return Err("An item can't be empty. Delete it instead.".into());
     }
@@ -410,6 +410,7 @@ fn edit_text(entries: &mut Vec<ClipEntry>, id: u64, text: String) -> Result<(), 
     if let Some(entry) = entries.iter_mut().find(|e| e.id == id) {
         entry.favorite = favorite;
     }
+    trim(entries, now_ms);
     Ok(())
 }
 
@@ -616,7 +617,7 @@ impl ClipboardHistory {
     }
 
     fn edit(&self, id: u64, text: String) -> Result<(), String> {
-        self.update(|entries| edit_text(entries, id, text))
+        self.update(|entries| edit_text(entries, id, text, now_ms()))
     }
 
     /// Turning history off deletes favorites too: off means nothing kept.
@@ -2099,21 +2100,41 @@ mod tests {
         push_entry(&mut entries, "secnd".into(), None, 2);
         push_entry(&mut entries, String::new(), Some(image_info("a", 1)), 3);
         let (image, second, first) = (entries[0].id, entries[1].id, entries[2].id);
-        edit_text(&mut entries, second, "second".into()).unwrap();
+        edit_text(&mut entries, second, "second".into(), 10).unwrap();
         assert_eq!(ids_of(&entries), ["", "second", "first"]);
         assert_eq!(entries[1].copied_at, 2);
 
-        assert!(edit_text(&mut entries, second, "  ".into()).is_err());
-        assert!(edit_text(&mut entries, second, "x".repeat(MAX_TEXT_BYTES + 1)).is_err());
-        assert!(edit_text(&mut entries, image, "caption".into()).is_err());
-        assert!(edit_text(&mut entries, 999, "x".into()).is_err());
+        assert!(edit_text(&mut entries, second, "  ".into(), 10).is_err());
+        assert!(edit_text(&mut entries, second, "x".repeat(MAX_TEXT_BYTES + 1), 10).is_err());
+        assert!(edit_text(&mut entries, image, "caption".into(), 10).is_err());
+        assert!(edit_text(&mut entries, 999, "x".into(), 10).is_err());
 
         // Editing into another item's text leaves one item, keeping its star.
         set_favorite(&mut entries, first, true, 10).unwrap();
-        edit_text(&mut entries, second, "first".into()).unwrap();
+        edit_text(&mut entries, second, "first".into(), 10).unwrap();
         assert_eq!(ids_of(&entries), ["", "first"]);
         assert_eq!(entries[1].id, second);
         assert!(entries[1].favorite);
+    }
+
+    #[test]
+    fn editing_enforces_total_text_budget() {
+        let mut entries = Vec::new();
+        let fits = MAX_TEXT_BYTES_TOTAL / MAX_TEXT_BYTES;
+        for i in 0..fits {
+            push_entry(
+                &mut entries,
+                format!("{i:05}{}", "x".repeat(MAX_TEXT_BYTES - 5)),
+                None,
+                1 + i as i64,
+            );
+        }
+        push_entry(&mut entries, "tiny".into(), None, 1 + fits as i64);
+        let tiny_id = entries[0].id;
+        edit_text(&mut entries, tiny_id, "y".repeat(MAX_TEXT_BYTES), 1_000).unwrap();
+        let total: usize = entries.iter().map(|e| e.text.len()).sum();
+        assert!(total <= MAX_TEXT_BYTES_TOTAL, "total {total} > {MAX_TEXT_BYTES_TOTAL}");
+        assert_eq!(entries.len(), fits);
     }
 
     #[test]
