@@ -3928,6 +3928,10 @@ mod tests {
 
     #[test]
     fn stop_yields_track_with_metadata() {
+        // A tracker subscribes to the shared Linux input monitor; wait out
+        // the live tests that check what that monitor selects.
+        #[cfg(target_os = "linux")]
+        let _live = crate::cursor_track::linux_input::live_x11_test_lock();
         let tracker = CursorTracker::start();
         std::thread::sleep(Duration::from_millis(80));
         let track = tracker.stop();
