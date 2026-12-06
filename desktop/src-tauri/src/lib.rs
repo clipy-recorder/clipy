@@ -462,6 +462,7 @@ pub fn run() {
             commands::update_hotkey,
             commands::update_show_in_dock,
             commands::update_open_local_arec,
+            commands::update_redact_secrets,
             commands::update_camera_look,
             commands::update_persist_webcam_position,
             commands::probe_screen_capture,
@@ -492,6 +493,9 @@ pub fn run() {
             // Expire stale local recordings once per launch, not only while the
             // Local panel happens to be open.
             local::sweep_on_launch(app.handle());
+            // "Black out secrets" (on unless turned off), read before any
+            // take is processed.
+            local::redact::sync_from_store(app.handle());
             // Agent bridge (UDS control surface for @clipy/cli). Spawned
             // after RecordingController + AuthState are managed — the
             // bridge resolves both from the app handle per request.

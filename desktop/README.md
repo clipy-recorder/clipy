@@ -152,7 +152,7 @@ pnpm test
 node --test scripts/*.test.mjs   # tests that need macOS skip themselves elsewhere
 ```
 
-**The four standalone crates**, exactly as CI runs them on macOS and
+**The five standalone crates**, exactly as CI runs them on macOS and
 Windows. They are pure Rust; `clipy-local-stt` is tested without its default
 features, which build the sherpa-onnx engine:
 
@@ -160,6 +160,7 @@ features, which build the sherpa-onnx engine:
 (cd src-tauri/crates/clipy-local-edition && cargo test --locked)
 (cd src-tauri/crates/clipy-local-meetings && cargo test --locked)
 (cd src-tauri/crates/clipy-local-moments && cargo test --locked)
+(cd src-tauri/crates/clipy-local-redact && cargo test --locked)
 (cd src-tauri/crates/clipy-local-stt && cargo test --locked --no-default-features)
 ```
 

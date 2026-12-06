@@ -158,12 +158,13 @@ pnpm tauri:build                  # build the app bundle or installer
 The app's Rust tests need each OS's native setup: `bash scripts/test-rust.sh
 --locked --lib` on macOS only, and on Windows the staging steps and
 `cargo test --locked --lib --bins` in PowerShell. On Linux, CI compiles the app
-(`cargo check --locked`) and does not run its tests. The three crates in
+(`cargo check --locked`) and does not run its tests. The pure crates in
 `desktop/src-tauri/crates/` run on their own, as CI runs them:
 
 ```bash
 (cd src-tauri/crates/clipy-local-edition && cargo test --locked)
 (cd src-tauri/crates/clipy-local-moments && cargo test --locked)
+(cd src-tauri/crates/clipy-local-redact && cargo test --locked)
 (cd src-tauri/crates/clipy-local-stt && cargo test --locked --no-default-features)
 ```
 

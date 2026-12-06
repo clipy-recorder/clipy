@@ -1,0 +1,15 @@
+[package]
+name = "clipy-local-redact"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "Find API keys, tokens and other secrets in text read from a take's frames and transcript, so Clipy Local can black them out before an agent sees them."
+publish = false
+
+[dependencies]
+# Linear-time matching: every pattern here is fixed and built in, but the
+# text it runs on is whatever was on screen.
+regex = "1"
+base64 = "0.22"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

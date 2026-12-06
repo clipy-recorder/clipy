@@ -100,6 +100,9 @@ clipy-local-edition = { path = "crates/clipy-local-edition", optional = true }
 # call detector. Pure Rust, no network (the notes request goes through
 # clipy-local-moments' client).
 clipy-local-meetings = { path = "crates/clipy-local-meetings" }
+# Secrets (API keys, tokens, passwords) found in a local take's frames and
+# transcript before its AREC reaches an agent. Pure Rust, no I/O.
+clipy-local-redact = { path = "crates/clipy-local-redact" }
 
 # Only the native audio capture backends open cpal streams.
 [target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]

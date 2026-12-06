@@ -5724,6 +5724,9 @@ pub struct AppSettings {
     /// Whether a finished local AREC opens itself in the viewer. Off = no
     /// window; the path is copied to the clipboard either way.
     pub open_local_arec: bool,
+    /// Black out API keys, tokens and passwords in a local take's frames and
+    /// transcript before the AREC reaches an agent. On by default.
+    pub redact_secrets: bool,
     /// Camera look: skin smoothing and exposure, applied by the bubble.
     /// Both off by default.
     #[serde(flatten)]
@@ -5934,6 +5937,7 @@ pub fn get_app_settings(app: AppHandle) -> Result<AppSettings, String> {
         hotkey: current_hotkey_after_default_migration(&app),
         show_recording_controls: show_recording_controls_enabled(&app),
         open_local_arec: open_local_arec_enabled(&app),
+        redact_secrets: crate::local::redact::enabled(),
         camera_look: camera_look(&app),
         persist_webcam_position: persist_webcam_position_enabled(&app),
         screenshot_editor: crate::screenshot::screenshot_editor_enabled(&app),
@@ -5959,6 +5963,17 @@ pub fn update_open_local_arec(app: AppHandle, enabled: bool) -> Result<(), Strin
     let store = app.store(SETTINGS_STORE).map_err(|e| e.to_string())?;
     store.set(OPEN_LOCAL_AREC_KEY, serde_json::json!(enabled));
     store.save().map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// Persists "black out secrets" and applies it at once: a take already being
+/// processed uses the new value from its next step.
+#[tauri::command]
+pub fn update_redact_secrets(app: AppHandle, enabled: bool) -> Result<(), String> {
+    let store = app.store(SETTINGS_STORE).map_err(|e| e.to_string())?;
+    store.set(crate::local::redact::REDACT_SECRETS_KEY, serde_json::json!(enabled));
+    store.save().map_err(|e| e.to_string())?;
+    crate::local::redact::set_enabled(enabled);
     Ok(())
 }
 

@@ -27,6 +27,9 @@ pub mod viewer;
 mod export;
 /// The Local library window.
 pub mod library;
+/// API keys, tokens and passwords blacked out in frames and the transcript
+/// before the AREC reaches an agent.
+pub(crate) mod redact;
 
 /// What the UI calls this machine.
 const DEVICE: &str = if cfg!(target_os = "macos") {
@@ -1239,6 +1242,8 @@ fn process<R: Runtime>(
     if corrected > 0 {
         tracing::info!(segments = corrected, "transcription dictionary corrected spellings");
     }
+    // Before transcript.json is final: the AREC links it, so an agent reads it.
+    redact::redact_transcript(dir, &mut transcript.segments);
     write_json(&transcript_path, &transcript)?;
     let metadata: Value = serde_json::from_slice(&std::fs::read(dir.join("metadata.json"))?)?;
     let duration = metadata["duration_ms"]
@@ -1247,6 +1252,7 @@ fn process<R: Runtime>(
     let notes = read_agent_marks(dir);
     if !notes.is_empty() {
         merge_narration(&mut transcript, &notes, duration);
+        redact::redact_transcript(dir, &mut transcript.segments);
         write_json(&transcript_path, &transcript)?;
     }
     let interactions = read_interactions(dir)?;
@@ -2106,7 +2112,8 @@ fn complete(
         }
         let mut frame = json!({"timestampMs":moment.timestamp_ms, "frameAtMs":moment.frame_at(),
             "frameTimeMs":result["seconds"].as_f64().unwrap_or(0.0) * 1000.0,
-            "reason":moment.reason, "frame":filename});
+            // A spoken-reference reason may quote the transcript.
+            "reason":redact::transcript_line(&moment.reason), "frame":filename});
         if let Some(source) = &moment.source {
             frame["source"] = json!(source);
         }
@@ -2116,6 +2123,9 @@ fn complete(
         }
         frames.push(frame);
     }
+    // Secrets are blacked out in the JPEGs before frames.json lists them, so
+    // every frame an AREC (complete or partial) points at has been checked.
+    redact::redact_frames(dir, &frames);
     // Successful frames stay readable even when a later one failed: the
     // failure path in `start` rebuilds the partial document from this index.
     write_json(&dir.join("frames.json"), &frames)?;
@@ -2411,6 +2421,10 @@ fn write_arec(
     for line in edition::read_disclosure(dir).capture_gaps() {
         doc.push_str(&format!("- {line}\n"));
     }
+    // What was blacked out as a likely secret, and what was not checked.
+    for line in redact::arec_lines(dir) {
+        doc.push_str(&format!("- {}\n", line.replace('\n', " ")));
+    }
     doc.push_str("- No general visual analysis or browser diagnostics.\n\n");
     doc.push_str("## Key moments\n\n");
     if frames.is_empty() {
@@ -2441,9 +2455,8 @@ fn write_arec(
         ));
     }
     for frame in frames {
-        let reason = frame["reason"]
-            .as_str()
-            .unwrap_or("")
+        // A spoken-reference reason may quote the transcript.
+        let reason = redact::transcript_line(frame["reason"].as_str().unwrap_or(""))
             .replace(['\n', '\r'], " ")
             .replace(['<', '>', '[', ']'], "");
         let path = frame["frame"].as_str().unwrap_or("");
@@ -2501,9 +2514,7 @@ fn write_arec(
             "> {}–{} ms: {}\n\n",
             segment["startMs"],
             segment["endMs"],
-            segment["text"]
-                .as_str()
-                .unwrap_or("")
+            redact::transcript_line(segment["text"].as_str().unwrap_or(""))
                 .replace(['\n', '\r'], " ")
         ));
     }
