@@ -329,6 +329,55 @@ mod tests {
         assert_eq!(parse_range("bytes=0-", 0), None);
     }
 
+    async fn request(port: u16, raw: String) -> String {
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        stream.write_all(raw.as_bytes()).await.unwrap();
+        let mut out = Vec::new();
+        stream.read_to_end(&mut out).await.unwrap();
+        String::from_utf8_lossy(&out).into_owned()
+    }
+
+    #[tokio::test]
+    async fn serves_ranges_over_http_only_to_its_own_host() {
+        let base = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(base.path()).unwrap();
+        std::fs::create_dir_all(root.join("take")).unwrap();
+        std::fs::write(root.join("take/recording.mp4"), b"0123456789").unwrap();
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let serve_root = root.clone();
+        tokio::spawn(async move {
+            loop {
+                let (stream, _) = listener.accept().await.unwrap();
+                let root = serve_root.clone();
+                tokio::spawn(async move { serve(stream, &root, "tok", port).await.ok() });
+            }
+        });
+
+        let ok = request(
+            port,
+            format!("GET /tok/take/recording.mp4 HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nRange: bytes=2-4\r\n\r\n"),
+        )
+        .await;
+        assert!(ok.starts_with("HTTP/1.1 206"), "{ok}");
+        assert!(ok.contains("Content-Range: bytes 2-4/10"), "{ok}");
+        assert!(ok.ends_with("\r\n\r\n234"), "{ok}");
+
+        let rebound = request(
+            port,
+            "GET /tok/take/recording.mp4 HTTP/1.1\r\nHost: evil.example\r\n\r\n".to_string(),
+        )
+        .await;
+        assert!(rebound.starts_with("HTTP/1.1 421"), "{rebound}");
+
+        let wrong_token = request(
+            port,
+            format!("GET /nope/take/recording.mp4 HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n"),
+        )
+        .await;
+        assert!(wrong_token.starts_with("HTTP/1.1 404"), "{wrong_token}");
+    }
+
     #[test]
     fn only_its_own_loopback_host_is_answered() {
         assert!(host_is_loopback(Some("127.0.0.1:4242"), 4242));
