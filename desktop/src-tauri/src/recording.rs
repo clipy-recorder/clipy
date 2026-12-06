@@ -7664,6 +7664,13 @@ async fn stop_after_source_ended<R: Runtime>(
             .body(&message)
             .show();
     }
+    // An agent's take is stopped the way the agent's own `stop` does it, so
+    // its marks, title and description are kept and the agent is told the
+    // source ended (a plain `stop` here would clear its session unsaved and
+    // report `stopped_from_app`).
+    if crate::agent_bridge::stop_for_source_ended(app, recording_id.as_str(), &message).await {
+        return;
+    }
     let Some(rec) = app.try_state::<RecordingController>() else {
         return;
     };
