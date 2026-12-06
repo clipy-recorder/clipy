@@ -17,8 +17,8 @@ use std::time::Duration;
 
 use crate::audio::{detect_silences, duration_sec, slice_secs, SILENCE_MIN_SEC, SILENCE_NOISE_DB};
 use crate::chunking::{
-    group_tokens_into_segments, plan_chunks, speech_sec_in, to_timeline, tokens_in_core,
-    trim_to_speech, ChunkPlan, ChunkPlanOptions, RelativeSegment,
+    group_tokens_into_segments, merge_chunk_tokens, plan_chunks, speech_sec_in, to_timeline,
+    trim_to_speech, ChunkPlan, ChunkPlanOptions, ChunkTokenResult, RelativeSegment,
 };
 use crate::engine::{PieceAnswer, Recognizer};
 use crate::error::{Result, SttError};
@@ -534,7 +534,7 @@ fn transcribe_pieces_with(
 
     // Token-level merge for models with token times (Parakeet), so a sentence
     // running across a cut is kept once; one segment per piece otherwise (Whisper).
-    let mut timed: Vec<(String, f64)> = Vec::new();
+    let mut token_pieces = Vec::new();
     let mut whole_pieces: Vec<RelativeSegment> = Vec::new();
     let mut gaps: Vec<Gap> = Vec::new();
     let mut langs: HashMap<String, usize> = HashMap::new();
@@ -574,7 +574,11 @@ fn transcribe_pieces_with(
                 });
             }
         } else if !a.tokens.is_empty() && a.timestamps.len() == a.tokens.len() {
-            timed.extend(tokens_in_core(p, &a.tokens, &a.timestamps));
+            token_pieces.push(ChunkTokenResult {
+                plan: *p,
+                tokens: &a.tokens,
+                timestamps: &a.timestamps,
+            });
         } else {
             let text = a.text.trim();
             let (s, e) = trim_to_speech(
@@ -596,7 +600,7 @@ fn transcribe_pieces_with(
             "Local transcription failed on every part of this recording.".into(),
         ));
     }
-    timed.sort_by(|a, b| a.1.total_cmp(&b.1));
+    let timed = merge_chunk_tokens(&token_pieces);
     let (tokens, times): (Vec<String>, Vec<f64>) = timed.into_iter().unzip();
     let mut segs = group_tokens_into_segments(&tokens, &times);
     segs.extend(whole_pieces);
@@ -746,9 +750,169 @@ mod tests {
         let first = key(&["Clipy"]);
         run(&first);
         run(&first);
-        assert_eq!(builds.load(Ordering::SeqCst), 1, "the second call reuses the loaded decoder");
+        assert_eq!(
+            builds.load(Ordering::SeqCst),
+            1,
+            "the second call reuses the loaded decoder"
+        );
         run(&key(&["Clipy", "Parakeet"]));
-        assert_eq!(builds.load(Ordering::SeqCst), 2, "new dictionary words load a new decoder");
+        assert_eq!(
+            builds.load(Ordering::SeqCst),
+            2,
+            "new dictionary words load a new decoder"
+        );
+    }
+
+    fn boundary_transcript(left_save: f64, right_save: f64) -> Transcript {
+        struct BoundaryDecoder {
+            plans: Vec<ChunkPlan>,
+            call: usize,
+            save: [f64; 2],
+        }
+        impl Decoder for BoundaryDecoder {
+            fn decode(&mut self, _: &[f32]) -> std::result::Result<PieceAnswer, String> {
+                let p = self.plans[self.call];
+                let save = self.save[self.call];
+                self.call += 1;
+                Ok(PieceAnswer {
+                    text: "Click Save now".into(),
+                    tokens: [" Click", " Save", " now"].map(String::from).to_vec(),
+                    timestamps: [129.5, save, 130.5]
+                        .map(|t| t - p.extract_start_sec)
+                        .to_vec(),
+                    lang: None,
+                    segments: Vec::new(),
+                })
+            }
+        }
+        let plans = plan_chunks(&[], 200.0, &chunking_for(LocalModelId::EnglishWords));
+        assert_eq!(plans.len(), 2);
+        assert_eq!(plans[0].keep_end_sec, 130.0);
+        let factory: Factory = Arc::new(move || {
+            Ok(Box::new(BoundaryDecoder {
+                plans: plans.clone(),
+                call: 0,
+                save: [left_save, right_save],
+            }) as Box<dyn Decoder>)
+        });
+        transcribe_pieces(
+            &recording(200.0, &[]),
+            LocalModelId::EnglishWords,
+            factory,
+            &mut |_| {},
+            &CancelToken::new(),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn boundary_drift_does_not_drop_a_word() {
+        let t = boundary_transcript(130.02, 129.98);
+        let text = t
+            .segments
+            .iter()
+            .map(|s| s.text.as_str())
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert_eq!(text, "Click Save now", "{t:?}");
+        assert!(t.gaps.is_empty());
+    }
+
+    #[test]
+    fn boundary_drift_does_not_duplicate_a_word() {
+        let t = boundary_transcript(129.98, 130.02);
+        let text = t
+            .segments
+            .iter()
+            .map(|s| s.text.as_str())
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert_eq!(text, "Click Save now", "{t:?}");
+        assert!(t.gaps.is_empty());
+    }
+
+    #[test]
+    fn boundary_reconciliation_preserves_failed_empty_and_segment_pieces() {
+        for middle in 0..3 {
+            struct Interrupted {
+                plans: Vec<ChunkPlan>,
+                call: usize,
+                middle: usize,
+            }
+            impl Decoder for Interrupted {
+                fn decode(&mut self, _: &[f32]) -> std::result::Result<PieceAnswer, String> {
+                    let p = self.plans[self.call];
+                    self.call += 1;
+                    if p.index == 1 {
+                        return match self.middle {
+                            0 => Err("synthetic failed speech".into()),
+                            1 => Ok(PieceAnswer::default()),
+                            _ => Ok(PieceAnswer {
+                                segments: vec![RelativeSegment {
+                                    start: 70.0,
+                                    end: 71.0,
+                                    text: "fallback".into(),
+                                }],
+                                ..PieceAnswer::default()
+                            }),
+                        };
+                    }
+                    let (tokens, times) = if p.index == 0 {
+                        (vec![" before", " missing"], vec![129.0, 130.02])
+                    } else {
+                        (vec![" missing", " after"], vec![259.98, 261.0])
+                    };
+                    Ok(PieceAnswer {
+                        tokens: tokens.into_iter().map(String::from).collect(),
+                        timestamps: times.into_iter().map(|t| t - p.extract_start_sec).collect(),
+                        ..PieceAnswer::default()
+                    })
+                }
+            }
+            let plans = plan_chunks(&[], 400.0, &chunking_for(LocalModelId::EnglishWords));
+            let f: Factory = Arc::new(move || {
+                Ok(Box::new(Interrupted {
+                    plans: plans.clone(),
+                    call: 0,
+                    middle,
+                }) as Box<dyn Decoder>)
+            });
+            let t = transcribe_pieces(
+                &recording(400.0, &[]),
+                LocalModelId::EnglishWords,
+                f,
+                &mut |_| {},
+                &CancelToken::new(),
+            )
+            .unwrap();
+            let text = t
+                .segments
+                .iter()
+                .map(|s| s.text.as_str())
+                .collect::<Vec<_>>()
+                .join(" ");
+            assert_eq!(
+                text,
+                if middle == 2 {
+                    "before fallback after"
+                } else {
+                    "before after"
+                }
+            );
+            if middle == 0 {
+                assert_eq!(t.gaps.len(), 1);
+                assert_eq!((t.gaps[0].start_ms, t.gaps[0].end_ms), (130_000, 260_000));
+            } else {
+                assert!(t.gaps.is_empty());
+            }
+            assert_eq!(t.language.as_deref(), Some("en"));
+        }
+    }
+
+    #[test]
+    fn boundary_without_drift_keeps_the_sentence() {
+        let t = boundary_transcript(130.0, 130.0);
+        assert_eq!(t.segments[0].text, "Click Save now");
     }
 
     #[test]
