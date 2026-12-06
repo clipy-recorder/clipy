@@ -234,7 +234,7 @@ The returned session provides:
 - `startedAt`: Recording start time in epoch milliseconds.
 - `ended`: Promise that resolves when FFmpeg exits on its own (e.g. `maxSeconds`), not when the recording is paused.
 - `pause()`: Ends the current video segment. FFmpeg cannot pause a screen grab, so the paused stretch is left out of the video and pointer samples taken while paused are dropped. Pausing an already-paused capture does nothing.
-- `resume()`: Records a new segment after `pause()`. `stop()` joins the segments into the output file. Does nothing if the capture is already recording.
+- `resume()`: Records a new segment after `pause()`. `stop()` joins the segments into the output file. Does nothing if the capture is already recording, and rejects when paused after the capture already ended on its own (call `stop()` to keep what was recorded).
 - `stop()`: Stops recording and returns the capture result.
 - `abort()`: Aborts recording and removes the output file.
 

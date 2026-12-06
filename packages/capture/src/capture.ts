@@ -71,6 +71,7 @@ interface Launched {
   child: ChildProcess;
   startedAt: number;
   exited: Promise<{ code: number | null; signal: NodeJS.Signals | null; at: number }>;
+  hasExited(): boolean;
   stderr(): string;
 }
 
@@ -100,9 +101,16 @@ async function launch(ffmpeg: string, plan: CapturePlan, env: NodeJS.ProcessEnv)
       onBanner();
     }
   });
+  let didExit = false;
   const exited = new Promise<{ code: number | null; signal: NodeJS.Signals | null; at: number }>((r) => {
-    child.on("exit", (code, signal) => r({ code, signal, at: Date.now() }));
-    child.on("error", () => r({ code: null, signal: null, at: Date.now() }));
+    child.on("exit", (code, signal) => {
+      didExit = true;
+      r({ code, signal, at: Date.now() });
+    });
+    child.on("error", () => {
+      didExit = true;
+      r({ code: null, signal: null, at: Date.now() });
+    });
   });
   // ffmpeg reads "q" from stdin; a broken pipe after it exits is harmless.
   child.stdin!.on("error", () => {});
@@ -125,7 +133,13 @@ async function launch(ffmpeg: string, plan: CapturePlan, env: NodeJS.ProcessEnv)
   if (earlyExit && (earlyExit.code !== 0 || plan.maxSeconds === undefined)) {
     throw new StartError("ffmpeg stopped right after it started", stderr);
   }
-  return { child, startedAt: bannerAt ?? Date.now(), exited, stderr: () => stderr };
+  return {
+    child,
+    startedAt: bannerAt ?? Date.now(),
+    exited,
+    hasExited: () => didExit || child.exitCode !== null || child.signalCode !== null,
+    stderr: () => stderr,
+  };
 }
 
 /** Ask ffmpeg to finish its file ("q"), then insist. */
@@ -535,12 +549,14 @@ export async function startCapture(options: CaptureOptions, internal: StartOptio
     endedAt: number;
     exit: { code: number | null; signal: NodeJS.Signals | null; at: number };
     stderr: string;
+    selfStopped: boolean;
     videoMs?: number;
   }
 
   let active: Launched | null = launched;
   let activePath = outPath;
   let paused = false;
+  let selfEnded = false;
   const segments: Segment[] = [];
   let segDir: string | null = null;
   let stopRequestedAt: number | null = null;
@@ -557,7 +573,10 @@ export async function startCapture(options: CaptureOptions, internal: StartOptio
   const intentional = new WeakSet<Launched>();
   const watch = (seg: Launched): void =>
     void seg.exited.then(() => {
-      if (!intentional.has(seg)) markEnded();
+      if (!intentional.has(seg)) {
+        selfEnded = true;
+        markEnded();
+      }
     });
   watch(launched);
 
@@ -580,7 +599,9 @@ export async function startCapture(options: CaptureOptions, internal: StartOptio
     const seg = active;
     if (!seg) return;
     active = null;
-    intentional.add(seg);
+    const alreadyExited = seg.hasExited();
+    if (alreadyExited) selfEnded = true;
+    else intentional.add(seg);
     await stopFfmpeg(seg);
     const exit = await seg.exited;
     segments.push({
@@ -589,6 +610,7 @@ export async function startCapture(options: CaptureOptions, internal: StartOptio
       endedAt: Math.max(seg.startedAt, Math.min(exit.at, requestedAt)),
       exit,
       stderr: seg.stderr(),
+      selfStopped: alreadyExited,
     });
   };
 
@@ -607,6 +629,9 @@ export async function startCapture(options: CaptureOptions, internal: StartOptio
 
   const resumeNow = async (): Promise<void> => {
     if (!paused) return;
+    if (selfEnded) {
+      throw new Error("the recording already stopped by itself; call stop() to keep what was recorded");
+    }
     let maxSeconds = options.maxSeconds;
     if (maxSeconds !== undefined) {
       const recordedSec = segments.reduce((n, s) => n + Math.max(0, s.endedAt - s.startedAt), 0) / 1000;
@@ -653,13 +678,12 @@ export async function startCapture(options: CaptureOptions, internal: StartOptio
       recoveryDir = null;
 
       const recordedMs = kept.reduce((n, s) => n + Math.max(0, s.endedAt - s.startedAt), 0);
-      // Only the segment that was recording at stop() can have ended early or
-      // crashed; a segment ended by pause() stopped on purpose.
-      const recording = wasRecording ? segments[segments.length - 1] : undefined;
-      const live = recording && kept.includes(recording) ? recording : undefined;
+      // Report an unexpected stop on the active segment, or on a segment that
+      // had already exited on its own before pause() or stop() ran.
+      const last = segments[segments.length - 1];
+      const live = last && kept.includes(last) && (wasRecording || last.selfStopped) ? last : undefined;
       if (live) {
-        const selfStopped = live.exit.at < stopRequestedAt;
-        if (selfStopped) {
+        if (live.selfStopped) {
           const hitLimit = options.maxSeconds !== undefined && recordedMs >= options.maxSeconds * 1000 - 1500 && live.exit.code === 0;
           if (!hitLimit) {
             warnings.push(
