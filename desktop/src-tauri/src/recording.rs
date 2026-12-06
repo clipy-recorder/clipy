@@ -1014,6 +1014,12 @@ impl RecordingController {
             bail!("Recording countdown cancelled");
         }
 
+        // Before the first frame: nothing keeps a window out of a Linux
+        // capture, and a take with no countdown starts too soon for the
+        // pop-ups' own checks to notice it.
+        #[cfg(target_os = "linux")]
+        hide_private_windows_for_take(app);
+
         let capture_result = start_capture(
             app,
             &self.api_base,
@@ -7568,6 +7574,51 @@ async fn start_capture<R: Runtime>(
         crate::commands::teardown_cursor_trail_overlay(app);
     }
     Ok(())
+}
+
+/// Hides the paste pop-up (dictated words) and the clipboard picker before a
+/// Linux take reads its first frame. Linux cannot keep a window out of the
+/// capture: the pop-up only notices a take on its 250 ms poll and the picker
+/// on the phase event, both too late for a take with no countdown (agent
+/// bridge, Talk Show, countdown 0). Done on the main thread, so the hide has
+/// happened when this returns, and the X connection is synced so the server
+/// has unmapped them before the capturer's first read.
+#[cfg(target_os = "linux")]
+fn hide_private_windows_for_take<R: Runtime>(app: &AppHandle<R>) {
+    // `paste_fallback::mac::LABEL` and `clipboard_history::LABEL`.
+    const PASTE_POP_UP: &str = "paste-fallback";
+    const CLIPBOARD_PICKER: &str = "clipboard";
+    let hidden = crate::commands::run_on_main_thread_result(app, "hide pop-ups for a take", |app| {
+        let visible = |label: &str| {
+            app.get_webview_window(label)
+                .is_some_and(|window| window.is_visible().unwrap_or(false))
+        };
+        // Their own hide paths (which also drop their state) take the app's
+        // real runtime; any other (tests) just hides the windows.
+        let wry = (&app as &dyn std::any::Any).downcast_ref::<AppHandle<tauri::Wry>>();
+        for label in [PASTE_POP_UP, CLIPBOARD_PICKER] {
+            if !visible(label) {
+                continue;
+            }
+            match (wry, label) {
+                (Some(wry), PASTE_POP_UP) => crate::paste_fallback::close_paste_fallback(wry.clone()),
+                (Some(wry), _) => crate::clipboard_history::hide_clipboard_history(wry.clone()),
+                (None, _) => {
+                    if let Some(window) = app.get_webview_window(label) {
+                        let _ = window.hide();
+                    }
+                }
+            }
+            tracing::info!(window = label, "hid a private window before the take's first frame");
+        }
+        if let Some(display) = gtk::gdk::Display::default() {
+            display.sync();
+        }
+        Ok(())
+    });
+    if let Err(err) = hidden {
+        tracing::warn!("could not hide the pop-ups before the take: {err}");
+    }
 }
 
 /// What to tell the user when a Linux take's source ended by itself: what
