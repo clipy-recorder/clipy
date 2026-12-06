@@ -184,9 +184,12 @@ claude --plugin-dir plugins/watch      # or plugins/record, plugins/clipy-record
 ```
 
 Run the plugin checks: the shared test that every `npx @clipy/cli` pin in
-`plugins/` is the same exact version (`scripts/plugin-pins.test.mjs`), plus
-any tests a plugin ships of its own, such as `clipy-record`'s
-[hooks/register.test.tsx](plugins/clipy-record/hooks/register.test.tsx):
+`plugins/` is the same exact version (`scripts/plugin-pins.test.mjs`), the
+marketplace and Gemini watch checks, and the Record button's pure helpers
+(`scripts/plugin-record-helpers.test.mjs`). Node 22.18 or newer runs that
+helper file (CI uses Node 24). A plugin's own test, such as `clipy-record`'s
+[hooks/register.test.tsx](plugins/clipy-record/hooks/register.test.tsx),
+needs Claude Code:
 
 ```bash
 pnpm test:plugins
