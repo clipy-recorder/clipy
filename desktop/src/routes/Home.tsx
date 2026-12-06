@@ -1214,7 +1214,12 @@ export default function Home({ user, onCloud, initialLocal = false }: Props) {
       const message = isPermissionDeniedError(err)
         ? t("home.camera.permissionBubble")
         : isNoCameraAvailableError(err)
-          ? t("home.camera.noCamera")
+          ? byPlatform({
+              mac: t("home.camera.noCamera"),
+              windows: t("home.camera.noCamera"),
+              // No MacBook lid to open on Linux.
+              linux: t("home.camera.noCameraOnDevice", { device: deviceName }),
+            })
           : t("home.camera.failedToStart", { error: String(err) });
       setWebcamError(message);
     } finally {
