@@ -309,14 +309,35 @@ const GREETINGS: &[&str] = &[
     "there",
 ];
 
+/// Marks that end a sentence or clause after a word, so the word that
+/// follows is not part of the same name: "I'm Priya. Welcome to the call."
+const CLAUSE_ENDS: &[char] = &['.', ',', '!', '?', ';', ':', '…', '–', '—'];
+
+/// Titles whose full stop does not end the sentence: "I'm Dr. Shah".
+const TITLES: &[&str] = &["dr", "mr", "mrs", "ms", "mx", "prof"];
+
 fn introduced_name(text: &str) -> Option<String> {
     // Transcribers write the apostrophe either way: "I'm" or "I’m".
     let text = text.replace('\u{2019}', "'");
-    let tokens: Vec<&str> = text
-        .split_whitespace()
-        .map(|t| t.trim_matches(|c: char| !c.is_alphanumeric() && c != '\''))
-        .filter(|t| !t.is_empty())
-        .collect();
+    let not_word = |c: char| !c.is_alphanumeric() && c != '\'';
+    let mut tokens: Vec<&str> = Vec::new();
+    // Whether a sentence or clause ends right after the token at the same index.
+    let mut ends_clause: Vec<bool> = Vec::new();
+    for raw in text.split_whitespace() {
+        let word = raw.trim_matches(not_word);
+        let tail = &raw[raw.trim_end_matches(not_word).len()..];
+        let ends = tail.contains(CLAUSE_ENDS);
+        if word.is_empty() {
+            // Punctuation on its own ("Priya — Ben") ends the word before it.
+            if let Some(last) = ends_clause.last_mut() {
+                *last |= ends;
+            }
+            continue;
+        }
+        let title = tail.starts_with('.') && TITLES.contains(&word.to_lowercase().as_str());
+        tokens.push(word);
+        ends_clause.push(ends && !title);
+    }
     let lower: Vec<String> = tokens.iter().map(|t| t.to_lowercase()).collect();
     // "this is" opens the line, or follows only a greeting ("Hi, this is").
     let opens_line = |i: usize| lower[..i].iter().all(|w| GREETINGS.contains(&w.as_str()));
@@ -343,7 +364,9 @@ fn introduced_name(text: &str) -> Option<String> {
             continue;
         }
         let mut name = first.to_string();
-        if let Some(second) = tokens.get(at + 1) {
+        // A surname only when the name's sentence goes on: in "I'm Priya.
+        // Welcome", "Welcome" opens the next one.
+        if let Some(second) = tokens.get(at + 1).filter(|_| !ends_clause[at]) {
             if looks_like_name(second) {
                 name.push(' ');
                 name.push_str(second);
@@ -551,6 +574,51 @@ mod tests {
         assert_eq!(introduced_name("So this is Monday's plan."), None);
         assert_eq!(introduced_name("I am Sorry about that."), None);
         assert_eq!(introduced_name("I am going to share."), None);
+    }
+
+    #[test]
+    fn a_name_ends_where_its_sentence_or_clause_ends() {
+        for line in [
+            "Hi everyone, I'm Priya. Welcome to the call.",
+            "I'm Priya. Let's get started.",
+            "Hi, this is Priya. Can everyone hear me?",
+            "My name is Priya, Ben is on the call too.",
+            "I'm Priya! Great to see you all.",
+            "I'm Priya; Ben will take notes.",
+            "I'm Priya \u{2014} Ben's manager.",
+            "I'm Priya\u{2026} Sorry, my mic was muted.",
+        ] {
+            assert_eq!(introduced_name(line).as_deref(), Some("Priya"), "{line:?}");
+        }
+        // A surname in the same sentence is still taken.
+        assert_eq!(
+            introduced_name("Hi, I'm Priya Shah. Welcome.").as_deref(),
+            Some("Priya Shah")
+        );
+        // A title's full stop does not end the sentence.
+        assert_eq!(
+            introduced_name("Hello, I'm Dr. Shah.").as_deref(),
+            Some("Dr Shah")
+        );
+    }
+
+    #[test]
+    fn a_voice_that_introduces_itself_then_goes_on_is_offered_only_its_name() {
+        let call = [seg(
+            0,
+            4_000,
+            "Hi everyone, I'm Priya. Welcome to the call.",
+        )];
+        let turns = [turn(0, 4_000, 0)];
+        let m = assemble(&Input {
+            call: &call,
+            turns: Some(&turns),
+            ..Default::default()
+        });
+        assert_eq!(
+            m.speaker("p1").unwrap().suggested_name.as_deref(),
+            Some("Priya")
+        );
     }
 
     #[test]
