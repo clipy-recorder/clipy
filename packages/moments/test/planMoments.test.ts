@@ -829,6 +829,58 @@ describe("Control chords when the edges are thinned", () => {
     expect(chordTakes).toBeGreaterThan(150);
     expect(failures.slice(0, 5)).toEqual([]);
   });
+
+  it("keeps original order, returns inputs within the limit unchanged, and fills moves evenly", () => {
+    const failures: string[] = [];
+    let spreadChecks = 0;
+    for (let seed = 1; seed <= 200; seed++) {
+      const { events } = take(seed);
+
+      // Inputs at or under the limit come back unchanged (same reference).
+      if (boundInteractions(events, events.length) !== events) {
+        failures.push(`seed ${seed}, limit ${events.length}: modified at exact limit`);
+      }
+      if (boundInteractions(events, events.length + 5) !== events) {
+        failures.push(`seed ${seed}, limit ${events.length + 5}: modified under limit`);
+      }
+
+      const indexByEvent = new Map(events.map((e, i) => [e, i]));
+      const nonMoves = events.filter((e) => e.kind !== "move").length;
+      const moves = events.filter((e) => e.kind === "move");
+
+      for (let limit = 0; limit < events.length; limit++) {
+        const bounded = boundInteractions(events, limit);
+
+        // Original order is kept (strictly increasing subsequence of input).
+        let prevIdx = -1;
+        for (const e of bounded) {
+          const idx = indexByEvent.get(e);
+          if (idx === undefined || idx <= prevIdx) {
+            failures.push(`seed ${seed}, limit ${limit}: out of order (${idx} after ${prevIdx})`);
+            break;
+          }
+          prevIdx = idx;
+        }
+
+        // Remaining move budget is filled evenly rather than dropped or prefix-sliced.
+        const moveBudget = limit - nonMoves;
+        if (moveBudget >= 2 && moves.length >= moveBudget + 2) {
+          spreadChecks += 1;
+          const keptMoves = bounded.filter((e) => e.kind === "move");
+          if (keptMoves.length !== moveBudget) {
+            failures.push(`seed ${seed}, limit ${limit}: expected ${moveBudget} moves, got ${keptMoves.length}`);
+          } else {
+            const lastMoveIdx = moves.indexOf(keptMoves[keptMoves.length - 1]);
+            if (lastMoveIdx < moveBudget) {
+              failures.push(`seed ${seed}, limit ${limit}: moves prefix-sliced (last index ${lastMoveIdx} < ${moveBudget})`);
+            }
+          }
+        }
+      }
+    }
+    expect(spreadChecks).toBeGreaterThan(50);
+    expect(failures.slice(0, 5)).toEqual([]);
+  });
 });
 
 describe("a transcript segment over the planner's limit", () => {
