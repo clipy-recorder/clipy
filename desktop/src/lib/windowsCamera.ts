@@ -11,6 +11,11 @@
  * guarantees they come out in the same order, so a position is never used to
  * pick a camera; an ambiguous match returns `null` rather than risking a
  * recording from the wrong device.
+ *
+ * The webview can list more cameras than Media Foundation: Chromium also
+ * lists DirectShow-only devices, such as many virtual cameras, which Media
+ * Foundation cannot open. So one Media Foundation camera is only taken as the
+ * picked one when the webview lists no other camera either.
  */
 export type CameraDevice = { id: string; name: string };
 
@@ -23,7 +28,7 @@ export function nativeCameraId(
   browserDevices: readonly CameraDevice[],
   nativeDevices: readonly CameraDevice[],
 ): string | null {
-  if (nativeDevices.length === 1) return nativeDevices[0].id;
+  if (nativeDevices.length === 1 && browserDevices.length <= 1) return nativeDevices[0].id;
   const browser = browserDevices.find((device) => device.id === browserId);
   if (!browser) return null;
 
