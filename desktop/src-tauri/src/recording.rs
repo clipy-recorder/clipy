@@ -7015,6 +7015,12 @@ async fn start_capture<R: Runtime>(
         // Only Linux keeps the pump running once video has ended.
         #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
         let mut video_open = true;
+        // The last frame the encoder took. A Wayland compositor sends a frame
+        // only when the picture changes, so a still screen sends nothing until
+        // Stop; this frame is queued once more at the stop instant so the take
+        // keeps its length (`holds_last_frame`).
+        #[cfg(target_os = "linux")]
+        let mut last_queued: Option<WinVideoFrame> = None;
         loop {
             tokio::select! {
                 biased;
@@ -7026,7 +7032,13 @@ async fn start_capture<R: Runtime>(
                             continue;
                         }
                         match queue_win_video(&mut encoder, &mut video_scaler, crop, &f, capture_anchor, &pump_pause) {
-                            Ok(()) => pump_counters.note_source_frame(),
+                            Ok(()) => {
+                                pump_counters.note_source_frame();
+                                #[cfg(target_os = "linux")]
+                                {
+                                    last_queued = Some(f);
+                                }
+                            }
                             Err(e) => tracing::error!("queue_win_video (drain): {e:#}"),
                         }
                         video_frames += 1;
@@ -7091,6 +7103,17 @@ async fn start_capture<R: Runtime>(
                                 tracing::error!("queue_win_audio loopback (drain): {e:#}");
                             }
                             loopback_chunks += 1;
+                        }
+                    }
+                    #[cfg(target_os = "linux")]
+                    if let Some(mut last) = last_queued.take() {
+                        let stop_at = Instant::now();
+                        if holds_last_frame(&pump_pause, capture_anchor, last.captured_at, stop_at, FPS) {
+                            last.captured_at = stop_at;
+                            match queue_win_video(&mut encoder, &mut video_scaler, crop, &last, capture_anchor, &pump_pause) {
+                                Ok(()) => video_frames += 1,
+                                Err(e) => tracing::warn!("queue_win_video (hold to stop): {e:#}"),
+                            }
                         }
                     }
                     break;
@@ -7189,7 +7212,13 @@ async fn start_capture<R: Runtime>(
                                 continue;
                             }
                             match queue_win_video(&mut encoder, &mut video_scaler, crop, &f, capture_anchor, &pump_pause) {
-                                Ok(()) => pump_counters.note_source_frame(),
+                                Ok(()) => {
+                                    pump_counters.note_source_frame();
+                                    #[cfg(target_os = "linux")]
+                                    {
+                                        last_queued = Some(f);
+                                    }
+                                }
                                 Err(e) => tracing::error!("queue_win_video: {e:#}"),
                             }
                             video_frames += 1;
@@ -7877,6 +7906,19 @@ fn win_timeline_offset(pause: &PauseState, anchor: Instant, at: Instant) -> Dura
     at.saturating_duration_since(anchor).saturating_sub(paused)
 }
 
+/// Whether the last frame should be queued again at `stop_at` so the take
+/// runs to Stop: at least one frame interval of the pause-adjusted timeline
+/// has passed since it was captured. A source that sends frames steadily (X11,
+/// a camera) never gets here with a gap that long; a Wayland compositor does
+/// on a still screen.
+#[cfg(any(target_os = "linux", test))]
+fn holds_last_frame(pause: &PauseState, anchor: Instant, last_at: Instant, stop_at: Instant, fps: u32) -> bool {
+    let interval = Duration::from_secs(1) / fps.max(1);
+    win_timeline_offset(pause, anchor, stop_at)
+        .saturating_sub(win_timeline_offset(pause, anchor, last_at))
+        >= interval
+}
+
 /// The recording id in a recoverable file's name (`<uuid>.mp4`), or `None`
 /// for any other name. Only a UUID-shaped stem is returned, so a renamed file
 /// can never put user text into telemetry.
@@ -7892,11 +7934,34 @@ fn recovered_recording_id(file_path: &std::path::Path) -> Option<String> {
 
 #[cfg(test)]
 mod pause_window_tests {
-    use super::{win_timeline_offset, PauseState};
+    use super::{holds_last_frame, win_timeline_offset, PauseState};
     use std::time::{Duration, Instant};
 
     fn ms(n: u64) -> Duration {
         Duration::from_millis(n)
+    }
+
+    #[test]
+    fn a_still_screen_holds_its_last_frame_to_stop() {
+        let t0 = Instant::now();
+        let pause = PauseState::new();
+        // The compositor's last frame at 2 s, Stop at 60 s: hold it.
+        assert!(holds_last_frame(&pause, t0, t0 + ms(2_000), t0 + ms(60_000), 30));
+        // Frames arriving steadily up to Stop: nothing to add.
+        assert!(!holds_last_frame(&pause, t0, t0 + ms(59_990), t0 + ms(60_000), 30));
+    }
+
+    #[test]
+    fn a_stop_while_paused_holds_only_up_to_the_pause() {
+        let t0 = Instant::now();
+        let pause = PauseState::new();
+        // Last frame at 19.99 s, paused at 20 s, stopped at 50 s while paused:
+        // the take ends at 20 s, which the last frame already reaches.
+        pause.windows.lock().push((t0 + ms(20_000), None));
+        assert!(!holds_last_frame(&pause, t0, t0 + ms(19_990), t0 + ms(50_000), 30));
+        // Last frame at 5 s: held to the pause, 15 s later on the timeline.
+        assert!(holds_last_frame(&pause, t0, t0 + ms(5_000), t0 + ms(50_000), 30));
+        assert_eq!(win_timeline_offset(&pause, t0, t0 + ms(50_000)), ms(20_000));
     }
 
     /// Satendra's Windows repro: 20 s recording, a 10 s pause, 10 s more.

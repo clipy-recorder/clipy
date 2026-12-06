@@ -2060,12 +2060,12 @@ function SessionVisual({ session }: { session: DesktopSessionKind }) {
               <span className="h-8 rounded bg-row" />
             </div>
             <div className="mt-2 flex justify-end">
-              <span className="rounded bg-flash-500 px-2 py-0.5 text-[10px] font-semibold text-white">{t("onboarding.visuals.shareButton")}</span>
+              <span className="rounded bg-flash-500 px-2 py-0.5 text-[11px] font-semibold text-white">{t("onboarding.visuals.shareButton")}</span>
             </div>
           </div>
         ) : (
           <div className="absolute inset-3 top-7 rounded border-2 border-dashed border-flash-500/80">
-            <span className="absolute -top-2.5 left-2 flex items-center gap-1 rounded-full bg-flash-500 px-2 py-0.5 text-[10px] font-semibold text-white">
+            <span className="absolute -top-2.5 left-2 flex items-center gap-1 rounded-full bg-flash-500 px-2 py-0.5 text-[11px] font-semibold text-white">
               <span className="h-1.5 w-1.5 rounded-full bg-white" />
               {t("onboarding.visuals.startRecording")}
             </span>

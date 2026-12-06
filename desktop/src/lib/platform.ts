@@ -70,7 +70,20 @@ export const isWindows = hostPlatform === "windows";
 export const isMacOS = hostPlatform === "macos";
 export const isLinux = hostPlatform === "linux";
 const traits = platformTraits(hostPlatform);
-export const deviceName = traits.deviceName;
+/**
+ * Fills `{device}` in the copy. "Mac" and "PC" are product names and stay as
+ * they are in every language; "computer" is a word, so the language provider
+ * replaces it with the catalog's `app.computer` for the current language
+ * (`setComputerWord`). A live binding: every caller formats it with `t()`, so
+ * a language change re-renders them and they read the new word.
+ */
+export let deviceName: string = traits.deviceName;
+
+/** Called by the language provider with `app.computer` in the current language. */
+export function setComputerWord(word: string | undefined): void {
+  if (traits.deviceName !== "computer") return;
+  deviceName = word?.trim() ? word : traits.deviceName;
+}
 export const osName = traits.osName;
 export const keyStyle: KeyStyle = traits.keyStyle;
 /** True where app shortcuts use Ctrl (everywhere but the Mac, where they use ⌘). */

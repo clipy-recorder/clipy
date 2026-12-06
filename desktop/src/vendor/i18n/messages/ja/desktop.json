@@ -58,6 +58,9 @@
       "dictateInterrupted": "録画が始まったため音声入力を停止しました。何も貼り付けていません。",
       "dictateNeedsModelWindows": "音声入力はこの PC 上で話した言葉を文字にします。Clipy の設定の文字起こしで文字起こしモデルをダウンロードしてから、もう一度キーを押し続けてください。",
       "talkCopiedOnlyWindows": "コピーしました。Ctrl+V で貼り付けてください。",
+      "talkCopiedWhileRecording": "コピーしました。Ctrl+V で貼り付けてください。録画中は話した言葉が画面に表示されず、Clipy の Transcribe に保存されます。",
+      "talkKeptWhileRecording": "録画中は話した言葉が画面に表示されません。Clipy の Transcribe に保存されます。",
+      "clipboardClosedWhileRecording": "録画中はクリップボード履歴を閉じたままにするため、コピーした内容は録画に映りません。",
       "dictateNeedsModelLinux": "音声入力はこのコンピューター上で話した言葉を文字にします。Clipy の設定の文字起こしで文字起こしモデルをダウンロードしてから、もう一度キーを押し続けてください。"
     },
     "windowTitles": {
@@ -147,6 +150,7 @@
   },
   "app": {
     "loading": "Clipy を読み込み中…",
+    "computer": "コンピューター",
     "localEditionMismatch": {
       "title": "Clipy Local のビルドが一致していません",
       "body": "ウィンドウは Clipy Local 用にビルドされていますが、実行中のアプリは {binary} です。両方を同じエディションにそろえるには、pnpm tauri:build（または pnpm tauri:dev）で再ビルドしてください。",

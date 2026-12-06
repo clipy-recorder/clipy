@@ -58,6 +58,9 @@
       "dictateInterrupted": "El dictado se detuvo porque empezó una grabación. No se pegó nada.",
       "dictateNeedsModelWindows": "Dictar convierte tus palabras en texto en este PC. Descarga el modelo de transcripción en Ajustes de Clipy, Transcripción y vuelve a mantener pulsada la tecla.",
       "talkCopiedOnlyWindows": "Copiado. Pulsa Ctrl+V para pegar.",
+      "talkCopiedWhileRecording": "Copiado. Pulsa Ctrl+V para pegar. Tus palabras no se muestran en pantalla mientras grabas y se guardan en Clipy, en Transcribe.",
+      "talkKeptWhileRecording": "Tus palabras no se muestran en pantalla mientras grabas. Se guardan en Clipy, en Transcribe.",
+      "clipboardClosedWhileRecording": "El historial del portapapeles permanece cerrado mientras grabas, para que lo que copiaste quede fuera de la grabación.",
       "dictateNeedsModelLinux": "Dictar convierte tus palabras en texto en este equipo. Descarga un modelo de transcripción en Ajustes de Clipy, Transcripción y vuelve a mantener pulsada la tecla."
     },
     "windowTitles": {
@@ -147,6 +150,7 @@
   },
   "app": {
     "loading": "Cargando Clipy…",
+    "computer": "computadora",
     "localEditionMismatch": {
       "title": "Esta compilación de Clipy Local no coincide",
       "body": "La ventana se compiló para Clipy Local, pero la aplicación que la ejecuta es {binary}. Vuelve a compilar con pnpm tauri:build (o pnpm tauri:dev) para que ambas partes sean de la misma edición.",

@@ -150,6 +150,7 @@
   },
   "app": {
     "loading": "Loading Clipy…",
+    "computer": "computer",
     "localEditionMismatch": {
       "title": "This build of Clipy Local is mismatched",
       "body": "Its window was built for Clipy Local, but the app around it is {binary}. Rebuild with pnpm tauri:build (or pnpm tauri:dev) so both halves come from the same edition.",

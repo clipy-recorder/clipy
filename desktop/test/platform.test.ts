@@ -215,6 +215,18 @@ describe("module defaults in each webview", () => {
     expect(platform.usesCtrlShortcuts).toBe(true);
     expect(hotkey.formatHotkey("Control+Alt+KeyR")).toBe("Ctrl+Alt+R");
   });
+
+  it("Linux says computer in the current language; Mac and PC stay product names", async () => {
+    const linux = (await loadAs(UA.linux, "Linux x86_64")).platform;
+    linux.setComputerWord("computadora");
+    expect(linux.deviceName).toBe("computadora");
+    linux.setComputerWord(undefined);
+    expect(linux.deviceName).toBe("computer");
+    vi.resetModules();
+    const windows = (await loadAs(UA.windows, "Win32")).platform;
+    windows.setComputerWord("computadora");
+    expect(windows.deviceName).toBe("PC");
+  });
 });
 
 describe("permissions on Linux", () => {
@@ -266,5 +278,21 @@ describe("no-camera copy", () => {
     }
     // One sentence for every computer, so translations need no device word.
     expect(englishDesktop.home.camera.noCameraOnDevice).not.toMatch(/\{device\}|\bMac\b|\bPC\b/);
+  });
+});
+
+describe("the computer word", () => {
+  const locales = import.meta.glob<{ app: { computer?: string } }>(
+    "../src/vendor/i18n/messages/*/desktop.json",
+    { eager: true, import: "default" },
+  );
+
+  it("is in every language's catalog, translated outside English", () => {
+    expect(Object.keys(locales).length).toBeGreaterThan(1);
+    for (const [file, messages] of Object.entries(locales)) {
+      const word = messages.app.computer;
+      expect(word, file).toBeTypeOf("string");
+      if (!file.includes("/en/")) expect(word, file).not.toBe("computer");
+    }
   });
 });

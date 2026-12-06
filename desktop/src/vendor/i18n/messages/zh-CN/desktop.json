@@ -58,6 +58,9 @@
       "dictateInterrupted": "因为开始了录制，听写已停止。没有粘贴任何内容。",
       "dictateNeedsModelWindows": "听写会在这台电脑上把你说的话转成文字。请在 Clipy 设置的转录中下载转录模型，然后再按住按键。",
       "talkCopiedOnlyWindows": "已复制。按 Ctrl+V 粘贴。",
+      "talkCopiedWhileRecording": "已复制。按 Ctrl+V 粘贴。录制期间你的文字不会显示在屏幕上，已保存在 Clipy 的 Transcribe 中。",
+      "talkKeptWhileRecording": "录制期间你的文字不会显示在屏幕上，已保存在 Clipy 的 Transcribe 中。",
+      "clipboardClosedWhileRecording": "录制期间剪贴板历史保持关闭，这样你复制的内容不会出现在录制中。",
       "dictateNeedsModelLinux": "听写会在这台电脑上把你说的话转成文字。请在 Clipy 设置的转录中下载转录模型，然后再按住按键。"
     },
     "windowTitles": {
@@ -147,6 +150,7 @@
   },
   "app": {
     "loading": "正在加载 Clipy…",
+    "computer": "电脑",
     "localEditionMismatch": {
       "title": "此 Clipy Local 构建的版本不匹配",
       "body": "此窗口是为 Clipy Local 构建的，但运行它的是{binary}。请使用 pnpm tauri:build（或 pnpm tauri:dev）重新构建，使两部分使用同一版本。",

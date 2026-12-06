@@ -42,6 +42,7 @@ import {
 import { IntlProvider } from "use-intl";
 import englishDesktop from "../vendor/i18n/messages/en/desktop.json";
 import { brandMessages } from "./edition";
+import { setComputerWord } from "./platform";
 import { loadMessages } from "../vendor/i18n/catalog";
 import {
   DEFAULT_LOCALE,
@@ -146,7 +147,11 @@ export function StaticDesktopIntl({
   messages?: DesktopMessages;
   children: ReactNode;
 }) {
-  const branded = useMemo(() => brandMessages(messages), [messages]);
+  const branded = useMemo(() => {
+    // Before the children render, so their `{device}` reads this language's word.
+    setComputerWord(messages.desktop.app?.computer);
+    return brandMessages(messages);
+  }, [messages]);
   return (
     <IntlProvider locale={locale} messages={branded} timeZone={timeZone()} onError={() => undefined}>
       {children}

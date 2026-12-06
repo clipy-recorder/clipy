@@ -58,6 +58,9 @@
       "dictateInterrupted": "रिकॉर्डिंग शुरू होने से डिक्टेशन रुक गया। कुछ भी पेस्ट नहीं हुआ।",
       "dictateNeedsModelWindows": "डिक्टेशन आपके शब्दों को इसी PC पर टेक्स्ट में बदलता है। Clipy Settings, Transcription में ट्रांसक्रिप्शन मॉडल डाउनलोड करें, फिर कुंजी दोबारा दबाकर रखें।",
       "talkCopiedOnlyWindows": "कॉपी हो गया। पेस्ट करने के लिए Ctrl+V दबाएं।",
+      "talkCopiedWhileRecording": "कॉपी हो गया। पेस्ट करने के लिए Ctrl+V दबाएं। रिकॉर्डिंग के दौरान आपके शब्द स्क्रीन पर नहीं दिखते, और Clipy में Transcribe में सहेजे रहते हैं।",
+      "talkKeptWhileRecording": "रिकॉर्डिंग के दौरान आपके शब्द स्क्रीन पर नहीं दिखते। वे Clipy में Transcribe में सहेजे रहते हैं।",
+      "clipboardClosedWhileRecording": "रिकॉर्डिंग के दौरान क्लिपबोर्ड हिस्ट्री बंद रहती है, ताकि आपने जो कॉपी किया है वह रिकॉर्डिंग में न आए।",
       "dictateNeedsModelLinux": "डिक्टेशन आपके शब्दों को इसी कंप्यूटर पर टेक्स्ट में बदलता है। Clipy Settings, Transcription में कोई ट्रांसक्रिप्शन मॉडल डाउनलोड करें, फिर कुंजी दोबारा दबाकर रखें।"
     },
     "windowTitles": {
@@ -147,6 +150,7 @@
   },
   "app": {
     "loading": "Clipy लोड हो रहा है…",
+    "computer": "कंप्यूटर",
     "localEditionMismatch": {
       "title": "Clipy Local के बिल्ड का एडिशन मेल नहीं खाता",
       "body": "विंडो Clipy Local के लिए बनाई गई है, लेकिन इसे चलाने वाला ऐप {binary} है। pnpm tauri:build (या pnpm tauri:dev) से फिर से बिल्ड करें, ताकि दोनों हिस्से एक ही एडिशन के हों।",
