@@ -268,20 +268,21 @@ jobs:
           # The binary, its .desktop entry (Tauri names it after the product),
           # the .arec MIME type and the icons.
           desktop_entry="usr/share/applications/Clipy Local.desktop"
-          contents=$(dpkg-deb -c "$deb")
-          for path in ./usr/bin/clipy-local "./$desktop_entry" \
-            ./usr/share/mime/packages/clipy-local.xml \
-            ./usr/share/icons/hicolor/16x16/apps/clipy-local.png \
-            ./usr/share/icons/hicolor/256x256/apps/clipy-local.png \
-            ./usr/share/icons/hicolor/32x32/apps/clipy-local.png \
-            ./usr/share/icons/hicolor/scalable/apps/clipy-local.svg; do
-            grep -qF "$path" <<<"$contents" || { echo "::error::$path is missing from the .deb"; exit 1; }
+          # Checked on the unpacked tree: `dpkg-deb -c` lists Tauri's entries
+          # without a leading "./".
+          extracted=$(mktemp -d)
+          dpkg-deb -x "$deb" "$extracted"
+          for path in usr/bin/clipy-local "$desktop_entry" \
+            usr/share/mime/packages/clipy-local.xml \
+            usr/share/icons/hicolor/16x16/apps/clipy-local.png \
+            usr/share/icons/hicolor/256x256/apps/clipy-local.png \
+            usr/share/icons/hicolor/32x32/apps/clipy-local.png \
+            usr/share/icons/hicolor/scalable/apps/clipy-local.svg; do
+            test -e "$extracted/$path" || { echo "::error::$path is missing from the .deb"; exit 1; }
           done
           dpkg-deb -f "$deb" Depends
           rpm -qpR "$rpm"
-          rpm -qpl "$rpm" | grep -qx /usr/share/mime/packages/clipy-local.xml
-          extracted=$(mktemp -d)
-          dpkg-deb -x "$deb" "$extracted"
+          rpm -qpl "$rpm" | grep -x /usr/share/mime/packages/clipy-local.xml > /dev/null
           desktop-file-validate "$extracted/$desktop_entry"
           grep -q '^MimeType=.*text/x-arec;.*x-scheme-handler/clipy-local' \
             "$extracted/$desktop_entry"
