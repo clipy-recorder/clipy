@@ -1709,6 +1709,29 @@ fn start_x11(
 // Wayland (ScreenCast portal + PipeWire)
 // ===========================================================================
 
+/// Sends `frame`, waiting while the channel is full. `Err` when the recorder
+/// stopped listening or the capture is stopping (so a recorder that holds
+/// the channel without reading cannot block `stop`).
+fn send_waiting(
+    tx: &mpsc::Sender<VideoFrame>,
+    mut frame: VideoFrame,
+    stopping: &AtomicBool,
+) -> Result<(), ()> {
+    loop {
+        match tx.try_send(frame) {
+            Ok(()) => return Ok(()),
+            Err(mpsc::error::TrySendError::Closed(_)) => return Err(()),
+            Err(mpsc::error::TrySendError::Full(back)) => {
+                if stopping.load(Ordering::Acquire) {
+                    return Err(());
+                }
+                frame = back;
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+    }
+}
+
 /// Starts a portal screencast: the desktop's dialog picks the screen or
 /// window (skipped when the last take's restore token still holds), and the
 /// stream's frames go out as BGRA `VideoFrame`s like the X11 ones. Blocks
@@ -1799,27 +1822,25 @@ fn start_wayland(
 
     let ended = EndReason::default();
     let thread_ended = ended.clone();
+    let stopping = Arc::new(AtomicBool::new(false));
+    let thread_stopping = Arc::clone(&stopping);
     let handle = std::thread::Builder::new()
         .name("wayland-capture-forward".into())
         .spawn(move || {
-            let (mut sent, mut dropped, mut errors) = (1u64, 0u64, 0u64);
+            let (mut sent, mut errors) = (1u64, 0u64);
             let mut recorder_gone = false;
             // Ends when the stream ends (the sender is dropped) or the
             // recorder stops listening.
             for frame in frames.iter() {
                 match convert(frame) {
-                    Ok(frame) => match video_tx.try_send(frame) {
+                    // Waits while the encoder is behind instead of dropping:
+                    // a compositor sends nothing more once the screen is
+                    // still, so a dropped last frame would never be
+                    // replaced. Meanwhile the stream's pacer keeps the newest
+                    // frame and retries it (`linux_wayland::Pacer`).
+                    Ok(frame) => match send_waiting(&video_tx, frame, &thread_stopping) {
                         Ok(()) => sent += 1,
-                        Err(mpsc::error::TrySendError::Full(_)) => {
-                            dropped += 1;
-                            if dropped % 30 == 1 {
-                                tracing::warn!(
-                                    dropped,
-                                    "Wayland video channel full; dropping frame"
-                                );
-                            }
-                        }
-                        Err(mpsc::error::TrySendError::Closed(_)) => {
+                        Err(()) => {
                             recorder_gone = true;
                             break;
                         }
@@ -1838,15 +1859,11 @@ fn start_wayland(
             if !recorder_gone {
                 thread_ended.set(SCREEN_SHARE_ENDED);
             }
-            tracing::info!(
-                sent,
-                dropped,
-                errors,
-                "Wayland screen capture forwarding stopped"
-            );
+            tracing::info!(sent, errors, "Wayland screen capture forwarding stopped");
         })
         .context("spawn Wayland capture thread")?;
     let stop_fn: Box<dyn FnOnce() + Send> = Box::new(move || {
+        stopping.store(true, Ordering::Release);
         if let Some(reason) = cast.end_reason() {
             tracing::info!(reason, "Wayland screen stream had ended");
         }
@@ -2951,6 +2968,34 @@ mod tests {
             ),
             None
         );
+    }
+
+    #[test]
+    fn a_full_video_channel_waits_for_the_recorder_or_for_stop() {
+        use std::sync::atomic::AtomicBool;
+        let frame = |n: u8| super::VideoFrame {
+            bgra: vec![n; 4],
+            width: 1,
+            height: 1,
+            captured_at: std::time::Instant::now(),
+        };
+        let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+        tx.try_send(frame(1)).unwrap();
+        let stopping = AtomicBool::new(false);
+        let reader = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(30));
+            let first = rx.try_recv().unwrap().bgra[0];
+            (first, rx)
+        });
+        // Waits instead of dropping the newest frame.
+        assert_eq!(super::send_waiting(&tx, frame(2), &stopping), Ok(()));
+        let (first, mut rx) = reader.join().unwrap();
+        assert_eq!(first, 1);
+        assert_eq!(rx.try_recv().unwrap().bgra[0], 2);
+        // Full and stopping: gives up rather than block `stop`.
+        tx.try_send(frame(3)).unwrap();
+        stopping.store(true, std::sync::atomic::Ordering::Release);
+        assert_eq!(super::send_waiting(&tx, frame(4), &stopping), Err(()));
     }
 
     /// The start error and the source-ended notice show these through

@@ -140,6 +140,9 @@
     },
     "sources": {
       "chooseInSystemDialogLinux": "在系统对话框中选择"
+    },
+    "shortcuts": {
+      "toggleRecordingLinux": "开始或停止录制"
     }
   },
   "app": {

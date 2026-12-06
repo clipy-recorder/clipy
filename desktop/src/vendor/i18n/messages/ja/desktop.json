@@ -140,6 +140,9 @@
     },
     "sources": {
       "chooseInSystemDialogLinux": "システムのダイアログで選択"
+    },
+    "shortcuts": {
+      "toggleRecordingLinux": "録画を開始または停止"
     }
   },
   "app": {

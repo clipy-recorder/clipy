@@ -143,6 +143,9 @@
     },
     "sources": {
       "chooseInSystemDialogLinux": "Choose in the system dialog"
+    },
+    "shortcuts": {
+      "toggleRecordingLinux": "Start or stop a recording"
     }
   },
   "app": {

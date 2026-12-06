@@ -217,11 +217,9 @@ fn spawn_wayland_portal_hotkey(app: tauri::AppHandle, accelerator: String) {
             }
             let mut accelerator = accelerator;
             loop {
-                let bound = PortalShortcut::bind(
-                    "toggle-recording",
-                    "Start or stop a recording",
-                    &accelerator,
-                );
+                // What the desktop's shortcut dialog and settings show for it.
+                let description = crate::i18n::t("shortcuts.toggleRecordingLinux");
+                let bound = PortalShortcut::bind("toggle-recording", &description, &accelerator);
                 // Until the binding ends or Settings picks another key.
                 let next = match bound {
                     Ok((binding, events)) => loop {

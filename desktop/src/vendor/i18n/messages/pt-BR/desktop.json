@@ -140,6 +140,9 @@
     },
     "sources": {
       "chooseInSystemDialogLinux": "Escolher na caixa de diálogo do sistema"
+    },
+    "shortcuts": {
+      "toggleRecordingLinux": "Iniciar ou parar uma gravação"
     }
   },
   "app": {

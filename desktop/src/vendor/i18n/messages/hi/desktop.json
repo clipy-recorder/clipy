@@ -140,6 +140,9 @@
     },
     "sources": {
       "chooseInSystemDialogLinux": "सिस्टम डायलॉग में चुनें"
+    },
+    "shortcuts": {
+      "toggleRecordingLinux": "रिकॉर्डिंग शुरू या बंद करें"
     }
   },
   "app": {
