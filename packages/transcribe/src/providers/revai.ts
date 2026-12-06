@@ -74,6 +74,8 @@ export interface RevAILimits {
 function extractWords(monologues: z.infer<typeof Transcript>["monologues"], diarize = false): TimedWord[] {
   const words: TimedWord[] = [];
   for (const monologue of monologues ?? []) {
+    const firstWord = words.length;
+    let leadingPunctuation = "";
     for (const el of monologue.elements ?? []) {
       if (el.type === "text") {
         if (
@@ -85,12 +87,14 @@ function extractWords(monologues: z.infer<typeof Transcript>["monologues"], diar
           Number.isFinite(el.end_ts)
         ) {
           const start = Math.max(0, el.ts);
-          words.push({ start, end: Math.max(el.end_ts, start), text: el.value, ...speakerField(monologue.speaker, diarize) });
+          words.push({ start, end: Math.max(el.end_ts, start), text: leadingPunctuation + el.value, ...speakerField(monologue.speaker, diarize) });
+          leadingPunctuation = "";
         }
       } else if (el.type === "punct" && typeof el.value === "string") {
         const punct = el.value.trim();
-        if (punct && words.length > 0) {
-          words[words.length - 1].text += punct;
+        if (punct) {
+          if (words.length > firstWord) words[words.length - 1].text += punct;
+          else leadingPunctuation += punct;
         }
       }
     }

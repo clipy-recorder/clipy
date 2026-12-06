@@ -2024,6 +2024,39 @@ describe("upload progress", () => {
 });
 
 describe("revai", () => {
+  it.each([true, false, undefined])("keeps leading punctuation within its Rev.ai monologue (%s)", async (diarize) => {
+    server = await fakeServer((req, res) => {
+      if (req.url === "/speechtotext/v1/jobs") return json(res, { id: "punctuation", status: "transcribed" });
+      return json(res, {
+        monologues: [
+          { speaker: 0, elements: [
+            { type: "punct", value: "“" },
+            { type: "text", value: "Hello", ts: 0, end_ts: 0.3 },
+            { type: "punct", value: "”" },
+          ] },
+          { speaker: 1, elements: [
+            { type: "punct", value: " " },
+            { type: "punct", value: "“" },
+            { type: "text", value: "Hi", ts: 0.3, end_ts: 0.6 },
+            { type: "punct", value: "!”" },
+          ] },
+          { speaker: 2, elements: [{ type: "punct", value: "?" }] },
+        ],
+      });
+    });
+    const r = await transcribeRevAI(await audioInput(1), { apiKey: KEY, baseUrl: server.url, diarize });
+    const words = [
+      { startMs: 0, endMs: 300, text: "“Hello”" },
+      { startMs: 300, endMs: 600, text: "“Hi!”" },
+    ];
+    expect(r.segments).toEqual(diarize ? [
+      { ...words[0], speaker: "0", words: [words[0]] },
+      { ...words[1], speaker: "1", words: [words[1]] },
+    ] : [
+      { startMs: 0, endMs: 600, text: "“Hello” “Hi!”", words },
+    ]);
+  });
+
   it.runIf(hasFfmpeg)("forwards diarize through transcribe() and keeps repeated turns by the same speaker together", async () => {
     server = await fakeServer((req, res) => {
       if (req.url === "/speechtotext/v1/jobs") return json(res, { id: "public-speakers", status: "transcribed" });
