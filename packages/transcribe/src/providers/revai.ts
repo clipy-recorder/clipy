@@ -71,9 +71,16 @@ export interface RevAILimits {
   timeoutMs?: number;
 }
 
+const OPENING_PUNCT = /[(\[{“‘「『（¿¡$€£¥]/u;
+const CLOSING_PUNCT = /[)\]}”’」』）]/u;
+const SENTENCE_PUNCT = /[,.!?…。！？;:]/u;
+
 function extractWords(monologues: z.infer<typeof Transcript>["monologues"], diarize = false): TimedWord[] {
   const words: TimedWord[] = [];
   for (const monologue of monologues ?? []) {
+    const monologueWords: TimedWord[] = [];
+    let prefix = "";
+    let separator: string | undefined;
     for (const el of monologue.elements ?? []) {
       if (el.type === "text") {
         if (
@@ -85,15 +92,37 @@ function extractWords(monologues: z.infer<typeof Transcript>["monologues"], diar
           Number.isFinite(el.end_ts)
         ) {
           const start = Math.max(0, el.ts);
-          words.push({ start, end: Math.max(el.end_ts, start), text: el.value, ...speakerField(monologue.speaker, diarize) });
+          const word: TimedWord = {
+            start,
+            end: Math.max(el.end_ts, start),
+            text: prefix + el.value.trim(),
+            ...speakerField(monologue.speaker, diarize),
+          };
+          const explicitSeparator = separator ?? (/^\s/.test(el.value) ? " " : prefix ? "" : undefined);
+          if ((monologueWords.length || words.length) && explicitSeparator !== undefined) {
+            word.separatorBefore = explicitSeparator;
+          }
+          monologueWords.push(word);
+          prefix = "";
+          separator = /\s$/.test(el.value) ? " " : undefined;
         }
       } else if (el.type === "punct" && typeof el.value === "string") {
-        const punct = el.value.trim();
-        if (punct && words.length > 0) {
-          words[words.length - 1].text += punct;
+        for (const char of el.value) {
+          const previous = monologueWords[monologueWords.length - 1];
+          if (/\s/u.test(char)) {
+            separator = " ";
+          } else if (OPENING_PUNCT.test(char)) {
+            prefix += char;
+          } else if (previous && !prefix &&
+            (CLOSING_PUNCT.test(char) || SENTENCE_PUNCT.test(char) || separator === undefined)) {
+            previous.text += char;
+          } else {
+            prefix += char;
+          }
         }
       }
     }
+    words.push(...monologueWords);
   }
   return words;
 }

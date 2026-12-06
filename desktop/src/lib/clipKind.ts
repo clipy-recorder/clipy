@@ -1,5 +1,6 @@
 import type { ClipEntryDto } from "./bridge";
 import { englishT, type DesktopT } from "./messages";
+import { countGraphemes } from "./graphemeCount.ts";
 
 /**
  * What a clipboard history item looks like it is, for its icon and colour in
@@ -130,7 +131,7 @@ export function clipDetail(entry: Pick<ClipEntryDto, "text" | "image">, t: Deskt
   // Counts as strings, so a long item reads "1234 characters", not "1,234".
   const lines = text.split("\n").length;
   if (lines > 1) return t("clipboard.lines", { lines: String(lines) });
-  const chars = [...text].length;
+  const chars = countGraphemes(text);
   return t("clipboard.characters", { count: chars, chars: String(chars) });
 }
 

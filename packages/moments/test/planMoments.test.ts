@@ -573,6 +573,75 @@ function pressesWithReleases<E extends { kind: string; key_code?: number | null;
 }
 
 describe("long typing sessions", () => {
+  it("keeps a flare's pointer anchor when typing fills the interaction budget", async () => {
+    const interactions: LocalMomentInput["interactions"] = [];
+    for (let i = 0; i < MAX_PLANNER_INTERACTIONS / 2; i++) {
+      interactions.push(
+        { kind: "key_down", time_ms: i * 125, key_code: 40 },
+        { kind: "key_up", time_ms: i * 125 + 60, key_code: 40 },
+      );
+    }
+    const gesture: LocalMomentInput["interactions"] = [
+      { kind: "key_down", time_ms: 500_200, key_code: 59 },
+      { kind: "move", time_ms: 500_500, x: 80, y: 60 },
+      { kind: "move", time_ms: 501_400, x: 120, y: 180 },
+      { kind: "move", time_ms: 501_650, x: 240, y: 300 },
+      { kind: "key_up", time_ms: 501_700, key_code: 59 },
+    ];
+    interactions.push(...gesture);
+    expect(interactions).toHaveLength(8_005);
+
+    const bounded = boundInteractions(interactions);
+    expect(bounded.length).toBeLessThanOrEqual(MAX_PLANNER_INTERACTIONS);
+    expect(bounded.filter((e) => e.key_code === 59)).toEqual([gesture[0], gesture[4]]);
+    const { plan } = await planMoments({
+      schemaVersion: 2,
+      durationMs: 505_000,
+      transcript: [],
+      interactions,
+      clickElements: [],
+      interactionSelection: "bounded sample; full stream retained locally",
+      capture: { x: 0, y: 0, width: 800, height: 600 },
+    });
+    expect(v2(plan).find((moment) => moment.source === "flare")).toMatchObject({
+      frame_at_ms: 501_580,
+      x: 0.15,
+      y: 0.3,
+    });
+  });
+
+  it("retains the positions of separate flares when keyboard edges fill the budget", async () => {
+    const interactions: LocalMomentInput["interactions"] = [];
+    for (let i = 0; i < MAX_PLANNER_INTERACTIONS / 2; i++) {
+      interactions.push(
+        { kind: "key_down", time_ms: i * 125, key_code: 40 },
+        { kind: "key_up", time_ms: i * 125 + 60, key_code: 40 },
+      );
+    }
+    interactions.push(
+      { kind: "key_down", time_ms: 500_200, key_code: 59 },
+      { kind: "move", time_ms: 501_500, x: 160, y: 120 },
+      { kind: "key_up", time_ms: 501_700, key_code: 59 },
+      { kind: "key_down", time_ms: 504_200, key_code: 59 },
+      { kind: "move", time_ms: 505_500, x: 640, y: 480 },
+      { kind: "key_up", time_ms: 505_700, key_code: 59 },
+    );
+
+    const { plan } = await planMoments({
+      schemaVersion: 2,
+      durationMs: 510_000,
+      transcript: [],
+      interactions,
+      clickElements: [],
+      interactionSelection: "bounded sample; full stream retained locally",
+      capture: { x: 0, y: 0, width: 800, height: 600 },
+    });
+    expect(v2(plan).filter((moment) => moment.source === "flare")).toEqual(expect.arrayContaining([
+      expect.objectContaining({ frame_at_ms: 501_580, x: 0.2, y: 0.2 }),
+      expect.objectContaining({ frame_at_ms: 505_580, x: 0.8, y: 0.8 }),
+    ]));
+  });
+
   // 20 minutes of typing (8 keys a second) with Control holds, Ctrl+C chords
   // and pen sessions: the key events alone are far past the planner's limit.
   function typing(): LocalMomentInput["interactions"] {

@@ -162,6 +162,8 @@ pub(crate) fn transcribe(
             .map(|parts| {
                 parts
                     .iter()
+                    // Thought summaries are separate from the JSON answer.
+                    .filter(|p| p.get("thought").and_then(Value::as_bool) != Some(true))
                     .filter_map(|p| p.get("text").and_then(Value::as_str))
                     .collect()
             })

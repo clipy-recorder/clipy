@@ -9,6 +9,7 @@
  *   "it breaks here" and similar, using the provider the user configured.
  */
 import { runWithModelProvider, type ModelProvider } from "./llm.js";
+import { FLARE_TRAIL_LEAD_MS } from "./generated/keyMomentsFusion.js";
 import {
   describePlannerError,
   localMomentInput,
@@ -80,6 +81,43 @@ interface EdgeEvent {
   time_ms?: unknown;
   key_code?: unknown;
   button?: unknown;
+  x?: unknown;
+  y?: unknown;
+}
+
+/** Keep the last pointer at each Control release's flare frame, including a parked pointer. */
+function controlReleaseMoves<T>(events: readonly T[], rest: number[], releases: number[]): number[] {
+  if (releases.length === 0) return [];
+  const moves = rest.flatMap((index) => {
+    const event = events[index] as EdgeEvent;
+    return event?.kind === "move" &&
+      typeof event.time_ms === "number" && Number.isFinite(event.time_ms) &&
+      typeof event.x === "number" && Number.isFinite(event.x) &&
+      typeof event.y === "number" && Number.isFinite(event.y)
+      ? [{ index, time: event.time_ms }]
+      : [];
+  }).sort((a, b) => a.time - b.time || a.index - b.index);
+  const upperBound = (time: number) => {
+    let lo = 0;
+    let hi = moves.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (moves[mid].time <= time) lo = mid + 1;
+      else hi = mid;
+    }
+    return lo;
+  };
+  const anchors: number[] = [];
+  const seen = new Set<number>();
+  for (const release of [...releases].sort((a, b) => a - b)) {
+    const frameAt = release - FLARE_TRAIL_LEAD_MS;
+    const prior = moves[upperBound(frameAt) - 1];
+    if (prior && !seen.has(prior.index)) {
+      anchors.push(prior.index);
+      seen.add(prior.index);
+    }
+  }
+  return anchors;
 }
 
 /** Whole units (a press and its release), spread evenly, holding at most `room` events. */
@@ -104,8 +142,8 @@ function sampleUnits(units: number[][], room: number): number[] {
  * are dropped only as whole down/up pairs. This is the order the desktop
  * app's provider thinning uses.
  */
-function thinEdges<T>(events: readonly T[], edges: number[], budget: number): number[] {
-  if (edges.length <= budget) return edges;
+function thinEdges<T>(events: readonly T[], edges: number[], budget: number, reserve = 0): number[] {
+  if (edges.length <= budget - reserve) return edges;
   const at = (i: number) => events[i] as EdgeEvent;
   const time = (i: number) => (typeof at(i).time_ms === "number" ? (at(i).time_ms as number) : 0);
   const ordered = [...edges].sort((a, b) => time(a) - time(b) || a - b);
@@ -187,17 +225,19 @@ function thinEdges<T>(events: readonly T[], edges: number[], budget: number): nu
     }
   }
   if (kept.length >= budget) return evenly(kept, budget);
-  const clicks = sampleUnits(clickUnits, budget - kept.length);
-  const keys = sampleUnits(keyUnits, budget - kept.length - clicks.length);
+  const room = budget - kept.length - Math.min(reserve, budget - kept.length);
+  const clicks = sampleUnits(clickUnits, room);
+  const keys = sampleUnits(keyUnits, room - clicks.length);
   return [...kept, ...clicks, ...keys];
 }
 
 /**
  * Interactions thinned to `limit`, in their original order: button, key and
  * annotation events first (thinned only when they alone pass the limit, see
- * thinEdges), then scrolls, and pointer moves are thinned evenly into what is
- * left. Within the limit the array comes back unchanged. (A 20 Hz pointer
- * track passes 8000 events in under seven minutes.)
+ * thinEdges), then a small reserve for pointer positions at Control releases,
+ * then scrolls and an even sample of other moves. Within the limit the array
+ * comes back unchanged. (A 20 Hz pointer track passes 8000 events in under
+ * seven minutes.)
  */
 export function boundInteractions<T>(events: readonly T[], limit = MAX_PLANNER_INTERACTIONS): T[] {
   if (events.length <= limit) return events as T[];
@@ -205,16 +245,24 @@ export function boundInteractions<T>(events: readonly T[], limit = MAX_PLANNER_I
   const edges: number[] = [];
   const scrolls: number[] = [];
   const rest: number[] = [];
+  const releases: number[] = [];
   events.forEach((e, i) => {
     const kind = kindOf(e);
     if (typeof kind === "string" && EDGE_KINDS.has(kind)) edges.push(i);
     else if (kind === "scroll") scrolls.push(i);
     else rest.push(i);
+    const event = e as EdgeEvent;
+    if (kind === "key_up" && typeof event?.key_code === "number" && CONTROL_KEYCODES.has(event.key_code) &&
+      typeof event.time_ms === "number" && Number.isFinite(event.time_ms)) releases.push(event.time_ms);
   });
-  const keptEdges = thinEdges(events, edges, limit);
-  const keptScrolls = evenly(scrolls, limit - keptEdges.length);
-  const keptRest = evenly(rest, limit - keptEdges.length - keptScrolls.length);
-  const keep = new Set([...keptEdges, ...keptScrolls, ...keptRest]);
+  const anchors = controlReleaseMoves(events, rest, releases);
+  const reserve = Math.min(anchors.length, Math.ceil(limit / 20));
+  const keptEdges = thinEdges(events, edges, limit, reserve);
+  const keptAnchors = evenly(anchors, Math.min(reserve, limit - keptEdges.length));
+  const keptScrolls = evenly(scrolls, limit - keptEdges.length - keptAnchors.length);
+  const keep = new Set([...keptEdges, ...keptAnchors, ...keptScrolls]);
+  const remaining = anchors.length ? rest.filter((i) => !keep.has(i)) : rest;
+  for (const i of evenly(remaining, limit - keep.size)) keep.add(i);
   return events.filter((_e, i) => keep.has(i));
 }
 

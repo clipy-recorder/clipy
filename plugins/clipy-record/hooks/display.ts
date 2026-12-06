@@ -13,9 +13,12 @@ export function nameFromFind(text: string): string | null {
   return /-"([^"]+)":/.exec(text)?.[1] ?? null
 }
 
-/** The app name in `lsappinfo info -only name` output: `"Claude" ASN:…`. */
+/** The app name in `lsappinfo info -only name` output: `"LSDisplayName"="Claude"`. */
 export function nameFromInfo(text: string): string | null {
-  return /^"([^"]+)"/.exec(text.trim())?.[1] ?? null
+  const info = text.trim()
+  return /^"LSDisplayName"\s*=\s*"([^"]+)"/.exec(info)?.[1]
+    ?? /^"([^"]+)"(?=\s+ASN:)/.exec(info)?.[1]
+    ?? null
 }
 
 // Window lists carry invisible marks in some app names (a left-to-right mark before "WhatsApp").
