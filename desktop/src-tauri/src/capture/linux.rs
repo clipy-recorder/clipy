@@ -119,9 +119,9 @@ pub fn backend_for(session_type: &str, x11_reachable: bool, wayland_display: boo
     Backend::NoDisplay
 }
 
-/// The backend for this process's session. A Wayland session costs one
-/// D-Bus round trip to see whether the portal answers.
-pub fn backend() -> Backend {
+/// Probes the session: connects to the X server, or on Wayland asks the
+/// portal over D-Bus (which a hung portal can hold for up to five seconds).
+fn probe_backend() -> Backend {
     let session = crate::linux_x11::session_type();
     let wayland_display = std::env::var_os("WAYLAND_DISPLAY").is_some_and(|d| !d.is_empty());
     let wayland = session == "wayland" || (wayland_display && session != "x11");
@@ -132,6 +132,118 @@ pub fn backend() -> Backend {
             Backend::WaylandNoPortal
         }
         other => other,
+    }
+}
+
+/// What the backend decision depends on. A change (only tests change these
+/// at run time) means the cached decision no longer applies.
+fn backend_inputs() -> [Option<std::ffi::OsString>; 3] {
+    ["XDG_SESSION_TYPE", "WAYLAND_DISPLAY", "DISPLAY"].map(std::env::var_os)
+}
+
+struct CachedBackend {
+    inputs: [Option<std::ffi::OsString>; 3],
+    backend: Backend,
+    at: Instant,
+}
+
+static BACKEND: StdMutex<Option<CachedBackend>> = StdMutex::new(None);
+/// A background re-probe of a portal-less Wayland session is running.
+static BACKEND_REPROBING: AtomicBool = AtomicBool::new(false);
+/// How long a "no portal" answer is served before it is asked again.
+const NO_PORTAL_RECHECK: Duration = Duration::from_secs(5);
+
+fn cached_backend() -> Option<(Backend, Instant)> {
+    let inputs = backend_inputs();
+    BACKEND
+        .lock()
+        .ok()?
+        .as_ref()
+        .filter(|c| c.inputs == inputs)
+        .map(|c| (c.backend, c.at))
+}
+
+fn store_backend(backend: Backend) {
+    if let Ok(mut cached) = BACKEND.lock() {
+        *cached = Some(CachedBackend {
+            inputs: backend_inputs(),
+            backend,
+            at: Instant::now(),
+        });
+    }
+}
+
+/// Probes now and remembers the answer.
+fn reprobe_backend() -> Backend {
+    let backend = probe_backend();
+    store_backend(backend);
+    backend
+}
+
+/// Forget the cached decision, after a start found the backend gone (the
+/// portal went away, the X server stopped answering): the next call probes.
+pub fn forget_backend() {
+    if let Ok(mut cached) = BACKEND.lock() {
+        *cached = None;
+    }
+}
+
+/// Whether a cached decision can be served as it is, without probing.
+#[derive(Debug, PartialEq, Eq)]
+enum CacheUse {
+    Serve,
+    /// Serve it, and re-ask in the background.
+    ServeAndRecheck,
+    Probe,
+}
+
+fn cache_use(cached: Option<(Backend, Duration)>) -> CacheUse {
+    match cached {
+        None => CacheUse::Probe,
+        Some((Backend::X11 | Backend::Wayland, _)) => CacheUse::Serve,
+        // Cheap to ask again: a missing DISPLAY or a dead server fails at once.
+        Some((Backend::NoDisplay, _)) => CacheUse::Probe,
+        Some((Backend::WaylandNoPortal, age)) if age >= NO_PORTAL_RECHECK => {
+            CacheUse::ServeAndRecheck
+        }
+        Some((Backend::WaylandNoPortal, _)) => CacheUse::Serve,
+    }
+}
+
+/// The backend for this process's session. Decided once and remembered, so
+/// the sync commands that ask (on the main thread) do not wait on the X
+/// server or the portal every time. A portal-less Wayland session is asked
+/// again in the background every few seconds, so installing the portal is
+/// noticed; [`backend_rechecked`] asks again at once.
+pub fn backend() -> Backend {
+    let cached = cached_backend();
+    match cache_use(cached.map(|(b, at)| (b, at.elapsed()))) {
+        CacheUse::Serve => cached.map(|(b, _)| b).unwrap_or_else(reprobe_backend),
+        CacheUse::ServeAndRecheck => {
+            if !BACKEND_REPROBING.swap(true, Ordering::AcqRel) {
+                let spawned = std::thread::Builder::new()
+                    .name("clipy-backend-probe".into())
+                    .spawn(|| {
+                        reprobe_backend();
+                        BACKEND_REPROBING.store(false, Ordering::Release);
+                    });
+                if spawned.is_err() {
+                    BACKEND_REPROBING.store(false, Ordering::Release);
+                }
+            }
+            cached.map(|(b, _)| b).unwrap_or(Backend::WaylandNoPortal)
+        }
+        CacheUse::Probe => reprobe_backend(),
+    }
+}
+
+/// The backend, asked again unless a working one is remembered. Blocks (on
+/// the portal, at worst for a few seconds): call it off the main thread and
+/// off the async runtime.
+pub fn backend_rechecked() -> Backend {
+    match cached_backend() {
+        Some((backend @ (Backend::X11 | Backend::Wayland), _)) => backend,
+        _ => reprobe_backend(),
     }
 }
 
@@ -147,6 +259,19 @@ pub fn unsupported_reason(backend: Backend) -> Option<&'static str> {
 /// `capture::ensure_supported` on Linux.
 pub fn ensure_supported() -> Result<(), String> {
     match unsupported_reason(backend()) {
+        None => Ok(()),
+        Some(reason) => Err(reason.to_string()),
+    }
+}
+
+/// `ensure_supported` for the async commands: asks again when the last
+/// answer was "cannot record" (the user may have installed the portal since),
+/// on a blocking thread.
+pub async fn ensure_supported_rechecked() -> Result<(), String> {
+    let backend = tokio::task::spawn_blocking(backend_rechecked)
+        .await
+        .map_err(|e| format!("capture backend check failed: {e}"))?;
+    match unsupported_reason(backend) {
         None => Ok(()),
         Some(reason) => Err(reason.to_string()),
     }
@@ -172,12 +297,15 @@ fn ensure_x11() -> Result<()> {
 /// Displays and windows for the source picker. On Wayland the desktop's
 /// dialog picks, so there is one entry standing for it and no windows.
 pub async fn list_sources() -> Result<CaptureSourcesDto> {
-    if ensure_backend()? == Backend::Wayland {
-        return Ok(wayland_sources());
-    }
-    tokio::task::spawn_blocking(crate::linux_x11::list_sources)
-        .await
-        .context("join X11 source listing")?
+    // Both the backend probe and the X11 listing wait on servers.
+    tokio::task::spawn_blocking(|| {
+        if ensure_backend()? == Backend::Wayland {
+            return Ok(wayland_sources());
+        }
+        crate::linux_x11::list_sources()
+    })
+    .await
+    .context("join X11 source listing")?
 }
 
 /// The id of the picker's only entry on Wayland. Any display id is taken as
@@ -375,16 +503,45 @@ pub struct ScreenCaptureHandles {
     pub started_at: Instant,
 }
 
+/// Why a capture ended by itself, in words for the user: the recorded
+/// display was unplugged, the X server went away. Set by the capture thread
+/// before it closes the frame channel; read by the recorder, which then ends
+/// the take (`recording::stop_after_source_ended`).
+#[derive(Clone, Default, Debug)]
+pub struct EndReason(Arc<StdMutex<Option<String>>>);
+
+impl EndReason {
+    /// Keeps the first reason: it is the cause, later ones are effects.
+    pub fn set(&self, why: impl Into<String>) {
+        if let Ok(mut reason) = self.0.lock() {
+            reason.get_or_insert_with(|| why.into());
+        }
+    }
+
+    pub fn get(&self) -> Option<String> {
+        self.0.lock().ok().and_then(|r| r.clone())
+    }
+}
+
 /// Owns a running capture. `stop` (or drop) ends it.
 pub struct ScreenCapturer {
     stop: Option<Box<dyn FnOnce() + Send>>,
+    ended: EndReason,
 }
 
 impl ScreenCapturer {
     /// A capture session owned by something other than the X11 grabber (the
     /// camera), so the recorder stops it the same way.
     pub(crate) fn from_stop(stop: Box<dyn FnOnce() + Send>) -> Self {
-        Self { stop: Some(stop) }
+        Self {
+            stop: Some(stop),
+            ended: EndReason::default(),
+        }
+    }
+
+    /// Where this capture says why it ended by itself, if it does.
+    pub fn end_reason(&self) -> EndReason {
+        self.ended.clone()
     }
 
     pub async fn list_sources() -> Result<CaptureSourcesDto> {
@@ -401,13 +558,23 @@ impl ScreenCapturer {
     ) -> Result<(Self, ScreenCaptureHandles)> {
         let source = source.cloned();
         tokio::task::spawn_blocking(move || {
-            // Decided per take: a portal can appear or go away while the
-            // app runs. X11 keeps its own check inside `start_x11`.
-            if backend() == Backend::Wayland {
+            // The remembered decision; a portal or X server that has gone
+            // since fails the start, which forgets it for the next take.
+            // X11 keeps its own check inside `start_x11`.
+            let started = if backend() == Backend::Wayland {
                 start_wayland(fps, source.as_ref(), max_height)
             } else {
                 start_x11(fps, source.as_ref(), max_height)
+            };
+            if let Err(err) = &started {
+                if matches!(
+                    crate::capture::failure::of(err).map(|f| f.reason),
+                    Some("linux_backend_unavailable" | "x11_open_failed")
+                ) {
+                    forget_backend();
+                }
             }
+            started
         })
         .await
         .context("join screen capture start")?
@@ -574,6 +741,9 @@ struct ShmSegment {
 
 impl ShmSegment {
     fn new(conn: &RustConnection, size: usize) -> Result<Self> {
+        // Before the segment exists: failing after `shmget` would leave it
+        // behind, since nothing has marked it for removal yet.
+        let seg = conn.generate_id()?;
         // SAFETY: plain SysV calls; every result is checked before use.
         unsafe {
             let id = libc::shmget(libc::IPC_PRIVATE, size, libc::IPC_CREAT | 0o600);
@@ -586,7 +756,6 @@ impl ShmSegment {
                 libc::shmctl(id, libc::IPC_RMID, std::ptr::null_mut());
                 bail!("shmat: {err}");
             }
-            let seg = conn.generate_id()?;
             let attached = conn
                 .shm_attach(seg, id as u32, false)
                 .map_err(anyhow::Error::from)
@@ -620,7 +789,10 @@ impl ShmSegment {
 /// used from one thread at a time.
 struct X11Grabber {
     conn: RustConnection,
+    screen_num: usize,
     root: Window,
+    /// The root's size, re-read when the screen layout may have changed
+    /// (`refresh_root`): a monitor plugged in or out mid-take resizes it.
     root_w: u32,
     root_h: u32,
     shm: Option<ShmSegment>,
@@ -688,6 +860,7 @@ impl X11Grabber {
         let net_wm_state_hidden = intern(&conn, "_NET_WM_STATE_HIDDEN")?;
         Ok(Self {
             conn,
+            screen_num,
             root,
             root_w,
             root_h,
@@ -736,25 +909,51 @@ impl X11Grabber {
         Some(!hidden)
     }
 
+    /// Re-read the root window's size. `Ok(true)` when it changed.
+    fn refresh_root(&mut self) -> Result<bool> {
+        let geometry = self
+            .conn
+            .get_geometry(self.root)?
+            .reply()
+            .context("X11 GetGeometry of the root window")?;
+        let size = (geometry.width as u32, geometry.height as u32);
+        let changed = size != (self.root_w, self.root_h);
+        if changed {
+            tracing::info!(
+                from = ?(self.root_w, self.root_h),
+                to = ?size,
+                "X11 screen size changed during the take"
+            );
+            (self.root_w, self.root_h) = size;
+        }
+        Ok(changed)
+    }
+
     /// Read `rect` of the root as BGRA (`rect.width * rect.height * 4`
     /// bytes). Whatever lies off the root is black. The pointer is drawn in.
     fn grab(&mut self, rect: Rect) -> Result<Vec<u8>> {
         let (w, h) = (rect.width, rect.height);
-        let mut out = vec![0u8; (w as usize) * (h as usize) * 4];
-        if let Some((part, off_x, off_y)) = visible_part(rect, self.root_w, self.root_h) {
-            let full = part == rect;
-            let pixels = self.read_root(part)?;
-            if full {
-                let len = out.len();
-                out.copy_from_slice(&pixels[..len]);
-            } else {
+        let len = (w as usize) * (h as usize) * 4;
+        let mut out = match visible_part(rect, self.root_w, self.root_h) {
+            // The common case (a display, a region, a window wholly on
+            // screen): the read is the frame, with no second copy.
+            Some((part, _, _)) if part == rect => {
+                let mut pixels = self.read_root(part)?;
+                pixels.truncate(len);
+                pixels
+            }
+            Some((part, off_x, off_y)) => {
+                let pixels = self.read_root(part)?;
+                let mut out = vec![0u8; len];
                 let row = part.width as usize * 4;
                 for y in 0..part.height as usize {
                     let d = ((y + off_y as usize) * w as usize + off_x as usize) * 4;
                     out[d..d + row].copy_from_slice(&pixels[y * row..y * row + row]);
                 }
+                out
             }
-        }
+            None => vec![0u8; len],
+        };
         if self.cursor {
             if let Some(c) = self
                 .conn
@@ -784,6 +983,11 @@ impl X11Grabber {
         if self.shm_ok {
             match self.read_root_shm(part, bytes) {
                 Ok(pixels) => return Ok(pixels),
+                // The rectangle is no longer on the root (a monitor was
+                // unplugged): not a shared-memory problem, so keep it on.
+                Err(err) if self.refresh_root().unwrap_or(false) => {
+                    return Err(err.context("the X11 screen layout changed"));
+                }
                 Err(err) => {
                     tracing::warn!("MIT-SHM capture failed; using plain GetImage: {err:#}");
                     self.shm_ok = false;
@@ -858,12 +1062,86 @@ impl Drop for X11Grabber {
 /// What a take records.
 #[derive(Clone, Copy, Debug)]
 enum Target {
-    /// A display or a region: the same rectangle every frame.
+    /// A display or a region: the same rectangle every frame, moved with
+    /// its display when the screen layout changes (`DisplayAnchor`).
     Fixed(Rect),
     /// A window, followed as it moves. The frame keeps the size the window
-    /// had at the start; a resized window is scaled to fit inside it.
+    /// had at the start (made even); a resized window is scaled to fit
+    /// inside it.
     Window { id: u32, width: u32, height: u32 },
 }
+
+/// The display a display or region take is on. Checked once a second and
+/// after a failed read: the take moves with the display when the layout
+/// changes, and ends when the display is unplugged.
+#[derive(Clone, Copy, Debug)]
+struct DisplayAnchor {
+    id: u32,
+    origin: (i32, i32),
+}
+
+/// Where a fixed rectangle on a display is once that display's bounds are
+/// `display` (`None`: the display is gone). The rectangle keeps its size and
+/// its place on the display; whatever no longer lies on the screen reads
+/// black.
+pub fn reanchor(
+    rect: Rect,
+    old_origin: (i32, i32),
+    display: Option<(i32, i32, u32, u32)>,
+) -> Option<Rect> {
+    let (x, y, _, _) = display?;
+    Some(Rect {
+        x: rect.x - old_origin.0 + x,
+        y: rect.y - old_origin.1 + y,
+        ..rect
+    })
+}
+
+/// True when a `src_w`x`src_h` picture is the take's `dst_w`x`dst_h` frame
+/// plus at most the one odd row and column rounded off to make it even
+/// (H.264 needs even sizes). Such a picture is cropped, never scaled: a
+/// scaler would resample every pixel to drop one, and blur text.
+pub fn within_rounding(src_w: u32, src_h: u32, dst_w: u32, dst_h: u32) -> bool {
+    let close = |src: u32, dst: u32| src.checked_sub(dst).is_some_and(|extra| extra <= 1);
+    close(src_w, dst_w) && close(src_h, dst_h)
+}
+
+/// How a window's rectangle on screen becomes the take's frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WindowRead {
+    /// Read exactly this rectangle (the window, less a rounded-off odd row
+    /// or column): its pixels are the frame.
+    Exact(Rect),
+    /// The window was resized: read all of it and letterbox it.
+    Scaled(Rect),
+}
+
+fn window_read(rect: Rect, width: u32, height: u32) -> WindowRead {
+    if within_rounding(rect.width, rect.height, width, height) {
+        WindowRead::Exact(Rect {
+            width,
+            height,
+            ..rect
+        })
+    } else {
+        WindowRead::Scaled(rect)
+    }
+}
+
+/// How often the capture thread re-reads the screen layout.
+const LAYOUT_CHECK_INTERVAL: Duration = Duration::from_secs(1);
+/// How long a display must stay missing before the take ends: RandR can
+/// briefly report no monitors while a layout change is applied.
+const DISPLAY_GONE_GRACE: Duration = Duration::from_secs(1);
+
+pub const DISPLAY_DISCONNECTED: &str = "The display being recorded was disconnected, so the \
+     recording stopped. Everything up to that moment is saved.";
+pub const X_SERVER_GONE: &str = "Clipy lost its connection to the X11 display, so the \
+     recording stopped. Everything up to that moment is saved.";
+pub const SCREEN_SHARE_ENDED: &str = "Screen sharing was stopped from the desktop, so the \
+     recording stopped. Everything up to that moment is saved.";
+pub const CAMERA_ENDED: &str = "The camera stopped sending pictures, so the recording \
+     stopped. Everything up to that moment is saved.";
 
 /// Scales a resized window's pixels into the take's fixed frame size with
 /// black bars, keeping its shape.
@@ -931,7 +1209,13 @@ impl Letterbox {
 struct FrameSource {
     grabber: X11Grabber,
     target: Target,
+    /// The display under a display or region take (`None` for a window).
+    anchor: Option<DisplayAnchor>,
+    /// When the anchored display was first seen missing.
+    display_missing_since: Option<Instant>,
     letterbox: Letterbox,
+    /// The last picture of a window take; display and region takes keep
+    /// none (copying every 4K frame for nothing costs ~1 GB/s).
     last: Option<Vec<u8>>,
     /// Logged once per change, not once per frame.
     window_state: WindowState,
@@ -953,70 +1237,121 @@ impl FrameSource {
     }
 
     fn next(&mut self) -> Result<Vec<u8>> {
-        let pixels = match self.target {
-            Target::Fixed(rect) => self.grabber.grab(rect)?,
-            Target::Window { id, width, height } => {
-                let state = match self.grabber.window_visible(id) {
-                    None => WindowState::Gone,
-                    Some(false) => WindowState::Hidden,
-                    Some(true) => WindowState::Visible,
-                };
-                let rect = (state == WindowState::Visible)
-                    .then(|| self.grabber.window_rect(id))
-                    .flatten();
-                let state = if rect.is_none() && state == WindowState::Visible {
-                    WindowState::Gone
-                } else {
-                    state
-                };
-                if state != self.window_state {
-                    tracing::info!(?state, "recorded window changed state");
-                    self.window_state = state;
-                }
-                match rect {
-                    Some(rect) if rect.width >= 2 && rect.height >= 2 => {
-                        let pixels = self.grabber.grab(rect)?;
-                        if (rect.width, rect.height) == (width, height) {
-                            pixels
-                        } else {
-                            self.letterbox
-                                .fit(&pixels, rect.width, rect.height, width, height)?
-                        }
+        let (id, width, height) = match self.target {
+            Target::Fixed(rect) => return self.grabber.grab(rect),
+            Target::Window { id, width, height } => (id, width, height),
+        };
+        let state = match self.grabber.window_visible(id) {
+            None => WindowState::Gone,
+            Some(false) => WindowState::Hidden,
+            Some(true) => WindowState::Visible,
+        };
+        let rect = (state == WindowState::Visible)
+            .then(|| self.grabber.window_rect(id))
+            .flatten();
+        let state = if rect.is_none() && state == WindowState::Visible {
+            WindowState::Gone
+        } else {
+            state
+        };
+        if state != self.window_state {
+            tracing::info!(?state, "recorded window changed state");
+            self.window_state = state;
+        }
+        let pixels = match rect {
+            Some(rect) if rect.width >= 2 && rect.height >= 2 => {
+                match window_read(rect, width, height) {
+                    WindowRead::Exact(exact) => self.grabber.grab(exact)?,
+                    WindowRead::Scaled(whole) => {
+                        let pixels = self.grabber.grab(whole)?;
+                        self.letterbox
+                            .fit(&pixels, whole.width, whole.height, width, height)?
                     }
-                    // Hidden or gone: hold the last picture.
-                    _ => match self.last.as_ref() {
-                        Some(last) => last.clone(),
-                        None => vec![0u8; width as usize * height as usize * 4],
-                    },
                 }
+            }
+            // Hidden or gone: hold the last picture.
+            _ => {
+                return Ok(match self.last.as_ref() {
+                    Some(last) => last.clone(),
+                    None => vec![0u8; width as usize * height as usize * 4],
+                })
             }
         };
         self.last = Some(pixels.clone());
         Ok(pixels)
     }
+
+    /// Re-reads the screen layout: the root's size, and where the take's
+    /// display now is. A display or region take moves with its display;
+    /// `Err` (the reason, for the user) once that display has been gone for
+    /// `DISPLAY_GONE_GRACE`.
+    fn follow_layout(&mut self, now: Instant) -> std::result::Result<(), &'static str> {
+        if let Err(err) = self.grabber.refresh_root() {
+            tracing::debug!("X11 root geometry: {err:#}");
+        }
+        let (Some(anchor), Target::Fixed(rect)) = (self.anchor, self.target) else {
+            return Ok(());
+        };
+        let bounds = crate::linux_x11::display_bounds_on(
+            &self.grabber.conn,
+            self.grabber.screen_num,
+            anchor.id,
+        );
+        match (reanchor(rect, anchor.origin, bounds), bounds) {
+            (Some(moved), Some((x, y, _, _))) => {
+                self.display_missing_since = None;
+                if moved != rect {
+                    tracing::info!(from = ?rect, to = ?moved, "recorded display moved");
+                    self.target = Target::Fixed(moved);
+                    self.anchor = Some(DisplayAnchor {
+                        origin: (x, y),
+                        ..anchor
+                    });
+                }
+                Ok(())
+            }
+            _ => {
+                let since = *self.display_missing_since.get_or_insert(now);
+                if now.saturating_duration_since(since) >= DISPLAY_GONE_GRACE {
+                    Err(DISPLAY_DISCONNECTED)
+                } else {
+                    Ok(())
+                }
+            }
+        }
+    }
 }
 
+/// What to read for `source`: the target, its rectangle at the start, the
+/// origin of its display (the viewport is local to it) and the display it
+/// is anchored to (`None` for a window).
 fn resolve_target(
     grabber: &X11Grabber,
     source: Option<&CaptureSourceDto>,
-) -> Result<(Target, Rect, (i32, i32))> {
-    let primary = || -> Result<(i32, i32, u32, u32)> {
+) -> Result<(Target, Rect, (i32, i32), Option<DisplayAnchor>)> {
+    let primary = || -> Result<(u32, (i32, i32, u32, u32))> {
         let displays = crate::linux_x11::list_displays()?;
         displays
             .first()
-            .map(|d| (d.x, d.y, d.width, d.height))
+            .map(|d| (d.id, (d.x, d.y, d.width, d.height)))
             .ok_or_else(|| anyhow!("no X11 display to record"))
+    };
+    let anchor = |id: u32, d: (i32, i32, u32, u32)| {
+        Some(DisplayAnchor {
+            id,
+            origin: (d.0, d.1),
+        })
     };
     Ok(match source {
         None => {
-            let d = primary()?;
+            let (id, d) = primary()?;
             let r = display_rect(d);
-            (Target::Fixed(r), r, (d.0, d.1))
+            (Target::Fixed(r), r, (d.0, d.1), anchor(id, d))
         }
         Some(CaptureSourceDto::Display { id }) => {
             let d = display_bounds(*id).ok_or_else(display_gone)?;
             let r = display_rect(d);
-            (Target::Fixed(r), r, (d.0, d.1))
+            (Target::Fixed(r), r, (d.0, d.1), anchor(*id, d))
         }
         Some(CaptureSourceDto::Area {
             display_id,
@@ -1027,7 +1362,7 @@ fn resolve_target(
         }) => {
             let d = display_bounds(*display_id).ok_or_else(display_gone)?;
             let r = area_rect(d, *x, *y, *width, *height);
-            (Target::Fixed(r), r, (d.0, d.1))
+            (Target::Fixed(r), r, (d.0, d.1), anchor(*display_id, d))
         }
         Some(CaptureSourceDto::Window { id }) => {
             match grabber.window_visible(*id) {
@@ -1057,6 +1392,7 @@ fn resolve_target(
                 },
                 Rect { width, height, ..r },
                 (0, 0),
+                None,
             )
         }
         Some(CaptureSourceDto::Camera { .. }) => {
@@ -1072,10 +1408,12 @@ fn start_x11(
 ) -> Result<(ScreenCapturer, ScreenCaptureHandles)> {
     ensure_x11()?;
     let grabber = X11Grabber::open().map_err(|e| CaptureFailure::tag("x11_open_failed", e))?;
-    let (target, rect, display_origin) = resolve_target(&grabber, source)?;
+    let (target, rect, display_origin, anchor) = resolve_target(&grabber, source)?;
     let mut frames = FrameSource {
         grabber,
         target,
+        anchor,
+        display_missing_since: None,
         letterbox: Letterbox { ctx: None },
         last: None,
         window_state: WindowState::Visible,
@@ -1101,10 +1439,12 @@ fn start_x11(
 
     let stop = Arc::new(AtomicBool::new(false));
     let thread_stop = Arc::clone(&stop);
+    let ended = EndReason::default();
+    let thread_ended = ended.clone();
     let fps = fps.clamp(1, 120);
     let handle = std::thread::Builder::new()
         .name("x11-capture".into())
-        .spawn(move || capture_loop(frames, fps, video_tx, thread_stop))
+        .spawn(move || capture_loop(frames, fps, video_tx, thread_stop, thread_ended))
         .context("spawn X11 capture thread")?;
     let stop_fn: Box<dyn FnOnce() + Send> = Box::new(move || {
         stop.store(true, Ordering::Release);
@@ -1125,6 +1465,7 @@ fn start_x11(
     Ok((
         ScreenCapturer {
             stop: Some(stop_fn),
+            ended,
         },
         ScreenCaptureHandles {
             video_rx,
@@ -1220,11 +1561,17 @@ fn start_wayland(
     let (video_tx, video_rx) = mpsc::channel::<VideoFrame>(16);
     let mut letterbox = Letterbox { ctx: None };
     let mut convert =
-        move |frame: crate::capture::linux_wayland::WaylandFrame| -> Result<VideoFrame> {
-            let mut bgra = frame.to_bgra();
-            if (frame.width, frame.height) != (src_w, src_h) {
-                bgra = letterbox.fit(&bgra, frame.width, frame.height, src_w, src_h)?;
-            }
+        move |mut frame: crate::capture::linux_wayland::WaylandFrame| -> Result<VideoFrame> {
+            let bgra = if within_rounding(frame.width, frame.height, src_w, src_h) {
+                // Only the odd row or column rounded off: read the top-left
+                // `src_w`x`src_h` (rows keep their stride), never rescale.
+                frame.width = src_w;
+                frame.height = src_h;
+                frame.to_bgra()
+            } else {
+                let bgra = frame.to_bgra();
+                letterbox.fit(&bgra, frame.width, frame.height, src_w, src_h)?
+            };
             Ok(VideoFrame {
                 bgra,
                 width: src_w,
@@ -1236,10 +1583,13 @@ fn start_wayland(
     let started_at = first.captured_at;
     let _ = video_tx.try_send(first);
 
+    let ended = EndReason::default();
+    let thread_ended = ended.clone();
     let handle = std::thread::Builder::new()
         .name("wayland-capture-forward".into())
         .spawn(move || {
             let (mut sent, mut dropped, mut errors) = (1u64, 0u64, 0u64);
+            let mut recorder_gone = false;
             // Ends when the stream ends (the sender is dropped) or the
             // recorder stops listening.
             for frame in frames.iter() {
@@ -1255,7 +1605,10 @@ fn start_wayland(
                                 );
                             }
                         }
-                        Err(mpsc::error::TrySendError::Closed(_)) => break,
+                        Err(mpsc::error::TrySendError::Closed(_)) => {
+                            recorder_gone = true;
+                            break;
+                        }
                     },
                     Err(err) => {
                         errors += 1;
@@ -1264,6 +1617,12 @@ fn start_wayland(
                         }
                     }
                 }
+            }
+            // The stream ended under the take: the share was stopped from
+            // the desktop's indicator, or the shared surface went away. (On
+            // a normal stop nobody reads this.)
+            if !recorder_gone {
+                thread_ended.set(SCREEN_SHARE_ENDED);
             }
             tracing::info!(
                 sent,
@@ -1296,6 +1655,7 @@ fn start_wayland(
     Ok((
         ScreenCapturer {
             stop: Some(stop_fn),
+            ended,
         },
         ScreenCaptureHandles {
             video_rx,
@@ -1325,15 +1685,21 @@ pub fn save_wayland_restore_tokens<R: tauri::Runtime>(app: &tauri::AppHandle<R>)
 /// Reads a frame every `1/fps`, sleeping between them. When reading falls
 /// behind (a huge display on a slow machine), it skips ticks rather than
 /// queueing them, so the take stays in real time at a lower rate.
+///
+/// It also ends by itself, closing the channel with `ended` saying why, when
+/// the recorded display is unplugged or the X server goes away; the recorder
+/// then stops the take.
 fn capture_loop(
     mut frames: FrameSource,
     fps: u32,
     tx: mpsc::Sender<VideoFrame>,
     stop: Arc<AtomicBool>,
+    ended: EndReason,
 ) {
     let interval = Duration::from_secs_f64(1.0 / fps as f64);
     let (width, height) = frames.size();
     let mut next = Instant::now() + interval;
+    let mut next_layout_check = Instant::now() + LAYOUT_CHECK_INTERVAL;
     let mut sent: u64 = 1;
     let mut dropped: u64 = 0;
     let mut errors: u64 = 0;
@@ -1349,6 +1715,14 @@ fn capture_loop(
         next += interval;
         if next < captured_at {
             next = captured_at + interval;
+        }
+        if captured_at >= next_layout_check {
+            next_layout_check = captured_at + LAYOUT_CHECK_INTERVAL;
+            if let Err(why) = frames.follow_layout(captured_at) {
+                tracing::warn!("X11 capture ended: {why}");
+                ended.set(why);
+                break;
+            }
         }
         match frames.next() {
             Ok(bgra) => {
@@ -1375,6 +1749,17 @@ fn capture_loop(
                 }
                 // The X server went away: nothing more will come.
                 if frames.grabber.conn.flush().is_err() {
+                    tracing::warn!("X11 capture ended: the X server connection is gone");
+                    ended.set(X_SERVER_GONE);
+                    break;
+                }
+                // A read that fails is most often the layout changing under
+                // the take (a monitor unplugged): look now, not in a second.
+                let now = Instant::now();
+                next_layout_check = now + LAYOUT_CHECK_INTERVAL;
+                if let Err(why) = frames.follow_layout(now) {
+                    tracing::warn!("X11 capture ended: {why}");
+                    ended.set(why);
                     break;
                 }
             }
@@ -1848,18 +2233,37 @@ pub struct MicSignalCheck {
 
 /// Open the mic briefly and report the loudest level heard. A real test: a
 /// muted or dead input reports `has_input: false`.
+///
+/// Runs on a blocking thread: opening an ALSA device (and, for a picked one,
+/// listing every PCM) waits on the sound server, and cpal wants its stream
+/// opened and closed on one thread, so the whole check stays on that thread.
 pub async fn check_input_signal_with_updates<F>(
     device_id: Option<&str>,
+    duration: Duration,
+    on_level: F,
+) -> Result<MicSignalCheck>
+where
+    F: FnMut(f32) + Send + 'static,
+{
+    let requested = device_id.map(str::to_owned);
+    let runtime = tokio::runtime::Handle::current();
+    tokio::task::spawn_blocking(move || {
+        runtime.block_on(check_input_signal_here(requested, duration, on_level))
+    })
+    .await
+    .context("join mic check")?
+}
+
+async fn check_input_signal_here<F>(
+    requested: Option<String>,
     duration: Duration,
     mut on_level: F,
 ) -> Result<MicSignalCheck>
 where
     F: FnMut(f32) + Send,
 {
-    let requested = device_id.map(str::to_owned);
-    // `MicCapturer` spawns its forwarding task on the current runtime, so it
-    // is built here; ALSA's open is quick (the device is not enumerated for
-    // the default input).
+    // `MicCapturer` spawns its forwarding task on the runtime `block_on`
+    // entered.
     let (capturer, mut rx) = MicCapturer::start_with_device(requested.as_deref())?;
     let device_name = capturer.device_name.clone();
     let deadline = tokio::time::Instant::now() + duration;
@@ -2344,6 +2748,93 @@ mod tests {
     }
 
     #[test]
+    fn an_odd_window_is_cropped_by_its_odd_pixel_not_scaled() {
+        // 801x601 records as 800x600: the extra column and row are cut.
+        assert!(within_rounding(801, 601, 800, 600));
+        assert!(within_rounding(800, 600, 800, 600));
+        assert!(within_rounding(801, 600, 800, 600));
+        // A real resize (or a shrink) is scaled.
+        assert!(!within_rounding(802, 600, 800, 600));
+        assert!(!within_rounding(799, 600, 800, 600));
+        assert!(!within_rounding(800, 599, 800, 600));
+        let window = Rect {
+            x: 13,
+            y: 7,
+            width: 801,
+            height: 601,
+        };
+        assert_eq!(
+            window_read(window, 800, 600),
+            WindowRead::Exact(Rect {
+                x: 13,
+                y: 7,
+                width: 800,
+                height: 600
+            })
+        );
+        let resized = Rect {
+            width: 1001,
+            ..window
+        };
+        assert_eq!(window_read(resized, 800, 600), WindowRead::Scaled(resized));
+    }
+
+    #[test]
+    fn a_fixed_take_moves_with_its_display_and_ends_when_it_is_gone() {
+        // A region at (100, 50) on a display at x=1920; the display on its
+        // left was unplugged and it moved to x=0.
+        let rect = Rect {
+            x: 2020,
+            y: 50,
+            width: 640,
+            height: 480,
+        };
+        assert_eq!(
+            reanchor(rect, (1920, 0), Some((0, 0, 1920, 1080))),
+            Some(Rect {
+                x: 100,
+                y: 50,
+                ..rect
+            })
+        );
+        assert_eq!(
+            reanchor(rect, (1920, 0), Some((1920, 0, 1280, 1024))),
+            Some(rect)
+        );
+        assert_eq!(reanchor(rect, (1920, 0), None), None);
+    }
+
+    #[test]
+    fn the_backend_is_probed_once_and_a_missing_portal_asked_again() {
+        let fresh = Duration::from_millis(10);
+        let stale = NO_PORTAL_RECHECK + Duration::from_secs(1);
+        assert_eq!(cache_use(None), CacheUse::Probe);
+        assert_eq!(cache_use(Some((Backend::X11, stale))), CacheUse::Serve);
+        assert_eq!(cache_use(Some((Backend::Wayland, stale))), CacheUse::Serve);
+        assert_eq!(
+            cache_use(Some((Backend::NoDisplay, fresh))),
+            CacheUse::Probe
+        );
+        assert_eq!(
+            cache_use(Some((Backend::WaylandNoPortal, fresh))),
+            CacheUse::Serve
+        );
+        assert_eq!(
+            cache_use(Some((Backend::WaylandNoPortal, stale))),
+            CacheUse::ServeAndRecheck
+        );
+    }
+
+    #[test]
+    fn an_end_reason_keeps_the_first_cause() {
+        let ended = EndReason::default();
+        assert_eq!(ended.get(), None);
+        ended.clone().set(DISPLAY_DISCONNECTED);
+        ended.set(X_SERVER_GONE);
+        assert_eq!(ended.get().as_deref(), Some(DISPLAY_DISCONNECTED));
+    }
+
+    #[test]
     fn the_cursor_is_drawn_at_its_hotspot_with_alpha() {
         // 4x4 grey frame at root (10, 10); a 2x2 cursor, hotspot (1, 1), at
         // root (12, 12): its top-left lands on frame pixel (1, 1).
@@ -2450,6 +2941,39 @@ mod live_tests {
         assert!(frames >= 20, "only {frames} frames in a second");
     }
 
+    /// How fast the X11 path reads the whole display, with a consumer that
+    /// only takes the frames. `CLIPY_CAPTURE_BENCH=1` turns it on; it prints
+    /// the rate reached when asked for 30 and for 120 frames a second.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn full_display_capture_rate() {
+        if std::env::var_os("CLIPY_CAPTURE_BENCH").is_none() {
+            return;
+        }
+        let Some(_live) = live_display() else {
+            return;
+        };
+        for fps in [30, 120] {
+            let (capturer, mut handles) =
+                ScreenCapturer::start(fps, None, None).await.expect("start");
+            while handles.video_rx.try_recv().is_ok() {}
+            let started = Instant::now();
+            let mut frames = 0u32;
+            while started.elapsed() < Duration::from_secs(4) {
+                if let Ok(Some(_)) =
+                    tokio::time::timeout(Duration::from_millis(200), handles.video_rx.recv()).await
+                {
+                    frames += 1;
+                }
+            }
+            let rate = frames as f64 / started.elapsed().as_secs_f64();
+            capturer.stop().await.unwrap();
+            eprintln!(
+                "{}x{} asked {fps} fps: {rate:.1} fps",
+                handles.width, handles.height
+            );
+        }
+    }
+
     /// The default ALSA input (PulseAudio/PipeWire) delivers audio at its
     /// real rate: the samples received match the time elapsed.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -2488,6 +3012,51 @@ mod live_tests {
             "{seconds:.2} s of audio in {elapsed:.2} s"
         );
         assert!(peak > 0.01, "the mic is silent");
+    }
+
+    /// A RandR monitor removed mid-take ends the capture with the reason
+    /// instead of freezing it. Uses a virtual monitor (`xrandr
+    /// --setmonitor`), so it needs `xrandr` and leaves the real layout alone.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_unplugged_display_ends_the_capture_with_a_reason() {
+        let Some((display, _live)) = live_display() else {
+            return;
+        };
+        let xrandr = |args: &[&str]| {
+            std::process::Command::new("xrandr")
+                .env("DISPLAY", &display)
+                .args(args)
+                .status()
+                .is_ok_and(|s| s.success())
+        };
+        let name = "CLIPYTEST";
+        let _ = xrandr(&["--delmonitor", name]);
+        if !xrandr(&["--setmonitor", name, "640/100x360/60+0+0", "none"]) {
+            eprintln!("xrandr --setmonitor unavailable; skipping");
+            return;
+        }
+        let id = crate::linux_x11::list_displays()
+            .unwrap()
+            .into_iter()
+            .find(|d| d.name == name)
+            .expect("the virtual monitor is listed")
+            .id;
+        let (capturer, mut handles) =
+            ScreenCapturer::start(30, Some(&CaptureSourceDto::Display { id }), None)
+                .await
+                .expect("start");
+        assert_eq!((handles.width, handles.height), (640, 360));
+        let ended = capturer.end_reason();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(xrandr(&["--delmonitor", name]));
+        // Grace + one layout check, with room for a loaded machine.
+        let closed = tokio::time::timeout(Duration::from_secs(6), async {
+            while handles.video_rx.recv().await.is_some() {}
+        })
+        .await;
+        capturer.stop().await.unwrap();
+        assert!(closed.is_ok(), "capture kept running without its display");
+        assert_eq!(ended.get().as_deref(), Some(DISPLAY_DISCONNECTED));
     }
 
     #[tokio::test]

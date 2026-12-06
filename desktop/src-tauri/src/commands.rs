@@ -292,6 +292,26 @@ fn av_permission_status(media_type: &cidre::av::MediaType) -> Result<PermissionS
     })
 }
 
+// X11 lets any client of the session read the screen and the pointer, and
+// ALSA/PulseAudio have no per-app grant: nothing to ask for. A session Clipy
+// cannot record (Wayland without a portal, no display) says why instead.
+// Async on Linux: deciding that can wait on the X server or the portal (up to
+// a few seconds for a hung one), which a sync command would do on the main
+// thread. The webview's `invoke` is the same either way.
+#[cfg(target_os = "linux")]
+#[tauri::command]
+pub async fn check_desktop_permissions() -> Result<DesktopPermissionsDto, String> {
+    crate::capture::ensure_supported_async().await?;
+    Ok(DesktopPermissionsDto {
+        screen_recording: PermissionStatusDto::NotNeeded,
+        accessibility: PermissionStatusDto::NotNeeded,
+        microphone: PermissionStatusDto::NotNeeded,
+        camera: PermissionStatusDto::NotNeeded,
+        ready: true,
+    })
+}
+
+#[cfg(not(target_os = "linux"))]
 #[tauri::command]
 pub fn check_desktop_permissions() -> Result<DesktopPermissionsDto, String> {
     #[cfg(target_os = "macos")]
@@ -331,21 +351,7 @@ pub fn check_desktop_permissions() -> Result<DesktopPermissionsDto, String> {
             ready: true,
         })
     }
-    // X11 lets any client of the session read the screen and the pointer,
-    // and ALSA/PulseAudio have no per-app grant: nothing to ask for. A
-    // session Clipy cannot record (Wayland, no display) says why instead.
-    #[cfg(target_os = "linux")]
-    {
-        crate::capture::ensure_supported()?;
-        Ok(DesktopPermissionsDto {
-            screen_recording: PermissionStatusDto::NotNeeded,
-            accessibility: PermissionStatusDto::NotNeeded,
-            microphone: PermissionStatusDto::NotNeeded,
-            camera: PermissionStatusDto::NotNeeded,
-            ready: true,
-        })
-    }
-    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
         Err(crate::unsupported_on_this_platform("Capture"))
     }
@@ -459,11 +465,22 @@ pub async fn probe_screen_capture(strict: Option<bool>) -> Result<bool, String> 
     #[cfg(not(target_os = "macos"))]
     {
         let _ = strict;
-        crate::capture::ensure_supported()?;
+        crate::capture::ensure_supported_async().await?;
         Ok(true)
     }
 }
 
+/// Nothing to grant on X11 (see `check_desktop_permissions`); async on
+/// Linux for the same reason.
+#[cfg(target_os = "linux")]
+#[tauri::command]
+pub async fn request_desktop_permission(permission: String) -> Result<bool, String> {
+    let _ = permission;
+    crate::capture::ensure_supported_async().await?;
+    Ok(true)
+}
+
+#[cfg(not(target_os = "linux"))]
 #[tauri::command]
 pub fn request_desktop_permission(permission: String) -> Result<bool, String> {
     #[cfg(target_os = "macos")]
@@ -492,14 +509,7 @@ pub fn request_desktop_permission(permission: String) -> Result<bool, String> {
         Ok(Capability::from_pane(&permission)
             .map_or(true, |capability| status(capability) == PermissionStatusDto::Granted))
     }
-    // Nothing to grant on X11 (see `check_desktop_permissions`).
-    #[cfg(target_os = "linux")]
-    {
-        let _ = permission;
-        crate::capture::ensure_supported()?;
-        Ok(true)
-    }
-    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
         let _ = permission;
         Err(crate::unsupported_on_this_platform("Capture"))
@@ -4245,7 +4255,7 @@ async fn linux_capture_lists_x11_sources_or_says_how_to_record() {
             let sources = list_capture_sources().await.expect("X11 sources");
             assert!(!sources.displays.is_empty());
             assert!(crate::capture::ensure_supported().is_ok());
-            let permissions = check_desktop_permissions().expect("permissions");
+            let permissions = check_desktop_permissions().await.expect("permissions");
             assert!(permissions.ready);
             return;
         }
@@ -4459,7 +4469,9 @@ pub async fn start_recording(
     // the capture paths.
     intent: Option<crate::recording_intent::RecordingIntentDto>,
 ) -> Result<RecordingId, StartRecordingError> {
-    crate::capture::ensure_supported().map_err(StartRecordingError::message)?;
+    crate::capture::ensure_supported_async()
+        .await
+        .map_err(StartRecordingError::message)?;
     let local = mode == Some(crate::types::RecordingMode::Local);
     let token = if local {
         crate::local::preflight_new_recording(&app)

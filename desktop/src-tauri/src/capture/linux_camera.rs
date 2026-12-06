@@ -1209,8 +1209,14 @@ pub(crate) mod v4l2 {
     }
 
     /// True for nodes that stream pictures: not metadata, output or radio.
+    ///
+    /// Single-planar capture only. libavdevice's `v4l2` input refuses a node
+    /// without `V4L2_CAP_VIDEO_CAPTURE` and only ever asks for
+    /// `V4L2_BUF_TYPE_VIDEO_CAPTURE` buffers, so a multi-planar-only node
+    /// (an ISP or codec pipeline, not a webcam) would be listed and then fail
+    /// to open.
     pub fn is_video_capture(caps: u32) -> bool {
-        caps & (CAP_VIDEO_CAPTURE | CAP_VIDEO_CAPTURE_MPLANE) != 0
+        caps & CAP_VIDEO_CAPTURE != 0
     }
 
     fn open(node: &Path) -> io::Result<std::fs::File> {
@@ -1497,6 +1503,13 @@ mod tests {
                 0,
             ),
             ("video4", "Output only", Ok(0x0000_0002), 0),
+            // Multi-planar only (an ISP or codec node): FFmpeg cannot open it.
+            (
+                "video6",
+                "Multiplanar only",
+                Ok(v4l2::CAP_VIDEO_CAPTURE_MPLANE),
+                0,
+            ),
         ]);
         let devices = list_devices_in(&fx.tree, &fx);
         let ids: Vec<_> = devices.iter().map(|d| d.id.clone()).collect();

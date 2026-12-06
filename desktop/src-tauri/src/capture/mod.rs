@@ -22,6 +22,21 @@ pub(crate) fn ensure_supported() -> Result<(), String> {
     }
 }
 
+/// `ensure_supported` for async commands. On Linux the answer can wait on
+/// the X server or the desktop portal, so it is worked out on a blocking
+/// thread, and a "cannot record" answer is checked again rather than
+/// remembered; elsewhere it is `ensure_supported`.
+pub(crate) async fn ensure_supported_async() -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    {
+        linux::ensure_supported_rechecked().await
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        ensure_supported()
+    }
+}
+
 pub mod failure;
 pub mod level;
 pub mod mic_reopen;
