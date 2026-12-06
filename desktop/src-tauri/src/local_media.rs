@@ -33,6 +33,8 @@ use tokio::net::{TcpListener, TcpStream};
 const MAX_CONNECTIONS: usize = 32;
 /// How long a connection may take to send its request headers.
 const HEADER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+/// How long one write of the body may wait on a player that does not read.
+const WRITE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
 struct Server {
     port: u16,
@@ -127,27 +129,59 @@ async fn serve(stream: TcpStream, root: &Path, token: &str, port: u16) -> Result
         let mut request_line = String::new();
         reader.read_line(&mut request_line).await?;
         let (mut range, mut host) = (None, None);
-        loop {
+        let mut duplicate = false;
+        let mut complete = request_line.ends_with('\n');
+        while complete {
             let mut line = String::new();
-            if reader.read_line(&mut line).await? == 0 || line.trim().is_empty() {
+            if reader.read_line(&mut line).await? == 0 {
+                complete = false;
+                break;
+            }
+            if !line.ends_with('\n') {
+                // Cut off by the size limit (or the peer) mid-line.
+                complete = false;
+                break;
+            }
+            if line.trim().is_empty() {
                 break;
             }
             if let Some((name, value)) = line.split_once(':') {
                 let name = name.trim();
-                if name.eq_ignore_ascii_case("range") {
-                    range = Some(value.trim().to_string());
+                let slot = if name.eq_ignore_ascii_case("range") {
+                    &mut range
                 } else if name.eq_ignore_ascii_case("host") {
-                    host = Some(value.trim().to_string());
-                }
+                    &mut host
+                } else {
+                    continue;
+                };
+                duplicate |= slot.replace(value.trim().to_string()).is_some();
             }
         }
-        anyhow::Ok((request_line, range, host))
+        anyhow::Ok((request_line, range, host, duplicate, complete))
     })
     .await;
     let Ok(head) = head else {
         return respond_status(&mut write, "408 Request Timeout").await;
     };
-    let (request_line, range, host) = head?;
+    let (request_line, range, host, duplicate, complete) = head?;
+    if !complete {
+        respond_status(&mut write, "431 Request Header Fields Too Large").await?;
+        // Closing with the rest of the head unread would reset the
+        // connection, and the client could lose the answer: read it away
+        // first, briefly.
+        write.shutdown().await.ok();
+        let mut rest = reader.into_inner().take(1024 * 1024);
+        let _ = tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            tokio::io::copy(&mut rest, &mut tokio::io::sink()),
+        )
+        .await;
+        return Ok(());
+    }
+    if duplicate {
+        // Two Hosts or two Ranges: refuse rather than guess which one counts.
+        return respond_status(&mut write, "400 Bad Request").await;
+    }
 
     let mut parts = request_line.split_whitespace();
     let (method, target) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
@@ -184,7 +218,23 @@ async fn serve(stream: TcpStream, root: &Path, token: &str, port: u16) -> Result
     write.write_all(header.as_bytes()).await?;
     if method == "GET" && length > 0 {
         handle.seek(std::io::SeekFrom::Start(start)).await?;
-        tokio::io::copy(&mut handle.take(length), &mut write).await?;
+        // A player that stops reading must not hold the file and the
+        // connection slot forever: give up once a write stalls.
+        let mut remaining = length;
+        let mut chunk = vec![0u8; 64 * 1024];
+        while remaining > 0 {
+            let want = chunk
+                .len()
+                .min(usize::try_from(remaining).unwrap_or(usize::MAX));
+            let read = handle.read(&mut chunk[..want]).await?;
+            if read == 0 {
+                break;
+            }
+            tokio::time::timeout(WRITE_TIMEOUT, write.write_all(&chunk[..read]))
+                .await
+                .context("the player stopped reading")??;
+            remaining -= read as u64;
+        }
     }
     write.shutdown().await.ok();
     Ok(())
@@ -232,7 +282,9 @@ fn resolve(root: &Path, token: &str, target: &str) -> Option<PathBuf> {
         // One normal component per segment: no "..", no "/" smuggled in.
         let mut components = Path::new(&segment).components();
         match (components.next(), components.next()) {
-            (Some(Component::Normal(name)), None) => relative.push(name),
+            (Some(Component::Normal(name)), None) if !segment.chars().any(char::is_control) => {
+                relative.push(name)
+            }
             _ => return None,
         }
     }
@@ -251,16 +303,24 @@ fn parse_range(value: &str, size: u64) -> Option<(u64, u64)> {
     let (start, end) = spec.split_once('-')?;
     let (start, end) = match (start.trim(), end.trim()) {
         ("", suffix) => {
-            let suffix: u64 = suffix.parse().ok()?;
+            let suffix = digits(suffix)?;
             if suffix == 0 {
                 return None;
             }
             (size.saturating_sub(suffix), size - 1)
         }
-        (start, "") => (start.parse().ok()?, size - 1),
-        (start, end) => (start.parse().ok()?, end.parse::<u64>().ok()?.min(size - 1)),
+        (start, "") => (digits(start)?, size - 1),
+        (start, end) => (digits(start)?, digits(end)?.min(size - 1)),
     };
     (start <= end && start < size).then_some((start, end))
+}
+
+/// A decimal number of digits only (`u64::from_str` also takes a `+`).
+fn digits(value: &str) -> Option<u64> {
+    if value.is_empty() || !value.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    value.parse().ok()
 }
 
 fn content_type(path: &Path) -> &'static str {
@@ -300,8 +360,11 @@ fn decode_segment(segment: &str) -> Option<String> {
     let mut i = 0;
     while i < bytes.len() {
         if bytes[i] == b'%' {
-            let hex = std::str::from_utf8(bytes.get(i + 1..i + 3)?).ok()?;
-            out.push(u8::from_str_radix(hex, 16).ok()?);
+            let hex = bytes.get(i + 1..i + 3)?;
+            if !hex.iter().all(u8::is_ascii_hexdigit) {
+                return None;
+            }
+            out.push(u8::from_str_radix(std::str::from_utf8(hex).ok()?, 16).ok()?);
             i += 3;
         } else {
             out.push(bytes[i]);
@@ -327,13 +390,25 @@ mod tests {
         assert_eq!(parse_range("bytes=0-1,5-6", 100), None);
         assert_eq!(parse_range("items=0-1", 100), None);
         assert_eq!(parse_range("bytes=0-", 0), None);
+        assert_eq!(parse_range("bytes=+1-5", 100), None);
+        assert_eq!(parse_range("bytes=1-+5", 100), None);
+        assert_eq!(parse_range("bytes=-+5", 100), None);
     }
 
     async fn request(port: u16, raw: String) -> String {
         let mut stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
-        stream.write_all(raw.as_bytes()).await.unwrap();
+        // The server may stop reading (and reset) before a huge head is sent.
+        let _ = stream.write_all(raw.as_bytes()).await;
+        // A refused request can end in a reset once the server closes with
+        // bytes unread: keep what arrived before it.
         let mut out = Vec::new();
-        stream.read_to_end(&mut out).await.unwrap();
+        let mut buf = [0u8; 4096];
+        while let Ok(n) = stream.read(&mut buf).await {
+            if n == 0 {
+                break;
+            }
+            out.extend_from_slice(&buf[..n]);
+        }
         String::from_utf8_lossy(&out).into_owned()
     }
 
@@ -376,6 +451,23 @@ mod tests {
         )
         .await;
         assert!(wrong_token.starts_with("HTTP/1.1 404"), "{wrong_token}");
+
+        let two_hosts = request(
+            port,
+            format!("GET /tok/take/recording.mp4 HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nHost: evil.example\r\n\r\n"),
+        )
+        .await;
+        assert!(two_hosts.starts_with("HTTP/1.1 400"), "{two_hosts}");
+
+        let huge = request(
+            port,
+            format!(
+                "GET /tok/take/recording.mp4 HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nX-Pad: {}\r\n\r\n",
+                "a".repeat(20_000)
+            ),
+        )
+        .await;
+        assert!(huge.starts_with("HTTP/1.1 431"), "{huge}");
     }
 
     #[test]
@@ -419,6 +511,13 @@ mod tests {
             None
         );
         assert_eq!(resolve(&root, "to", &url_path), None);
+        assert_eq!(decode_segment("%+1"), None);
+        assert_eq!(decode_segment("a%2"), None);
+        assert_eq!(
+            resolve(&root, "tok", "/tok/take%20one/rec%00ording.mp4"),
+            None
+        );
+        assert_eq!(resolve(&root, "tok", "/tok/take%0Aone/recording.mp4"), None);
         #[cfg(unix)]
         {
             std::os::unix::fs::symlink(base.join("secret.txt"), take.join("link.mp4")).unwrap();
