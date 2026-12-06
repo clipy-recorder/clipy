@@ -141,6 +141,42 @@ fn three_pieces(
     (result, server.requests().len())
 }
 
+/// The three pieces of `three_pieces`, each answered with the language
+/// Whisper names in `languages` (`None` leaves the field out).
+fn language_of_three_pieces(languages: [Option<&'static str>; 3]) -> Option<String> {
+    let sent = AtomicUsize::new(0);
+    let server = TestServer::start(move |_| {
+        let mut answer = json!({ "segments": [{ "start": 0.5, "end": 1.5, "text": "piece" }] });
+        if let Some(language) = languages[sent.fetch_add(1, Ordering::SeqCst)] {
+            answer["language"] = json!(language);
+        }
+        Reply::json(200, answer)
+    });
+    let pcm = audio(25.0, &[(9.0, 10.5), (19.0, 20.5)]);
+    let cancel = CancelToken::new();
+    let input = AudioInput::new(&pcm, &cancel);
+    let max = 44 + 32_000 * 12;
+    let t = openai::transcribe(&input, &server.base(), KEY, "m", Some(max)).unwrap();
+    assert_eq!(server.requests().len(), 3);
+    t.language
+}
+
+#[test]
+fn the_language_is_the_one_most_pieces_were_heard_in() {
+    // Whisper mishears a short first piece; the other two are English.
+    assert_eq!(
+        language_of_three_pieces([Some("welsh"), Some("english"), Some("english")]).as_deref(),
+        Some("en")
+    );
+    // A tie goes to the language heard first, and a piece with no language
+    // does not count.
+    assert_eq!(
+        language_of_three_pieces([None, Some("english"), Some("welsh")]).as_deref(),
+        Some("en")
+    );
+    assert_eq!(language_of_three_pieces([None, None, None]), None);
+}
+
 #[test]
 fn a_failed_piece_becomes_a_gap_and_the_rest_are_kept() {
     let (result, requests) = three_pieces(|n| if n == 2 { 500 } else { 200 }, &CancelToken::new());
