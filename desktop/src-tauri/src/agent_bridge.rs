@@ -1047,7 +1047,7 @@ mod tests {
     #[test]
     fn a_window_start_says_how_the_window_is_recorded() {
         let window = CaptureSourceDto::Window { id: 7 };
-        let expected = if cfg!(target_os = "macos") {
+        let expected = if cfg!(any(target_os = "macos", target_os = "windows")) {
             "window"
         } else {
             "area"

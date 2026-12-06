@@ -37,7 +37,7 @@ const MAX_CURSOR_EVENTS: usize = 50_000;
 /// recording compacts here instead of failing the sidecar upload.
 const MAX_CAPTURE_VIEWPORT_SAMPLES: usize = 10_000;
 const MAX_CLICK_ELEMENT_SAMPLES: usize = 10_000;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 const CAPTURE_VIEWPORT_POLL_PERIOD: Duration = Duration::from_millis(200);
 const CAPTURE_VIEWPORT_EPSILON: f64 = 0.5;
 
@@ -431,6 +431,10 @@ pub fn content_placement_in_output(
 #[derive(Clone)]
 pub struct CaptureTimelineConfig {
     pub window_id: u32,
+    /// The recorded window. Windows reads its bounds by handle; the picker id
+    /// in `window_id` can name another window once the list is refreshed.
+    #[cfg(target_os = "windows")]
+    pub hwnd: isize,
     pub initial: CaptureViewport,
     pub content: SharedContentPlacement,
 }
@@ -483,7 +487,10 @@ pub fn window_capture_viewport(
     }
 }
 
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg_attr(
+    not(any(target_os = "macos", target_os = "windows")),
+    allow(dead_code)
+)]
 fn capture_viewport_changed(previous: CaptureViewport, next: CaptureViewport) -> bool {
     (previous.x - next.x).abs() > CAPTURE_VIEWPORT_EPSILON
         || (previous.y - next.y).abs() > CAPTURE_VIEWPORT_EPSILON
@@ -754,9 +761,9 @@ fn poll_loop(
     let Some(device) = DeviceState::checked_new() else {
         return;
     };
-    // Only macOS records a window by itself; the Windows app always records
-    // the fixed area and never passes a timeline config.
-    #[cfg(not(target_os = "macos"))]
+    // Only macOS and Windows record a window by itself and pass a timeline
+    // config.
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     let _ = (&capture_timeline, &capture);
     let mut last_pos: Option<(i32, i32)> = None;
     // Tracking 5 buttons is enough for left/right/middle + back/forward
@@ -785,7 +792,7 @@ fn poll_loop(
         .map(|capture| WindowEvidenceScope::new(capture.window_id));
     let mut recorded_buttons: [bool; 5] = [false; 5];
     let mut recorded_keys: [bool; KEY_STATES] = [false; KEY_STATES];
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     let mut capture_sampler = capture.map(|capture| {
         let previous = capture.initial;
         (capture, previous, Instant::now())
@@ -815,14 +822,14 @@ fn poll_loop(
                 Some(p) => p.effective_elapsed_us(&origin) as f64 / 1000.0,
                 None => origin.elapsed().as_secs_f64() * 1000.0,
             };
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
             if let Some((capture, previous, last_poll)) = capture_sampler.as_mut() {
                 if last_poll.elapsed() >= CAPTURE_VIEWPORT_POLL_PERIOD {
                     *last_poll = Instant::now();
                     // A minimized, hidden or closed window yields no bounds:
                     // keep the last viewport, which is also what the video
                     // shows.
-                    if let Some(bounds) = current_window_bounds(capture.window_id) {
+                    if let Some(bounds) = capture_window_bounds(capture) {
                         let next = window_capture_viewport(
                             bounds,
                             *capture.content.lock(),
@@ -1309,6 +1316,19 @@ fn current_mouse_sample() -> Option<MouseSample> {
         buttons,
         cursor_type: current_cursor_type_at(location.x.round() as i32, location.y.round() as i32),
     })
+}
+
+/// The recorded window's current frame, in the same space as cursor samples.
+/// `None` once the window is minimized, closed, or gone.
+#[cfg(target_os = "macos")]
+fn capture_window_bounds(capture: &CaptureTimelineConfig) -> Option<(f64, f64, f64, f64)> {
+    current_window_bounds(capture.window_id)
+}
+
+/// Physical virtual-desktop pixels, the space Windows cursor samples use.
+#[cfg(target_os = "windows")]
+fn capture_window_bounds(capture: &CaptureTimelineConfig) -> Option<(f64, f64, f64, f64)> {
+    crate::capture::windows::recorded_window_bounds(capture.hwnd)
 }
 
 /// The window's current frame in global logical points, the same space as
