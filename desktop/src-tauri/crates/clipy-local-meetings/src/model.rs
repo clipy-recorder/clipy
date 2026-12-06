@@ -193,22 +193,40 @@ impl Meeting {
             return false;
         }
         let after = self.label(id);
+        self.rename_in_notes(&before, &after);
+        true
+    }
+
+    /// Notes written from `then`, an earlier copy of this meeting, call the
+    /// speakers what `then` did. Changes those names in the notes to the ones
+    /// given since, as [`Meeting::rename_everywhere`] would have.
+    pub fn rename_in_notes_since(&mut self, then: &Meeting) {
+        let renamed: Vec<(String, String)> = self
+            .speakers
+            .iter()
+            .filter_map(|s| Some((then.speaker(&s.id)?.label(), s.label())))
+            .collect();
+        for (before, after) in renamed {
+            self.rename_in_notes(&before, &after);
+        }
+    }
+
+    fn rename_in_notes(&mut self, before: &str, after: &str) {
         if before == after {
-            return true;
+            return;
         }
         if let Some(notes) = self.notes.as_mut() {
-            notes.markdown = replace_name(&notes.markdown, &before, &after);
+            notes.markdown = replace_name(&notes.markdown, before, after);
             for d in &mut notes.decisions {
-                *d = replace_name(d, &before, &after);
+                *d = replace_name(d, before, after);
             }
             for a in &mut notes.action_items {
-                if a.owner.as_deref() == Some(before.as_str()) {
-                    a.owner = Some(after.clone());
+                if a.owner.as_deref() == Some(before) {
+                    a.owner = Some(after.to_string());
                 }
-                a.task = replace_name(&a.task, &before, &after);
+                a.task = replace_name(&a.task, before, after);
             }
         }
-        true
     }
 
     /// Ticks or unticks the `index`th action item (as [`crate::notes::parse`]
@@ -339,6 +357,25 @@ mod tests {
         assert_eq!(notes.action_items[0].owner.as_deref(), Some("Maya"));
         assert_eq!(notes.action_items[1].owner.as_deref(), Some("Person 10"));
         assert!(!m.rename_everywhere("p9", "X"));
+    }
+
+    #[test]
+    fn notes_written_before_a_rename_get_the_new_name() {
+        // The notes were asked for while p1 was "Person 1", and p1 was
+        // named Maya before they came back.
+        let then = with_notes();
+        let mut now = then.clone();
+        assert!(now.rename("p1", "Maya"));
+        now.rename_in_notes_since(&then);
+        let notes = now.notes.as_ref().unwrap();
+        assert_eq!(notes.markdown, "## Decisions\n- Maya owns launch.\n\n## Action items\n- [ ] **Maya**: Ship it\n- [ ] **Person 10**: Review with Maya\n");
+        assert_eq!(notes.decisions, ["Maya owns launch."]);
+        assert_eq!(notes.action_items[0].owner.as_deref(), Some("Maya"));
+        assert_eq!(notes.action_items[1].task, "Review with Maya");
+
+        let mut unchanged = then.clone();
+        unchanged.rename_in_notes_since(&then);
+        assert_eq!(unchanged, then);
     }
 
     #[test]
