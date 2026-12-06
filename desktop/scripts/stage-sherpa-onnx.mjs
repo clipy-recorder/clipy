@@ -33,8 +33,8 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
-  copyFileSync, createReadStream, createWriteStream, existsSync, mkdirSync, mkdtempSync, readdirSync, renameSync,
-  rmSync,
+  copyFileSync, createReadStream, createWriteStream, existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync,
+  renameSync, rmSync,
 } from "node:fs";
 import path from "node:path";
 import { pipeline } from "node:stream/promises";
@@ -203,7 +203,17 @@ export async function stageLinuxSherpaOnnxArchive() {
   return { archiveDir };
 }
 
-if (argv[1] && path.resolve(argv[1]) === fileURLToPath(import.meta.url)) {
+// Compare real paths: Node resolves symlinks in `import.meta.url` but not in
+// argv (macOS's temp folder, /var -> /private/var, would never match).
+const invokedDirectly = (() => {
+  try {
+    return Boolean(argv[1]) && realpathSync(argv[1]) === realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return false;
+  }
+})();
+
+if (invokedDirectly) {
   try {
     const staged = argv.includes("--linux")
       ? await stageLinuxSherpaOnnxArchive()
