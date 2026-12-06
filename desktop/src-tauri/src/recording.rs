@@ -7425,19 +7425,7 @@ async fn start_capture<R: Runtime>(
         );
     }
     #[cfg(target_os = "linux")]
-    {
-        let app = app.clone();
-        let recording_id = recording_id.clone();
-        let ended = screen.end_reason();
-        let camera = matches!(source, Some(CaptureSourceDto::Camera { .. }));
-        tokio::spawn(async move {
-            // Dropped unsent when the pump ends any other way.
-            if source_ended_rx.await.is_ok() {
-                let message = source_ended_message(ended.get(), camera);
-                stop_after_source_ended(&app, &recording_id, message).await;
-            }
-        });
-    }
+    let source_ended = screen.end_reason();
     let active = ActiveRecording {
         recording_id: recording_id.clone(),
         file_path: file_path.to_path_buf(),
@@ -7463,6 +7451,22 @@ async fn start_capture<R: Runtime>(
         win_loopback: loopback,
     };
     *active_slot.lock() = Some(active);
+    // Watched only once the take is stored, so a source that ends at once
+    // finds it (`source_ended_action` also waits while the phase is still
+    // Countdown).
+    #[cfg(target_os = "linux")]
+    {
+        let app = app.clone();
+        let recording_id = recording_id.clone();
+        let camera = matches!(source, Some(CaptureSourceDto::Camera { .. }));
+        tokio::spawn(async move {
+            // Dropped unsent when the pump ends any other way.
+            if source_ended_rx.await.is_ok() {
+                let message = source_ended_message(source_ended.get(), camera);
+                stop_after_source_ended(&app, &recording_id, message).await;
+            }
+        });
+    }
 
     // The take is running without the microphone the user asked for: say so
     // now, not only at Stop.
@@ -7586,8 +7590,9 @@ fn source_ended_message(reported: Option<String>, camera: bool) -> String {
 enum SourceEndedAction {
     /// Still live: stop it.
     Stop,
-    /// The phase flips to Recording just after `start_capture` returns;
-    /// a source that ended in that gap waits for it.
+    /// The phase flips to Recording just after `start_capture` returns,
+    /// and the take is stored just before; a source that ended in that gap
+    /// waits for both.
     Wait,
     /// Stopped, cancelled or replaced already: nothing to do, say nothing.
     Ignore,
@@ -7600,12 +7605,16 @@ fn source_ended_action(
     active_id: Option<&str>,
     take_id: &str,
 ) -> SourceEndedAction {
-    if state_id != Some(take_id) || active_id != Some(take_id) {
+    if state_id != Some(take_id) {
         return SourceEndedAction::Ignore;
     }
-    match phase {
-        RecordingPhase::Recording | RecordingPhase::Paused => SourceEndedAction::Stop,
-        RecordingPhase::Countdown => SourceEndedAction::Wait,
+    match (phase, active_id) {
+        // Still starting: the take may not be stored yet.
+        (RecordingPhase::Countdown, None) => SourceEndedAction::Wait,
+        (_, Some(active)) if active != take_id => SourceEndedAction::Ignore,
+        (_, None) => SourceEndedAction::Ignore,
+        (RecordingPhase::Recording | RecordingPhase::Paused, _) => SourceEndedAction::Stop,
+        (RecordingPhase::Countdown, _) => SourceEndedAction::Wait,
         _ => SourceEndedAction::Ignore,
     }
 }
@@ -11675,6 +11684,12 @@ mod source_ended_tests {
         assert_eq!(act(Paused, Some(id), Some(id)), SourceEndedAction::Stop);
         // `start_capture` has not returned to flip the phase yet.
         assert_eq!(act(Countdown, Some(id), Some(id)), SourceEndedAction::Wait);
+        // Nor stored the take yet.
+        assert_eq!(act(Countdown, Some(id), None), SourceEndedAction::Wait);
+        assert_eq!(
+            act(Countdown, Some(id), Some("take-0")),
+            SourceEndedAction::Ignore
+        );
         // Stop already running (it closed the source), or done.
         assert_eq!(act(Stopping, Some(id), None), SourceEndedAction::Ignore);
         assert_eq!(act(Idle, None, None), SourceEndedAction::Ignore);
