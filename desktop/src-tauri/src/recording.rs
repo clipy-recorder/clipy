@@ -952,10 +952,22 @@ impl RecordingController {
             // leave it behind empty: the library never lists a folder with
             // no status, so nothing would ever clear it.
             let started = (|| {
-                #[cfg(unix)]
+                #[cfg(target_os = "macos")]
                 {
                     use std::os::unix::fs::PermissionsExt;
                     std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
+                }
+                // `restrict_recording_folders` above already tried; app data
+                // on vfat, exFAT or CIFS cannot hold Unix modes, and a take
+                // there must still start (with a warning in the log).
+                #[cfg(target_os = "linux")]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    if let Err(err) =
+                        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))
+                    {
+                        tracing::warn!(folder = %dir.display(), "could not make the take folder private: {err}");
+                    }
                 }
                 ensure_recording_disk_space(&dir)?;
                 crate::local::start(app, dir.clone(), true)
