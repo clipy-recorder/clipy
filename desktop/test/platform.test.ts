@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { appShortcut, formatHotkey, hotkeyKeycaps } from "../src/lib/hotkey";
 import { onboardingSteps } from "../src/lib/onboardingSteps";
 import { byPlatform, detectHostPlatform, platformTraits, type HostPlatform } from "../src/lib/platform";
-import englishDesktop from "../../i18n/messages/en/desktop.json";
+import englishDesktop from "../src/vendor/i18n/messages/en/desktop.json";
 
 // The user agents of the webviews Clipy ships on, and two it does not.
 const UA = {
@@ -253,7 +253,7 @@ describe("permissions on Linux", () => {
 
 describe("no-camera copy", () => {
   const locales = import.meta.glob<{ home: { camera: Record<string, string> } }>(
-    "../../i18n/messages/*/desktop.json",
+    "../src/vendor/i18n/messages/*/desktop.json",
     { eager: true, import: "default" },
   );
 
