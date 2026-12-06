@@ -71,28 +71,83 @@ export interface RevAILimits {
   timeoutMs?: number;
 }
 
+/** Opening brackets, quotes, Spanish inverted marks and currency symbols that belong on the word after them. */
+const TRAILING_OPEN_PUNCT = /([\p{Ps}\p{Pi}¿¡\p{Sc}]+)$/u;
+
 function extractWords(monologues: z.infer<typeof Transcript>["monologues"], diarize = false): TimedWord[] {
   const words: TimedWord[] = [];
   for (const monologue of monologues ?? []) {
+    const speaker = speakerField(monologue.speaker, diarize);
+    const startOfMonologue = words.length;
+    let afterWord: TimedWord | undefined;
+    let pending = "";
+    let spaceCarry = false;
+    let seenElement = false;
     for (const el of monologue.elements ?? []) {
-      if (el.type === "text") {
-        if (
-          typeof el.value === "string" &&
-          el.value.trim() !== "" &&
-          typeof el.ts === "number" &&
-          Number.isFinite(el.ts) &&
-          typeof el.end_ts === "number" &&
-          Number.isFinite(el.end_ts)
-        ) {
-          const start = Math.max(0, el.ts);
-          words.push({ start, end: Math.max(el.end_ts, start), text: el.value, ...speakerField(monologue.speaker, diarize) });
-        }
-      } else if (el.type === "punct" && typeof el.value === "string") {
-        const punct = el.value.trim();
-        if (punct && words.length > 0) {
-          words[words.length - 1].text += punct;
-        }
+      if (el.type === "punct") {
+        if (typeof el.value === "string") pending += el.value;
+        continue;
       }
+      if (
+        el.type === "text" &&
+        typeof el.value === "string" &&
+        el.value.trim() !== "" &&
+        typeof el.ts === "number" &&
+        Number.isFinite(el.ts) &&
+        typeof el.end_ts === "number" &&
+        Number.isFinite(el.end_ts)
+      ) {
+        let prefix = "";
+        const hasSpace = /\s/.test(pending);
+        if (hasSpace) {
+          const parts = pending.split(/\s+/);
+          if (afterWord && parts[0]) afterWord.text += parts[0];
+          if (afterWord) {
+            for (const mid of parts.slice(1, -1)) {
+              if (mid) words.push({ start: afterWord.end, end: afterWord.end, text: mid, separatorBefore: " ", ...speaker });
+            }
+          }
+          prefix = parts[parts.length - 1];
+        } else if (pending) {
+          if (afterWord) {
+            const open = TRAILING_OPEN_PUNCT.exec(pending);
+            const closing = open ? pending.slice(0, open.index) : pending;
+            if (closing) afterWord.text += closing;
+            prefix = open ? open[1] : "";
+          } else if (!seenElement) {
+            prefix = pending;
+          } else {
+            prefix = TRAILING_OPEN_PUNCT.exec(pending)?.[1] ?? "";
+          }
+        }
+        const separatorBefore = (hasSpace || spaceCarry) && words.length > startOfMonologue ? " " : undefined;
+        const start = Math.max(0, el.ts);
+        const word: TimedWord = {
+          start,
+          end: Math.max(el.end_ts, start),
+          text: prefix + el.value,
+          ...speaker,
+          ...(separatorBefore ? { separatorBefore } : {}),
+        };
+        words.push(word);
+        afterWord = word;
+        seenElement = true;
+        spaceCarry = false;
+        pending = "";
+        continue;
+      }
+      if (afterWord && pending) {
+        const closing = /\s/.test(pending) ? pending.split(/\s+/)[0] : pending.replace(TRAILING_OPEN_PUNCT, "");
+        if (closing) afterWord.text += closing;
+      }
+      spaceCarry = spaceCarry || /\s/.test(pending);
+      pending = "";
+      afterWord = undefined;
+      seenElement = true;
+    }
+    if (afterWord && pending) {
+      const tail = pending.replace(/\s+/g, "");
+      if (tail) afterWord.text += tail;
     }
   }
   return words;
