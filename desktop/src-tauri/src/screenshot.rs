@@ -1101,7 +1101,8 @@ async fn send_screenshot_form(
 }
 
 #[tauri::command]
-pub fn reveal_screenshot(path: String) -> Result<(), String> {
+#[cfg_attr(not(target_os = "linux"), allow(unused_variables))]
+pub fn reveal_screenshot(app: AppHandle, path: String) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     {
         std::process::Command::new("/usr/bin/open")
@@ -1117,7 +1118,11 @@ pub fn reveal_screenshot(path: String) -> Result<(), String> {
     }
     #[cfg(target_os = "linux")]
     {
-        linux::reveal_in_file_manager(std::path::Path::new(&path))
+        // The path comes from the webview, and the fallback hands its folder
+        // to `xdg-open`, which would open a URL or any folder: only a
+        // screenshot this app saved is revealed.
+        let file = linux::screenshot_to_reveal(&screenshots_dir(&app)?, &path)?;
+        linux::reveal_in_file_manager(&file)
     }
     #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
     {
