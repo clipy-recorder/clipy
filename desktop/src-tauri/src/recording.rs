@@ -896,8 +896,21 @@ impl RecordingController {
         }
         let capture_source = stamp_window_capture(capture_source, source.as_ref(), window_only);
 
+        // Linux waits on the X server here (up to a second for a minimised
+        // window to come back), so it runs off the async runtime.
+        #[cfg(target_os = "linux")]
+        let source_available = {
+            let source = source.clone();
+            tokio::task::spawn_blocking(move || {
+                crate::capture::platform::check_source_available(source.as_ref())
+            })
+            .await
+            .unwrap_or_else(|err| Err(anyhow!("source check task failed: {err}")))
+        };
+        #[cfg(target_os = "windows")]
+        let source_available = crate::capture::platform::check_source_available(source.as_ref());
         #[cfg(any(target_os = "windows", target_os = "linux"))]
-        if let Err(err) = crate::capture::platform::check_source_available(source.as_ref()) {
+        if let Err(err) = source_available {
             if mode != crate::types::RecordingMode::Local {
                 let (event, reason) = crate::telemetry::classify(&err, "capture_unavailable");
                 let error_name = crate::capture::failure::of(&err)
@@ -926,13 +939,20 @@ impl RecordingController {
             dir = crate::local::directory(app, &recording_id)?;
         }
         std::fs::create_dir_all(&dir).context("create recordings dir")?;
+        // Screen and microphone recordings are this user's alone. Many
+        // distributions make home folders traversable by other users, and
+        // folders are created 0755, so other accounts could read the takes.
+        #[cfg(target_os = "linux")]
+        if let Ok(app_data) = app.path().app_data_dir() {
+            restrict_recording_folders(&app_data, &dir);
+        }
         let file_path = if mode == crate::types::RecordingMode::Local {
             // The take's folder exists from here on. A start refused below
             // (no disk space, the previous take still processing) must not
             // leave it behind empty: the library never lists a folder with
             // no status, so nothing would ever clear it.
             let started = (|| {
-                #[cfg(target_os = "macos")]
+                #[cfg(unix)]
                 {
                     use std::os::unix::fs::PermissionsExt;
                     std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
@@ -1160,7 +1180,14 @@ impl RecordingController {
             // never outlive the recording.
             hide_region_highlight(app);
             if let Some(loopback) = active.win_loopback.take() {
-                if let Err(e) = loopback.stop() {
+                // Linux waits up to 500 ms for its reader thread.
+                #[cfg(target_os = "linux")]
+                let stopped = tokio::task::spawn_blocking(move || loopback.stop())
+                    .await
+                    .unwrap_or_else(|err| Err(anyhow!("loopback stop task failed: {err}")));
+                #[cfg(target_os = "windows")]
+                let stopped = loopback.stop();
+                if let Err(e) = stopped {
                     tracing::warn!("win loopback.stop failed: {e:#}");
                 }
             }
@@ -1739,6 +1766,9 @@ impl RecordingController {
                     let _ = tokio::task::spawn_blocking(move || mic.stop()).await;
                 }
                 if let Some(loopback) = active.win_loopback.take() {
+                    #[cfg(target_os = "linux")]
+                    let _ = tokio::task::spawn_blocking(move || loopback.stop()).await;
+                    #[cfg(target_os = "windows")]
                     let _ = loopback.stop();
                 }
             }
@@ -6726,7 +6756,14 @@ async fn start_capture<R: Runtime>(
     let mut mic_rx = mic_rx;
 
     let (loopback, loopback_rx) = if audio.include_system_audio {
-        match WinLoopbackCapturer::start() {
+        // Linux connects to the sound server here: off the async runtime.
+        #[cfg(target_os = "linux")]
+        let started = tokio::task::spawn_blocking(WinLoopbackCapturer::start)
+            .await
+            .unwrap_or_else(|err| Err(anyhow!("system audio start task failed: {err}")));
+        #[cfg(target_os = "windows")]
+        let started = WinLoopbackCapturer::start();
+        match started {
             Ok((l, rx)) => (Some(l), Some(rx)),
             Err(err) => {
                 tracing::warn!(
@@ -6783,6 +6820,12 @@ async fn start_capture<R: Runtime>(
     };
 
     let (shutdown_tx, mut shutdown_rx) = oneshot::channel::<()>();
+    // Linux: the pump says when the video source closed before Stop, and
+    // `stop_after_source_ended` ends the take the normal way.
+    #[cfg(target_os = "linux")]
+    let (source_ended_tx, source_ended_rx) = oneshot::channel::<()>();
+    #[cfg(target_os = "linux")]
+    let mut source_ended_tx = Some(source_ended_tx);
 
     let pump_file_path = file_path.to_path_buf();
     let pump_reduce_noise = audio.reduce_noise && mic_rx.is_some();
@@ -6831,7 +6874,7 @@ async fn start_capture<R: Runtime>(
         // streams and must each advance by their own sample count.
         let mut mic_lane = WinAudioLane::new("mic", LanePolicy::Continuous)
             .with_noise_suppression(pump_reduce_noise);
-        let mut loopback_lane = WinAudioLane::new("loopback", LanePolicy::Gapped);
+        let mut loopback_lane = WinAudioLane::new("loopback", LOOPBACK_LANE_POLICY);
         let mut mic_agc = WinMicAgc::new();
         // Raw loopback dump for diagnosis. Writes exactly what cpal hands us,
         // BEFORE any lane placement, mixing or limiting — so a distorted dump
@@ -6841,9 +6884,15 @@ async fn start_capture<R: Runtime>(
         //   ffplay -f f32le -ar 48000 -ch_layout stereo <file>
         let mut loopback_dump: Option<std::io::BufWriter<std::fs::File>> =
             std::env::var("CLIPY_DUMP_LOOPBACK").ok().and_then(|_| {
-                let path = std::env::temp_dir().join("clipy-loopback-raw.f32");
-                match std::fs::File::create(&path) {
-                    Ok(f) => {
+                #[cfg(target_os = "windows")]
+                let opened = {
+                    let path = std::env::temp_dir().join("clipy-loopback-raw.f32");
+                    std::fs::File::create(&path).map(|f| (f, path))
+                };
+                #[cfg(target_os = "linux")]
+                let opened = open_loopback_dump();
+                match opened {
+                    Ok((f, path)) => {
                         tracing::warn!(path = %path.display(), "dumping raw loopback PCM");
                         Some(std::io::BufWriter::new(f))
                     }
@@ -6935,6 +6984,9 @@ async fn start_capture<R: Runtime>(
         }
         pump_mic_activity.mark_pump_live();
 
+        // Only Linux keeps the pump running once video has ended.
+        #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
+        let mut video_open = true;
         loop {
             tokio::select! {
                 biased;
@@ -7098,7 +7150,7 @@ async fn start_capture<R: Runtime>(
                 //
                 // Audio is small, latency-sensitive and cannot be re-derived;
                 // video frames are large and already droppable. Audio first.
-                maybe_v = video_rx.recv() => {
+                maybe_v = video_rx.recv(), if video_open => {
                     match maybe_v {
                         Some(f) => {
                             // Drop frames captured while paused; every other
@@ -7114,6 +7166,20 @@ async fn start_capture<R: Runtime>(
                             }
                             video_frames += 1;
                         }
+                        // The source ended by itself (the screen share was
+                        // stopped from the desktop, the display or camera
+                        // went away), or Stop closed it first. Keep taking
+                        // audio and say so; the recorder stops the take
+                        // through its normal path, whose shutdown drains
+                        // and finalizes here.
+                        #[cfg(target_os = "linux")]
+                        None => {
+                            video_open = false;
+                            if let Some(tx) = source_ended_tx.take() {
+                                let _ = tx.send(());
+                            }
+                        }
+                        #[cfg(not(target_os = "linux"))]
                         None => break,
                     }
                 }
@@ -7331,6 +7397,20 @@ async fn start_capture<R: Runtime>(
             Some(upload.health.clone()),
         );
     }
+    #[cfg(target_os = "linux")]
+    {
+        let app = app.clone();
+        let recording_id = recording_id.clone();
+        let ended = screen.end_reason();
+        let camera = matches!(source, Some(CaptureSourceDto::Camera { .. }));
+        tokio::spawn(async move {
+            // Dropped unsent when the pump ends any other way.
+            if source_ended_rx.await.is_ok() {
+                let message = source_ended_message(ended.get(), camera);
+                stop_after_source_ended(&app, &recording_id, message).await;
+            }
+        });
+    }
     let active = ActiveRecording {
         recording_id: recording_id.clone(),
         file_path: file_path.to_path_buf(),
@@ -7457,6 +7537,105 @@ async fn start_capture<R: Runtime>(
         crate::commands::teardown_cursor_trail_overlay(app);
     }
     Ok(())
+}
+
+/// What to tell the user when a Linux take's source ended by itself: what
+/// the capture said, else the screen share (Wayland) or the camera.
+#[cfg(target_os = "linux")]
+fn source_ended_message(reported: Option<String>, camera: bool) -> String {
+    reported.unwrap_or_else(|| {
+        if camera {
+            crate::capture::linux::CAMERA_ENDED
+        } else {
+            crate::capture::linux::SCREEN_SHARE_ENDED
+        }
+        .to_string()
+    })
+}
+
+/// What `stop_after_source_ended` does for the take it was started for.
+#[cfg(target_os = "linux")]
+#[derive(Debug, PartialEq, Eq)]
+enum SourceEndedAction {
+    /// Still live: stop it.
+    Stop,
+    /// The phase flips to Recording just after `start_capture` returns;
+    /// a source that ended in that gap waits for it.
+    Wait,
+    /// Stopped, cancelled or replaced already: nothing to do, say nothing.
+    Ignore,
+}
+
+#[cfg(target_os = "linux")]
+fn source_ended_action(
+    phase: RecordingPhase,
+    state_id: Option<&str>,
+    active_id: Option<&str>,
+    take_id: &str,
+) -> SourceEndedAction {
+    if state_id != Some(take_id) || active_id != Some(take_id) {
+        return SourceEndedAction::Ignore;
+    }
+    match phase {
+        RecordingPhase::Recording | RecordingPhase::Paused => SourceEndedAction::Stop,
+        RecordingPhase::Countdown => SourceEndedAction::Wait,
+        _ => SourceEndedAction::Ignore,
+    }
+}
+
+/// A Linux take whose source ended by itself (the share stopped from GNOME's
+/// indicator, the display unplugged, the camera lost) is stopped through
+/// `RecordingController::stop`, as if the user pressed Stop, so the HUD,
+/// timer, audio and library all end with the video. The user is told why.
+#[cfg(target_os = "linux")]
+async fn stop_after_source_ended<R: Runtime>(
+    app: &AppHandle<R>,
+    recording_id: &RecordingId,
+    message: String,
+) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let Some(rec) = app.try_state::<RecordingController>() else {
+            return;
+        };
+        let state = rec.dto();
+        let active = rec.active_recording_id();
+        match source_ended_action(
+            state.phase,
+            state.recording_id.as_deref(),
+            active.as_deref(),
+            recording_id.as_str(),
+        ) {
+            SourceEndedAction::Ignore => return,
+            SourceEndedAction::Wait if Instant::now() < deadline => {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            SourceEndedAction::Wait => return,
+            SourceEndedAction::Stop => break,
+        }
+    }
+    tracing::warn!(recording_id = %recording_id, "the recorded source ended; stopping the take: {message}");
+    let _ = app.emit(
+        EVENT_RECORDING_AUDIO_WARNING,
+        serde_json::json!({ "message": message }),
+    );
+    {
+        use tauri_plugin_notification::NotificationExt;
+        let _ = app
+            .notification()
+            .builder()
+            .title(crate::edition::APP_NAME)
+            .body(&message)
+            .show();
+    }
+    let Some(rec) = app.try_state::<RecordingController>() else {
+        return;
+    };
+    if let Err(err) = rec.stop(app).await {
+        if !is_benign_stop_error(&err) {
+            tracing::error!("stopping a take whose source ended failed: {err:#}");
+        }
+    }
 }
 
 /// The captured area on the virtual desktop, in physical pixels. The
@@ -8002,6 +8181,17 @@ enum LanePolicy {
     /// genuine silence, and jitter can never overlap previously written audio.
     Gapped,
 }
+
+/// The system-audio lane. WASAPI loopback is `Gapped` (no packets while
+/// nothing plays). A PulseAudio/PipeWire monitor source streams continuously,
+/// silence included, at the sound card's clock, exactly like a microphone:
+/// as `Gapped` its slow drift against the wall clock was only ever corrected
+/// one way (a 50 ms jump when behind), so it ran ahead without bound or
+/// gained periodic gaps.
+#[cfg(target_os = "windows")]
+const LOOPBACK_LANE_POLICY: LanePolicy = LanePolicy::Gapped;
+#[cfg(target_os = "linux")]
+const LOOPBACK_LANE_POLICY: LanePolicy = LanePolicy::Continuous;
 
 /// 250ms at 48kHz. Comfortably larger than callback jitter (sub-millisecond to
 /// a few ms), small enough that a genuine dropout is corrected promptly.
@@ -11386,6 +11576,191 @@ mod still_screen_start_tests {
     }
 }
 
+/// Makes the folders holding a take owner-only (0700): the app's data
+/// folder and every folder from it down to `take_dir` (`recordings`, or
+/// `local-recordings` and the take's own folder). Logged, not fatal: the
+/// take itself is still worth recording.
+#[cfg(target_os = "linux")]
+fn restrict_recording_folders(app_data: &std::path::Path, take_dir: &std::path::Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let Ok(below) = take_dir.strip_prefix(app_data) else {
+        return;
+    };
+    let mut dir = app_data.to_path_buf();
+    let mut folders = vec![dir.clone()];
+    for part in below.components() {
+        dir.push(part);
+        folders.push(dir.clone());
+    }
+    for folder in folders {
+        let restricted = std::fs::metadata(&folder)
+            .is_ok_and(|m| m.permissions().mode() & 0o077 == 0);
+        if restricted {
+            continue;
+        }
+        if let Err(err) =
+            std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700))
+        {
+            tracing::warn!(folder = %folder.display(), "could not make a recordings folder private: {err}");
+        }
+    }
+}
+
+/// `CLIPY_DUMP_LOOPBACK`'s file on Linux: in the user's own runtime folder
+/// (falling back to the temp folder), with a fresh name, created exclusively
+/// (a planted file or symlink makes it fail rather than be followed) and
+/// readable by this user only.
+#[cfg(target_os = "linux")]
+fn open_loopback_dump() -> std::io::Result<(std::fs::File, std::path::PathBuf)> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let dir = std::env::var_os("XDG_RUNTIME_DIR")
+        .map(std::path::PathBuf::from)
+        .filter(|d| d.is_absolute() && d.is_dir())
+        .unwrap_or_else(std::env::temp_dir);
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let path = dir.join(format!(
+        "clipy-loopback-raw-{}-{stamp}.f32",
+        std::process::id()
+    ));
+    let file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&path)?;
+    Ok((file, path))
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod source_ended_tests {
+    use super::*;
+
+    #[test]
+    fn a_live_take_is_stopped_and_anything_else_left_alone() {
+        use RecordingPhase::*;
+        let id = "take-1";
+        let act = |phase, state: Option<&str>, active: Option<&str>| {
+            source_ended_action(phase, state, active, id)
+        };
+        assert_eq!(act(Recording, Some(id), Some(id)), SourceEndedAction::Stop);
+        assert_eq!(act(Paused, Some(id), Some(id)), SourceEndedAction::Stop);
+        // `start_capture` has not returned to flip the phase yet.
+        assert_eq!(act(Countdown, Some(id), Some(id)), SourceEndedAction::Wait);
+        // Stop already running (it closed the source), or done.
+        assert_eq!(act(Stopping, Some(id), None), SourceEndedAction::Ignore);
+        assert_eq!(act(Idle, None, None), SourceEndedAction::Ignore);
+        // Cancel took the take but has not reset the phase yet.
+        assert_eq!(act(Recording, Some(id), None), SourceEndedAction::Ignore);
+        // Another take since.
+        assert_eq!(
+            act(Recording, Some("take-2"), Some("take-2")),
+            SourceEndedAction::Ignore
+        );
+    }
+
+    #[test]
+    fn the_user_is_told_what_ended() {
+        use crate::capture::linux::{CAMERA_ENDED, DISPLAY_DISCONNECTED, SCREEN_SHARE_ENDED};
+        assert_eq!(source_ended_message(None, false), SCREEN_SHARE_ENDED);
+        assert_eq!(source_ended_message(None, true), CAMERA_ENDED);
+        assert_eq!(
+            source_ended_message(Some(DISPLAY_DISCONNECTED.into()), false),
+            DISPLAY_DISCONNECTED
+        );
+    }
+}
+
+/// How each audio lane places a device that runs a little fast or slow
+/// against the wall clock (every sound card does).
+#[cfg(all(test, any(target_os = "windows", target_os = "linux")))]
+mod lane_policy_tests {
+    use super::*;
+
+    /// Feeds 10 ms chunks whose wall-clock stamps run `ppm` slower (positive)
+    /// or faster than their sample count says, for `seconds`, and returns
+    /// how far the lane's cursor ended from the wall clock, in samples.
+    fn final_drift(policy: LanePolicy, ppm: f64, seconds: u32) -> i64 {
+        let mut lane = WinAudioLane::new("test", policy);
+        let chunk = (SAMPLE_RATE / 100) as usize;
+        let mut written = 0i64;
+        let mut cursor_end = 0i64;
+        for _ in 0..seconds * 100 {
+            let wall = (written as f64 * (1.0 + ppm / 1e6)).round() as i64;
+            let pos = lane.place(wall, chunk);
+            written += chunk as i64;
+            cursor_end = pos + chunk as i64;
+        }
+        let wall_end = (written as f64 * (1.0 + ppm / 1e6)).round() as i64;
+        cursor_end - wall_end
+    }
+
+    #[test]
+    fn a_continuous_lane_stays_within_its_resync_threshold_both_ways() {
+        // 0.1% clock error over ten minutes is 600 ms of drift.
+        for ppm in [1_000.0, -1_000.0] {
+            let drift = final_drift(LanePolicy::Continuous, ppm, 600);
+            assert!(
+                drift.abs() <= AUDIO_RESYNC_THRESHOLD_SAMPLES,
+                "{ppm} ppm drifted {drift} samples"
+            );
+        }
+    }
+
+    #[test]
+    fn a_gapped_lane_never_pulls_back_a_fast_device() {
+        // Why a continuous monitor source must not be `Gapped`: a device
+        // that runs fast is never corrected, so it ends up ahead of video.
+        let drift = final_drift(LanePolicy::Gapped, -1_000.0, 600);
+        assert!(drift > AUDIO_RESYNC_THRESHOLD_SAMPLES, "{drift}");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_system_audio_is_a_continuous_lane() {
+        assert!(LOOPBACK_LANE_POLICY == LanePolicy::Continuous);
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod private_folder_tests {
+    use std::os::unix::fs::PermissionsExt;
+
+    fn mode(path: &std::path::Path) -> u32 {
+        std::fs::metadata(path).unwrap().permissions().mode() & 0o777
+    }
+
+    #[test]
+    fn take_folders_and_their_parents_are_owner_only() {
+        let root = tempfile::tempdir().unwrap();
+        let app_data = root.path().join("app");
+        let take = app_data.join("local-recordings").join("take");
+        std::fs::create_dir_all(&take).unwrap();
+        for dir in [root.path(), &app_data, &take] {
+            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        super::restrict_recording_folders(&app_data, &take);
+        assert_eq!(mode(&app_data), 0o700);
+        assert_eq!(mode(&app_data.join("local-recordings")), 0o700);
+        assert_eq!(mode(&take), 0o700);
+        // Nothing above the app's folder is touched.
+        assert_eq!(mode(root.path()), 0o755);
+    }
+
+    #[test]
+    fn the_loopback_dump_is_private_and_never_reused() {
+        let (_file, path) = super::open_loopback_dump().unwrap();
+        assert_eq!(mode(&path), 0o600);
+        let reopened = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path);
+        assert!(reopened.is_err());
+        std::fs::remove_file(path).unwrap();
+    }
+}
+
 #[cfg(test)]
 mod take_folder_tests {
     use super::remove_take_folder_on_error;
@@ -11549,7 +11924,7 @@ mod linux_live_recording_tests {
         let mut mixer = WinLiveAudioMixer::new();
         let mut scaler = WinVideoScaler::new(width, height);
         let mut mic_lane = WinAudioLane::new("mic", LanePolicy::Continuous);
-        let mut loopback_lane = WinAudioLane::new("loopback", LanePolicy::Gapped);
+        let mut loopback_lane = WinAudioLane::new("loopback", LOOPBACK_LANE_POLICY);
         let mut agc = WinMicAgc::new();
         let mut mixed = 0u64;
         let (mut frames, mut mic_chunks, mut lb_chunks) = (0u64, 0u64, 0u64);
