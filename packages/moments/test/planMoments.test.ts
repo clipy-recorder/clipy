@@ -573,6 +573,74 @@ function pressesWithReleases<E extends { kind: string; key_code?: number | null;
 }
 
 describe("long typing sessions", () => {
+  function typingPairs(): LocalMomentInput["interactions"] {
+    const interactions: LocalMomentInput["interactions"] = [];
+    for (let i = 0; i < MAX_PLANNER_INTERACTIONS / 2; i++) {
+      interactions.push(
+        { kind: "key_down", time_ms: i * 125, key_code: 40 },
+        { kind: "key_up", time_ms: i * 125 + 60, key_code: 40 },
+      );
+    }
+    return interactions;
+  }
+
+  async function planFlares(interactions: LocalMomentInput["interactions"], durationMs: number) {
+    const { plan } = await planMoments({
+      schemaVersion: 2,
+      durationMs,
+      transcript: [],
+      interactions,
+      clickElements: [],
+      interactionSelection: "bounded sample; full stream retained locally",
+      capture: { x: 0, y: 0, width: 800, height: 600 },
+    });
+    return v2(plan).filter((moment) => moment.source === "flare");
+  }
+
+  it("keeps the pointer sample used for a flare frame when typing fills the event budget", async () => {
+    const gesture: LocalMomentInput["interactions"] = [
+      { kind: "key_down", time_ms: 500_200, key_code: 59 },
+      { kind: "move", time_ms: 500_500, x: 80, y: 60 },
+      { kind: "move", time_ms: 501_400, x: 120, y: 180 },
+      { kind: "move", time_ms: 501_650, x: 240, y: 300 },
+      { kind: "key_up", time_ms: 501_700, key_code: 59 },
+    ];
+    const interactions = [...typingPairs(), ...gesture];
+
+    const bounded = boundInteractions(interactions);
+    expect(interactions).toHaveLength(8_005);
+    expect(bounded.length).toBeLessThanOrEqual(MAX_PLANNER_INTERACTIONS);
+    expect(bounded.filter((e) => e.key_code === 59)).toEqual([gesture[0], gesture[4]]);
+
+    expect(await planFlares(interactions, 505_000)).toMatchObject([
+      { frame_at_ms: 501_580, x: 0.15, y: 0.3 },
+    ]);
+  });
+
+  it("keeps two separate flare positions and retains the chord that suppresses a third flare", async () => {
+    const interactions: LocalMomentInput["interactions"] = [
+      ...typingPairs(),
+      { kind: "move", time_ms: 500_100, x: 80, y: 60 }, // parked before the hold
+      { kind: "key_down", time_ms: 500_200, key_code: 59 },
+      { kind: "key_up", time_ms: 501_700, key_code: 59 },
+      { kind: "key_down", time_ms: 505_000, key_code: 62 },
+      { kind: "move", time_ms: 506_330, x: 560, y: 360 },
+      { kind: "move", time_ms: 506_430, x: 240, y: 300 },
+      { kind: "move", time_ms: 506_490, x: 320, y: 420 },
+      { kind: "key_up", time_ms: 506_500, key_code: 62 },
+      { kind: "key_down", time_ms: 510_000, key_code: 59 },
+      { kind: "key_down", time_ms: 511_200, key_code: 8 },
+      { kind: "key_up", time_ms: 511_300, key_code: 8 },
+      { kind: "move", time_ms: 511_350, x: 200, y: 120 },
+      { kind: "key_up", time_ms: 511_500, key_code: 59 },
+    ];
+
+    expect(await planFlares(interactions, 515_000)).toMatchObject([
+      { frame_at_ms: 501_580, x: 0.1, y: 0.1 },
+      { frame_at_ms: 506_380, x: 0.7, y: 0.6 },
+    ]);
+  });
+
   // 20 minutes of typing (8 keys a second) with Control holds, Ctrl+C chords
   // and pen sessions: the key events alone are far past the planner's limit.
   function typing(): LocalMomentInput["interactions"] {
@@ -675,6 +743,47 @@ describe("long typing sessions", () => {
       interactionSelection: "bounded sample; full stream retained locally",
     });
     expect(v2(plan).some((m) => m.source === "click")).toBe(true);
+  });
+});
+
+describe("pointer sampling around Control releases", () => {
+  it("keeps a shared pointer sample once and gives no reserve to a release before the first move", () => {
+    const edges: LocalMomentInput["interactions"] = [
+      { kind: "key_down", time_ms: 0, key_code: 59 },
+      { kind: "key_up", time_ms: 10, key_code: 59 },
+      { kind: "key_down", time_ms: 30, key_code: 59 },
+      { kind: "key_up", time_ms: 40, key_code: 59 },
+      { kind: "key_down", time_ms: 50, key_code: 62 },
+      { kind: "key_up", time_ms: 60, key_code: 62 },
+    ];
+    const parked = { kind: "move", time_ms: 20, x: 80, y: 60 } as const;
+    const later = { kind: "move", time_ms: 70, x: 120, y: 180 } as const;
+    const scrolls = Array.from({ length: 40 }, (_, i) => ({ kind: "scroll" as const, time_ms: 100 + i }));
+    const events = [...edges.slice(0, 2), parked, ...edges.slice(2), later, ...scrolls];
+
+    expect(boundInteractions(events, events.length)).toBe(events);
+    expect(boundInteractions(events, events.length + 1)).toBe(events);
+    const bounded = boundInteractions(events, 40);
+    expect(bounded).toHaveLength(40);
+    expect(bounded.filter((event) => event.kind === "move")).toEqual([parked]);
+    expect(bounded.filter((event) => event.kind.startsWith("key_"))).toEqual(edges);
+    const indices = bounded.map((event) => events.indexOf(event));
+    expect(indices).toEqual([...indices].sort((a, b) => a - b));
+
+    const withoutPriorMove = [...edges.slice(0, 2), parked, ...scrolls];
+    expect(boundInteractions(withoutPriorMove, 40).some((event) => event.kind === "move")).toBe(false);
+  });
+
+  it("gives a full budget to essential edges before reserving pointer samples", () => {
+    const events: LocalMomentInput["interactions"] = [
+      { kind: "move", time_ms: 0, x: 80, y: 60 },
+      { kind: "annotation", time_ms: 1, active: true },
+      { kind: "key_down", time_ms: 2, key_code: 59 },
+      { kind: "key_down", time_ms: 3, key_code: 8 },
+      { kind: "key_up", time_ms: 4, key_code: 8 },
+      { kind: "key_up", time_ms: 5, key_code: 59 },
+    ];
+    expect(boundInteractions(events, 5)).toEqual(events.slice(1));
   });
 });
 
