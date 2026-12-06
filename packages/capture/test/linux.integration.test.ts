@@ -131,9 +131,14 @@ describe.skipIf(!enabled)("Linux capture on a virtual display", () => {
     }
     if (driver) {
       const moves = result.interactions.filter((e) => e.kind === "move");
-      expect(moves.length).toBeGreaterThanOrEqual(5);
-      // No two consecutive moves at the same spot.
-      for (let i = 1; i < moves.length; i++) expect([moves[i].x, moves[i].y]).not.toEqual([moves[i - 1].x, moves[i - 1].y]);
+      const positions = moves.map(({ x, y }) => [x, y].join(","));
+      expect(new Set(positions).size).toBeGreaterThanOrEqual(5);
+      // A held position retains at most two polls, including its last observation.
+      for (let i = 2; i < positions.length; i++) {
+        expect(positions[i] === positions[i - 1] && positions[i] === positions[i - 2]).toBe(false);
+      }
+      expect(positions.slice(-2)).toEqual(["900,500", "900,500"]);
+      expect(moves.at(-1)!.time_ms).toBeGreaterThan(moves.at(-2)!.time_ms);
       const down = result.interactions.find((e) => e.kind === "down");
       const up = result.interactions.find((e) => e.kind === "up");
       expect(down).toMatchObject({ button: 1, x: 460, y: 290 });

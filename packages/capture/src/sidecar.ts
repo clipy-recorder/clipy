@@ -5,6 +5,7 @@
  * Each OS gets a tiny helper that uses only what ships with it, polls the
  * pointer every ~50 ms and prints one line per sample:
  *
+ *   GAP                                 pointer observation interrupted
  *   P <epoch ms> <x> <y> <buttons>     buttons: 1 left, 2 right, 4 middle
  *   S <json>                           the screens, once, at start
  *   E <message>                        the helper cannot work here
@@ -31,6 +32,8 @@ import type { InteractionEvent, Platform } from "./types.js";
 export const SAMPLE_INTERVAL_MS = 50;
 
 export interface PointerSample {
+  /** A pointer poll failed before this observation. */
+  afterGap?: boolean;
   /** Epoch ms. */
   t: number;
   x: number;
@@ -84,9 +87,9 @@ function segmentCap(seg: RecordedSegment): number {
  * where the previous one ended, and samples taken while paused are dropped.
  * `maxDurationMs`, when given, clamps every event to the video's length.
  *
- * - Times are ms from the first segment's start. A move is emitted only when
- *   the position changes; the position held when recording starts is emitted
- *   once at time 0.
+ * - Keep the first and last observed positions of each stationary run. Pauses
+ *   and failed polls separate runs, even when the position is unchanged. The
+ *   position held when recording starts is emitted once at time 0.
  * - A button that goes down during a segment emits `down`, and `up` when it is
  *   released. A button already held at the first start emits nothing until it
  *   is pressed again, so every `up` has its `down`. Once the last segment has
@@ -122,11 +125,22 @@ export function samplesToEventsInSegments(
   if (preStart) events.push({ kind: "move", time_ms: 0, x: preStart.x, y: preStart.y });
   const down = new Set<number>();
   let seg = 0;
+  let positionInterrupted = false;
+  // The segment end is already the first frame of the next segment, even if
+  // the first pointer sample after resuming arrives a little later.
+  const endObservation = (time: number) => {
+    if (last && !positionInterrupted) events.push({ kind: "pointer_gap", time_ms: time });
+    positionInterrupted = true;
+  };
+  let lastMoveTime = preStart ? 0 : undefined;
   let pausedButtons: number | undefined;
   for (; i < sorted.length; i++) {
     const s = sorted[i];
     // Skip past any segment (and the pause after it) this sample lands beyond.
-    while (seg < segments.length && segments[seg].endedAt !== undefined && s.t > segments[seg].endedAt!) seg++;
+    while (seg < segments.length && segments[seg].endedAt !== undefined && s.t > segments[seg].endedAt!) {
+      if (seg + 1 < segments.length) endObservation(clamp(Math.round(offsets[seg + 1])));
+      seg++;
+    }
     if (seg >= segments.length) break;
     if (s.t < segments[seg].startedAt) {
       pausedButtons = s.buttons;
@@ -137,7 +151,13 @@ export function samplesToEventsInSegments(
     // (after that segment's video ended) never spills into the next segment.
     const into = Math.min(s.t - segments[seg].startedAt, segmentCap(segments[seg]));
     const time = clamp(Math.round(offsets[seg] + into));
-    if (!last || last.x !== s.x || last.y !== s.y) {
+    if (s.afterGap) endObservation(time);
+    const next = sorted[i + 1];
+    const segmentEnd = segments[seg].endedAt;
+    const endsRun = !next || next.afterGap || (segmentEnd !== undefined && next.t > segmentEnd)
+      || next.x !== s.x || next.y !== s.y;
+    if (positionInterrupted || !last || last.x !== s.x || last.y !== s.y || (endsRun && time !== lastMoveTime)) {
+      lastMoveTime = time;
       events.push({ kind: "move", time_ms: time, x: s.x, y: s.y });
       last = { x: s.x, y: s.y };
     }
@@ -154,9 +174,11 @@ export function samplesToEventsInSegments(
         down.delete(button);
       }
     }
+    positionInterrupted = false;
     buttons = s.buttons;
     pausedButtons = undefined;
   }
+  if (seg + 1 < segments.length) endObservation(clamp(Math.round(offsets[seg + 1])));
   const lastSeg = segments[segments.length - 1];
   if (lastSeg.endedAt !== undefined && down.size > 0 && last) {
     const endTime = clamp(Math.round(offsets[segments.length - 1] + segmentCap(lastSeg)));
@@ -296,12 +318,17 @@ export function startPointerSampler(platform: Platform, opts: SamplerOptions = {
     c.once("exit", onExit);
     c.once("close", onClose);
     c.stderr?.on("data", onStderrData);
+    let afterGap = false;
     lines = createInterface({ input: c.stdout! });
     lines.on("line", (line) => {
       markReady();
       const sample = parseSampleLine(line);
-      if (sample) samples.push(sample);
-      else if (line.startsWith("S ")) screens = parseScreensLine(line);
+      if (line === "GAP") afterGap = true;
+      else if (sample) {
+        if (afterGap) sample.afterGap = true;
+        samples.push(sample);
+        afterGap = false;
+      } else if (line.startsWith("S ")) screens = parseScreensLine(line);
       else if (line.startsWith("E ")) errorLine ??= line.slice(2).trim();
     });
   });

@@ -347,7 +347,7 @@ The package produces:
 
 Fragmented MP4 helps preserve a playable recording if FFmpeg is interrupted unexpectedly.
 
-The package also collects pointer and interaction information where the operating system supports it. These events are returned through the `interactions` property of `CaptureResult`.
+The package also collects pointer and interaction information where the operating system supports it. These events are returned through the `interactions` property of `CaptureResult`. A stationary pointer run retains its first and last observed polls. A `pointer_gap` event marks a pause or interrupted observation. It carries a recording-relative `time_ms` and separates rests on either side of the interruption.
 
 ## Additional Exports
 
