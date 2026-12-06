@@ -36,7 +36,7 @@ export const TRANSCRIPTION_PRESETS = {
  * and custom.
  */
 export function presetProvider(preset: ModelPreset, apiKey?: string, model?: string, baseUrl?: string): ModelProvider {
-  const name = PRESET_NAMES[preset];
+  const name = Object.hasOwn(PRESET_NAMES, preset) ? PRESET_NAMES[preset] : undefined;
   if (!name) throw new ConfigError(`Unknown model provider "${String(preset)}". Use one of ${Object.keys(PRESET_NAMES).join(", ")}.`);
 
   const url = baseUrl?.trim() || (preset === "custom" ? undefined : PROVIDER_BASE_URLS[preset]);

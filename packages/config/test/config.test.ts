@@ -109,6 +109,17 @@ describe("presets", () => {
     expect(presetProvider("custom", undefined, "m", "http://box:8080/v1")).toEqual({ baseUrl: "http://box:8080/v1", model: "m" });
   });
 
+  it("ignores inherited Object.prototype properties in presetProvider", () => {
+    for (const preset of ["constructor", "toString", "__proto__"]) {
+      expect(errorOf(() => presetProvider(preset as ModelPreset, "k", "m", "https://example.com/v1")).message).toMatch(
+        new RegExp(`Unknown model provider "${preset}"`),
+      );
+      expect(errorOf(() => presetProvider(preset as ModelPreset)).message).toMatch(
+        new RegExp(`Unknown model provider "${preset}"`),
+      );
+    }
+  });
+
   it("reports a missing Ollama model from the file with the file's path", () => {
     writeConfig({ model: { preset: "ollama" } });
     const error = errorOf(() => loadConfig(env));
