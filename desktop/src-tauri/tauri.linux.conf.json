@@ -67,6 +67,7 @@
           "libswscale.so.7()(64bit)",
           "xdg-utils"
         ],
+        "recommends": ["gstreamer1-plugin-libav", "gstreamer1-plugins-good"],
         "desktopTemplate": "linux/clipy-local.desktop",
         "files": {
           "/usr/share/mime/packages/clipy-local.xml": "linux/clipy-local-mime.xml",

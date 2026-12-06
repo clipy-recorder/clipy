@@ -10,8 +10,13 @@
 //! - it listens on 127.0.0.1 only, on a port the system picks;
 //! - every path starts with a random 256-bit token made at start, so another
 //!   local user who finds the port cannot guess a URL;
-//! - it answers GET and HEAD for regular files inside `local-recordings`
-//!   (the asset scope), resolved with symlinks followed, and nothing else;
+//! - it answers GET and HEAD for media files (MP4, M4A, JPEG) inside
+//!   `local-recordings` (the asset scope), resolved with symlinks followed,
+//!   and nothing else: no transcripts, no metadata;
+//! - it only answers requests whose `Host` is its own loopback address, so a
+//!   web page that rebinds a domain name to 127.0.0.1 gets nothing;
+//! - it holds at most [`MAX_CONNECTIONS`] connections and drops one that has
+//!   not sent its headers within [`HEADER_TIMEOUT`];
 //! - it honours `Range`, which the player needs to seek and to read an MP4
 //!   whose index is at the end.
 
@@ -21,6 +26,13 @@ use anyhow::{Context, Result};
 use tauri::{AppHandle, Manager, Runtime};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncSeekExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
+
+/// The player opens a few connections per take (one per range); this leaves
+/// plenty of room while keeping a misbehaving local client from using up
+/// the app's file descriptors.
+const MAX_CONNECTIONS: usize = 32;
+/// How long a connection may take to send its request headers.
+const HEADER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
 struct Server {
     port: u16,
@@ -65,15 +77,32 @@ async fn start<R: Runtime>(app: &AppHandle<R>) -> Result<Server> {
     let token = random_token();
     let accept_root = root.clone();
     let accept_token = token.clone();
+    let slots = std::sync::Arc::new(tokio::sync::Semaphore::new(MAX_CONNECTIONS));
     tauri::async_runtime::spawn(async move {
+        let mut backoff = std::time::Duration::from_millis(50);
         loop {
-            let Ok((stream, _)) = listener.accept().await else {
-                continue;
+            let Ok(permit) = std::sync::Arc::clone(&slots).acquire_owned().await else {
+                return;
+            };
+            let stream = match listener.accept().await {
+                Ok((stream, _)) => {
+                    backoff = std::time::Duration::from_millis(50);
+                    stream
+                }
+                Err(err) => {
+                    // EMFILE and friends leave the socket readable, so
+                    // retrying at once would spin; wait, longer each time.
+                    tracing::warn!("media server accept failed: {err}");
+                    tokio::time::sleep(backoff).await;
+                    backoff = (backoff * 2).min(std::time::Duration::from_secs(2));
+                    continue;
+                }
             };
             let root = accept_root.clone();
             let token = accept_token.clone();
             tauri::async_runtime::spawn(async move {
-                if let Err(err) = serve(stream, &root, &token).await {
+                let _permit = permit;
+                if let Err(err) = serve(stream, &root, &token, port).await {
                     tracing::debug!("media request: {err:#}");
                 }
             });
@@ -91,26 +120,40 @@ fn random_token() -> String {
 }
 
 /// One request per connection: the player opens a new one for every range.
-async fn serve(stream: TcpStream, root: &Path, token: &str) -> Result<()> {
+async fn serve(stream: TcpStream, root: &Path, token: &str, port: u16) -> Result<()> {
     let (read, mut write) = stream.into_split();
     let mut reader = BufReader::new(read).take(16 * 1024);
-    let mut request_line = String::new();
-    reader.read_line(&mut request_line).await?;
-    let mut range = None;
-    loop {
-        let mut line = String::new();
-        if reader.read_line(&mut line).await? == 0 || line.trim().is_empty() {
-            break;
-        }
-        if let Some((name, value)) = line.split_once(':') {
-            if name.trim().eq_ignore_ascii_case("range") {
-                range = Some(value.trim().to_string());
+    let head = tokio::time::timeout(HEADER_TIMEOUT, async {
+        let mut request_line = String::new();
+        reader.read_line(&mut request_line).await?;
+        let (mut range, mut host) = (None, None);
+        loop {
+            let mut line = String::new();
+            if reader.read_line(&mut line).await? == 0 || line.trim().is_empty() {
+                break;
+            }
+            if let Some((name, value)) = line.split_once(':') {
+                let name = name.trim();
+                if name.eq_ignore_ascii_case("range") {
+                    range = Some(value.trim().to_string());
+                } else if name.eq_ignore_ascii_case("host") {
+                    host = Some(value.trim().to_string());
+                }
             }
         }
-    }
+        anyhow::Ok((request_line, range, host))
+    })
+    .await;
+    let Ok(head) = head else {
+        return respond_status(&mut write, "408 Request Timeout").await;
+    };
+    let (request_line, range, host) = head?;
 
     let mut parts = request_line.split_whitespace();
     let (method, target) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
+    if !host_is_loopback(host.as_deref(), port) {
+        return respond_status(&mut write, "421 Misdirected Request").await;
+    }
     if method != "GET" && method != "HEAD" {
         return respond_status(&mut write, "405 Method Not Allowed").await;
     }
@@ -131,7 +174,7 @@ async fn serve(stream: TcpStream, root: &Path, token: &str) -> Result<()> {
     };
     let length = if size == 0 { 0 } else { end - start + 1 };
     let mut header = format!(
-        "HTTP/1.1 {status}\r\nContent-Type: {}\r\nContent-Length: {length}\r\nAccept-Ranges: bytes\r\nCache-Control: no-store\r\nConnection: close\r\n",
+        "HTTP/1.1 {status}\r\nContent-Type: {}\r\nContent-Length: {length}\r\nAccept-Ranges: bytes\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n",
         content_type(&file)
     );
     if status.starts_with("206") {
@@ -152,14 +195,37 @@ async fn respond_status(write: &mut tokio::net::tcp::OwnedWriteHalf, status: &st
     Ok(write.write_all(response.as_bytes()).await?)
 }
 
+/// Whether `Host` names this server: `127.0.0.1:<port>` (or `localhost`),
+/// as the URLs [`local_media_url`] hands out do.
+fn host_is_loopback(host: Option<&str>, port: u16) -> bool {
+    let Some(host) = host else {
+        return false;
+    };
+    let host = host.to_ascii_lowercase();
+    let port = port.to_string();
+    ["127.0.0.1", "localhost"].iter().any(|name| {
+        host.strip_prefix(name).and_then(|r| r.strip_prefix(':')) == Some(port.as_str())
+    })
+}
+
+/// Compares in time that does not depend on where the inputs differ.
+fn same_token(given: &str, token: &str) -> bool {
+    given.len() == token.len()
+        && given
+            .bytes()
+            .zip(token.bytes())
+            .fold(0u8, |acc, (a, b)| acc | (a ^ b))
+            == 0
+}
+
 /// The file `target` names, when it carries the token and resolves, symlinks
-/// followed, to a regular file inside `root`.
+/// followed, to a media file inside `root`.
 fn resolve(root: &Path, token: &str, target: &str) -> Option<PathBuf> {
     let path = target.split(['?', '#']).next()?;
-    let rest = path
-        .strip_prefix('/')?
-        .strip_prefix(token)?
-        .strip_prefix('/')?;
+    let (given, rest) = path.strip_prefix('/')?.split_once('/')?;
+    if !same_token(given, token) {
+        return None;
+    }
     let mut relative = PathBuf::new();
     for segment in rest.split('/') {
         let segment = decode_segment(segment)?;
@@ -171,7 +237,8 @@ fn resolve(root: &Path, token: &str, target: &str) -> Option<PathBuf> {
         }
     }
     let file = std::fs::canonicalize(root.join(relative)).ok()?;
-    (file.starts_with(root) && file.is_file()).then_some(file)
+    let media = content_type(&file) != "application/octet-stream";
+    (media && file.starts_with(root) && file.is_file()).then_some(file)
 }
 
 /// `bytes=start-end`, `bytes=start-` or `bytes=-suffix`, clamped to the file;
@@ -263,6 +330,17 @@ mod tests {
     }
 
     #[test]
+    fn only_its_own_loopback_host_is_answered() {
+        assert!(host_is_loopback(Some("127.0.0.1:4242"), 4242));
+        assert!(host_is_loopback(Some("localhost:4242"), 4242));
+        assert!(!host_is_loopback(Some("127.0.0.1:4243"), 4242));
+        assert!(!host_is_loopback(Some("127.0.0.1"), 4242));
+        assert!(!host_is_loopback(Some("evil.example:4242"), 4242));
+        assert!(!host_is_loopback(Some("127.0.0.1.evil.example:4242"), 4242));
+        assert!(!host_is_loopback(None, 4242));
+    }
+
+    #[test]
     fn only_files_inside_the_root_with_the_token_resolve() {
         let base = std::env::temp_dir().join(format!("clipy-media-{}", random_token()));
         let root = base.join("local-recordings");
@@ -286,6 +364,12 @@ mod tests {
             None
         );
         assert_eq!(resolve(&root, "tok", "/tok/take%20one"), None);
+        std::fs::write(take.join("transcript.json"), b"{}").unwrap();
+        assert_eq!(
+            resolve(&root, "tok", "/tok/take%20one/transcript.json"),
+            None
+        );
+        assert_eq!(resolve(&root, "to", &url_path), None);
         #[cfg(unix)]
         {
             std::os::unix::fs::symlink(base.join("secret.txt"), take.join("link.mp4")).unwrap();

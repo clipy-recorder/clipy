@@ -58,6 +58,8 @@ def call(cmd, **args):
 def source_from(args, sources):
     if args.window:
         return {"type": "window", "id": int(args.window, 0)}
+    if not sources["displays"]:
+        sys.exit("the bridge lists no displays to record")
     display = sources["displays"][0]
     if args.area:
         x, y, w, h = (float(v) for v in args.area.split(","))
@@ -91,6 +93,9 @@ def main():
     time.sleep(args.seconds / 2)
     stopped = call("stop")
     print(f"stop: {stopped['status']}: {stopped.get('message', '')}")
+    if stopped.get("timedOut") or stopped["status"] != "ready":
+        sys.exit(f"the take did not finish: {stopped['status']}"
+                 + (" (timed out)" if stopped.get("timedOut") else ""))
 
     arec = stopped["arecPath"]
     video = os.path.join(stopped["directory"], "recording.mp4")
@@ -103,6 +108,14 @@ def main():
              "stream=codec_name,width,height,avg_frame_rate:format=duration", "-of", "compact", video],
             check=True,
         )
+        duration = float(subprocess.run(
+            ["ffprobe", "-v", "error", "-show_entries", "format=duration",
+             "-of", "default=noprint_wrappers=1:nokey=1", video],
+            check=True, capture_output=True, text=True,
+        ).stdout.strip() or 0)
+        # Countdown and stop latency make it a little off; 0 or half is wrong.
+        if not args.seconds * 0.5 <= duration <= args.seconds + 10:
+            sys.exit(f"recording.mp4 lasts {duration:.2f}s, expected about {args.seconds}s")
     validator = os.path.join(SCRIPTS, "vendor", "arec", "bin", "arec-validate.mjs")
     if shutil.which("node"):
         subprocess.run(["node", validator, "--strict", arec], check=True)

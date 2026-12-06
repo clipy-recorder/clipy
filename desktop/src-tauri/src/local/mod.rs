@@ -1262,6 +1262,21 @@ fn process<R: Runtime>(
     status(app, dir, "transcribing", &edition::transcribing_message(app))?;
     #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
     let video = dir.join("recording.mp4");
+    // The encoder writes the real length into `mvhd` when it finishes
+    // cleanly; a take it never finished (a crash, a flush error) or that an
+    // older build wrote still says 0, and GStreamer, the Linux library's
+    // player, then shows a few seconds and a seek bar to match.
+    #[cfg(target_os = "linux")]
+    if let Some(duration_ms) = std::fs::read(dir.join("metadata.json"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        .and_then(|m| m["duration_ms"].as_u64())
+        .filter(|&ms| ms > 0)
+    {
+        if crate::mp4_boxes::fill_movie_duration_in(&video, duration_ms) {
+            tracing::info!(duration_ms, "filled a take's movie duration from its metadata");
+        }
+    }
     #[cfg(target_os = "macos")]
     if own_used {
         own_key::transcribe(

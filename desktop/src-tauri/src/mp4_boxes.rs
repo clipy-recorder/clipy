@@ -14,7 +14,9 @@
 //! as "keep it", so a damaged take that may still hold video is never
 //! deleted. The server applies the same rule at `/finalize`.
 
-use std::io::{self, Read, Seek, SeekFrom, Write};
+#[cfg(any(target_os = "linux", test))]
+use std::io::Write;
+use std::io::{self, Read, Seek, SeekFrom};
 use std::path::Path;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -122,6 +124,48 @@ pub fn set_movie_duration<F: Read + Write + Seek>(
     len: u64,
     duration_ms: u64,
 ) -> io::Result<bool> {
+    movie_duration(file, len, duration_ms, false)
+}
+
+/// [`set_movie_duration`], but only when `mvhd` still says 0: for takes whose
+/// encoder never finished cleanly (a crash, a flush error) or that an older
+/// build wrote. `Ok(false)` when there was nothing to fill.
+#[cfg(any(target_os = "linux", test))]
+pub fn fill_movie_duration<F: Read + Write + Seek>(
+    file: &mut F,
+    len: u64,
+    duration_ms: u64,
+) -> io::Result<bool> {
+    movie_duration(file, len, duration_ms, true)
+}
+
+/// [`fill_movie_duration`] on a file, best effort.
+#[cfg(target_os = "linux")]
+pub fn fill_movie_duration_in(path: &Path, duration_ms: u64) -> bool {
+    let result = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(path)
+        .and_then(|mut file| {
+            let len = file.metadata()?.len();
+            fill_movie_duration(&mut file, len, duration_ms)
+        });
+    match result {
+        Ok(filled) => filled,
+        Err(err) => {
+            tracing::debug!(path = %path.display(), "mvhd duration not filled: {err}");
+            false
+        }
+    }
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn movie_duration<F: Read + Write + Seek>(
+    file: &mut F,
+    len: u64,
+    duration_ms: u64,
+    only_if_zero: bool,
+) -> io::Result<bool> {
     let mut offset = 0u64;
     // `ftyp`, then `moov`: a recording has a handful of boxes before it.
     for _ in 0..8 {
@@ -136,7 +180,12 @@ pub fn set_movie_duration<F: Read + Write + Seek>(
                     return Ok(false);
                 };
                 if &child_header.kind == b"mvhd" {
-                    return write_mvhd_duration(file, child + child_header.len, duration_ms);
+                    return write_mvhd_duration(
+                        file,
+                        child + child_header.len,
+                        duration_ms,
+                        only_if_zero,
+                    );
                 }
                 child += child_size;
             }
@@ -185,6 +234,7 @@ fn write_mvhd_duration<F: Read + Write + Seek>(
     file: &mut F,
     payload: u64,
     duration_ms: u64,
+    only_if_zero: bool,
 ) -> io::Result<bool> {
     file.seek(SeekFrom::Start(payload))?;
     let mut version = [0u8; 4];
@@ -204,6 +254,16 @@ fn write_mvhd_duration<F: Read + Write + Seek>(
         return Ok(false);
     }
     let duration = duration_ms.saturating_mul(timescale) / 1000;
+    if only_if_zero {
+        let at = file.stream_position()?;
+        let mut current = [0u8; 8];
+        let width = if version[0] == 0 { 4 } else { 8 };
+        file.read_exact(&mut current[..width])?;
+        if current[..width].iter().any(|&b| b != 0) {
+            return Ok(false);
+        }
+        file.seek(SeekFrom::Start(at))?;
+    }
     if version[0] == 0 {
         let Ok(duration) = u32::try_from(duration) else {
             return Ok(false);
@@ -363,6 +423,20 @@ mod tests {
         assert_eq!(after[at..at + 4], 288_074u32.to_be_bytes());
         let mut changed = (0..after.len()).filter(|&i| after[i] != before[i]);
         assert!(changed.all(|i| (at..at + 4).contains(&i)));
+    }
+
+    #[test]
+    fn fill_only_writes_a_zero_duration() {
+        let moov = container(b"moov", &[mvhd_v0(1000, 0), boxed(b"trak", 64)]);
+        let mut bytes = boxed(b"ftyp", 20);
+        bytes.extend(&moov);
+        let len = bytes.len() as u64;
+        let at = 28 + 8 + 8 + 16;
+        let mut file = Cursor::new(bytes);
+        assert!(fill_movie_duration(&mut file, len, 5_000).unwrap());
+        assert_eq!(file.get_ref()[at..at + 4], 5_000u32.to_be_bytes());
+        assert!(!fill_movie_duration(&mut file, len, 9_000).unwrap());
+        assert_eq!(file.get_ref()[at..at + 4], 5_000u32.to_be_bytes());
     }
 
     #[test]

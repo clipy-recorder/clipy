@@ -481,7 +481,9 @@ function RecordingDetail({ row, onChanged }: { row: LocalLibraryRowDto; onChange
   const tLocal = useTranslations("desktop.local");
   const format = useFormatter();
   const { recording, missing } = useRecording(row);
-  const videoSrc = useRecordingVideoSrc(recording?.videoPath);
+  // The take's folder can be selected before its MP4 exists (while it is
+  // recording): ask again once the library sees the file, or it changes.
+  const videoSrc = useRecordingVideoSrc(row.videoPath ? recording?.videoPath : null, row.updatedAtMs);
   const status = statusOf(row);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const [position, setPosition] = useState(0);

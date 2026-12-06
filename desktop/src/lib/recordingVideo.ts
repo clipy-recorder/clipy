@@ -8,10 +8,19 @@ import { isLinux } from "./platform";
  * on loopback (src-tauri/src/local_media.rs); elsewhere the asset URL plays
  * directly.
  */
-export function useRecordingVideoSrc(path: string | null | undefined): string | undefined {
+export function useRecordingVideoSrc(
+  path: string | null | undefined,
+  /**
+   * Changes when the file may have appeared or changed (a take's
+   * `updatedAtMs`). On Linux a failed lookup (the MP4 not written yet) is
+   * retried when it changes; elsewhere it is ignored.
+   */
+  retryKey?: unknown,
+): string | undefined {
   const [linuxSrc, setLinuxSrc] = useState<{ path: string; url: string } | null>(null);
+  const resolved = linuxSrc?.path === path;
   useEffect(() => {
-    if (!isLinux || !path) return;
+    if (!isLinux || !path || resolved) return;
     let current = true;
     invoke<string>("local_media_url", { path })
       .then((url) => {
@@ -21,7 +30,7 @@ export function useRecordingVideoSrc(path: string | null | undefined): string | 
     return () => {
       current = false;
     };
-  }, [path]);
+  }, [path, resolved, retryKey]);
   if (!path) return undefined;
   if (!isLinux) return convertFileSrc(path);
   return linuxSrc?.path === path ? linuxSrc.url : undefined;
