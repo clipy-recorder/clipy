@@ -346,6 +346,19 @@ jobs:
           if (-not $line) { throw "stage-sherpa-onnx.mjs did not print SHERPA_ONNX_ARCHIVE_DIR" }
           $line | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
+      # Windows keeps the display language and the regional format apart. Run
+      # the tests with German formats under the runner's English display, so
+      # a model chosen by the format instead of the language fails
+      # (local::tests::system_language_follows_the_display_language_...).
+      - name: Use German regional formats with an English display
+        shell: powershell
+        run: |
+          Set-Culture de-DE
+          $format = powershell -NoProfile -Command '(Get-Culture).Name'
+          $display = powershell -NoProfile -Command '(Get-UICulture).Name'
+          "Regional format: $format, display language: $display"
+          if ($format -ne 'de-DE') { throw "The regional format is $format, not de-DE" }
+
       - name: Rust tests
         working-directory: desktop/src-tauri
         run: |
