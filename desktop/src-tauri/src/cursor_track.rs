@@ -433,6 +433,39 @@ pub fn content_placement_in_output(
     })
 }
 
+/// Where a capture's rectangle is on the screen now (its top-left, in the
+/// cursor's coordinates). Written by the capture thread when its display
+/// moves (Linux X11), read by the cursor sampler.
+pub type SharedCaptureOrigin = Arc<Mutex<(f64, f64)>>;
+
+/// What the sampler needs to follow a display or region take whose display
+/// moves: the take's viewport, where its rectangle was at the start, and
+/// where it is now.
+#[derive(Clone)]
+pub struct CaptureOriginConfig {
+    pub initial: CaptureViewport,
+    pub start: (f64, f64),
+    pub origin: SharedCaptureOrigin,
+}
+
+/// The take's viewport once its rectangle has moved from `start` to `now`:
+/// shifted by the move, the same size (a display or region take keeps its
+/// size and reads black where its display no longer reaches).
+pub fn shifted_capture_viewport(
+    initial: CaptureViewport,
+    start: (f64, f64),
+    now: (f64, f64),
+) -> CaptureViewport {
+    let (dx, dy) = (now.0 - start.0, now.1 - start.1);
+    CaptureViewport {
+        x: initial.x + dx,
+        y: initial.y + dy,
+        screen_x: initial.screen_x.map(|x| x + dx),
+        screen_y: initial.screen_y.map(|y| y + dy),
+        ..initial
+    }
+}
+
 /// What the sampler needs to follow a window-only recording.
 #[derive(Clone)]
 pub struct CaptureTimelineConfig {
@@ -543,7 +576,7 @@ impl CursorTracker {
     // paused-aware variant.
     #[allow(dead_code)]
     pub fn start() -> Self {
-        Self::start_inner(None, None)
+        Self::start_inner(None, None, None)
     }
 
     /// Pause-aware variant: while the shared PauseState is
@@ -552,7 +585,7 @@ impl CursorTracker {
     /// (which excludes paused time via the pump's anchor shift).
     #[allow(dead_code)]
     pub fn start_paused_aware(pause: Arc<crate::recording::PauseState>) -> Self {
-        Self::start_inner(Some(pause), None)
+        Self::start_inner(Some(pause), None, None)
     }
 
     /// Window-only recordings follow their window, so the viewport is
@@ -561,12 +594,24 @@ impl CursorTracker {
         pause: Arc<crate::recording::PauseState>,
         capture: Option<CaptureTimelineConfig>,
     ) -> Self {
-        Self::start_inner(Some(pause), capture)
+        Self::start_inner(Some(pause), capture, None)
+    }
+
+    /// A Linux display or region take: its rectangle moves with its display
+    /// when the screen layout changes, so the viewport follows the origin
+    /// the capture thread publishes and lands in `capture_timeline`.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    pub fn start_paused_aware_following_origin(
+        pause: Arc<crate::recording::PauseState>,
+        follow: CaptureOriginConfig,
+    ) -> Self {
+        Self::start_inner(Some(pause), None, Some(follow))
     }
 
     fn start_inner(
         pause: Option<Arc<crate::recording::PauseState>>,
         capture: Option<CaptureTimelineConfig>,
+        follow: Option<CaptureOriginConfig>,
     ) -> Self {
         let events = Arc::new(Mutex::new(CursorEventBuffer::new()));
         let capture_timeline = Arc::new(Mutex::new(CaptureTimelineBuffer::new(
@@ -594,6 +639,7 @@ impl CursorTracker {
                     started_at,
                     pause,
                     capture,
+                    follow,
                 )
             })
             .expect("spawn cursor-track thread");
@@ -757,9 +803,13 @@ fn poll_loop(
     origin: Instant,
     pause: Option<Arc<crate::recording::PauseState>>,
     capture: Option<CaptureTimelineConfig>,
+    follow: Option<CaptureOriginConfig>,
 ) {
     #[cfg(not(target_os = "macos"))]
     let _ = &click_elements;
+    // Only Linux captures publish a moving origin.
+    #[cfg(not(target_os = "linux"))]
+    let _ = &follow;
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     let Some(device) = DeviceState::checked_new() else {
         return;
@@ -783,6 +833,11 @@ fn poll_loop(
     let mut linux_capture_sampler = capture.map(|capture| {
         let previous = capture.initial;
         (capture, previous, Instant::now())
+    });
+    #[cfg(target_os = "linux")]
+    let mut linux_origin_sampler = follow.map(|follow| {
+        let previous = follow.initial;
+        (follow, previous, Instant::now())
     });
     let mut last_pos: Option<(i32, i32)> = None;
     // Tracking 5 buttons is enough for left/right/middle + back/forward
@@ -917,6 +972,32 @@ fn poll_loop(
                                 });
                                 *previous = next;
                             }
+                        }
+                    }
+                }
+                if let Some((follow, previous, last_poll)) = linux_origin_sampler.as_mut() {
+                    if last_poll.elapsed() >= CAPTURE_VIEWPORT_POLL_PERIOD {
+                        *last_poll = Instant::now();
+                        let next = shifted_capture_viewport(
+                            follow.initial,
+                            follow.start,
+                            *follow.origin.lock(),
+                        );
+                        if capture_viewport_changed(*previous, next) {
+                            let mut timeline = capture_timeline.lock();
+                            // The take's own viewport until the move, as a
+                            // window take's timeline starts.
+                            if timeline.samples.is_empty() {
+                                timeline.push(CaptureViewportSample {
+                                    time_ms: 0.0,
+                                    viewport: follow.initial,
+                                });
+                            }
+                            timeline.push(CaptureViewportSample {
+                                time_ms: now_ms,
+                                viewport: next,
+                            });
+                            *previous = next;
                         }
                     }
                 }
@@ -3697,6 +3778,60 @@ mod tests {
             screen_width: Some(1_512.0),
             screen_height: Some(982.0),
         }
+    }
+
+    #[test]
+    fn a_moved_capture_maps_the_same_point_to_the_same_pixel() {
+        let initial = window_baseline();
+        // The display moved 1920 right and 30 down (a monitor added on its
+        // left): the viewport moves with it and keeps its size.
+        let moved = shifted_capture_viewport(initial, (100.0, 50.0), (2020.0, 80.0));
+        assert_eq!((moved.x, moved.y), (2020.0, 80.0));
+        assert_eq!((moved.screen_x, moved.screen_y), (Some(1920.0), Some(30.0)));
+        assert_eq!((moved.width, moved.height), (initial.width, initial.height));
+        assert_eq!(
+            to_output(moved, 2020.0 + 400.0, 80.0 + 300.0),
+            to_output(initial, 100.0 + 400.0, 50.0 + 300.0)
+        );
+        // Not moved: unchanged.
+        let still = shifted_capture_viewport(initial, (100.0, 50.0), (100.0, 50.0));
+        assert!(!capture_viewport_changed(initial, still));
+    }
+
+    /// The tracker of a Linux display take writes a `capture_timeline`
+    /// once the capture publishes a moved origin, and none while it stays.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_tracker_follows_a_published_capture_origin() {
+        // A tracker subscribes to the shared Linux input monitor; wait out
+        // the live tests that check what that monitor selects.
+        let _live = crate::cursor_track::linux_input::live_x11_test_lock();
+        let initial = window_baseline();
+        let origin: SharedCaptureOrigin = Arc::new(Mutex::new((100.0, 50.0)));
+        let follow = |origin: &SharedCaptureOrigin| CaptureOriginConfig {
+            initial,
+            start: (100.0, 50.0),
+            origin: Arc::clone(origin),
+        };
+        let still = CursorTracker::start_paused_aware_following_origin(
+            crate::recording::PauseState::new(),
+            follow(&origin),
+        );
+        std::thread::sleep(CAPTURE_VIEWPORT_POLL_PERIOD * 2);
+        assert!(still.stop().capture_timeline.is_empty());
+
+        let tracker = CursorTracker::start_paused_aware_following_origin(
+            crate::recording::PauseState::new(),
+            follow(&origin),
+        );
+        *origin.lock() = (2020.0, 50.0);
+        std::thread::sleep(CAPTURE_VIEWPORT_POLL_PERIOD * 3);
+        let timeline = tracker.stop().capture_timeline;
+        assert_eq!(timeline.len(), 2, "{timeline:?}");
+        assert_eq!(timeline[0].time_ms, 0.0);
+        assert_eq!(timeline[0].viewport.x, 100.0);
+        assert_eq!(timeline[1].viewport.x, 2020.0);
+        assert_eq!(timeline[1].viewport.screen_x, Some(1920.0));
     }
 
     /// The consumers' mapping (`screen_charm_event_xy`, the server's

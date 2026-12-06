@@ -527,6 +527,7 @@ impl EndReason {
 pub struct ScreenCapturer {
     stop: Option<Box<dyn FnOnce() + Send>>,
     ended: EndReason,
+    origin: Option<crate::cursor_track::SharedCaptureOrigin>,
 }
 
 impl ScreenCapturer {
@@ -536,12 +537,20 @@ impl ScreenCapturer {
         Self {
             stop: Some(stop),
             ended: EndReason::default(),
+            origin: None,
         }
     }
 
     /// Where this capture says why it ended by itself, if it does.
     pub fn end_reason(&self) -> EndReason {
         self.ended.clone()
+    }
+
+    /// Where an X11 display or region take's rectangle is on the root now
+    /// (its top-left), updated when its display moves; `None` for windows,
+    /// cameras and Wayland. The cursor tracker follows it.
+    pub fn capture_origin(&self) -> Option<crate::cursor_track::SharedCaptureOrigin> {
+        self.origin.clone()
     }
 
     pub async fn list_sources() -> Result<CaptureSourcesDto> {
@@ -647,10 +656,24 @@ pub fn area_rect(display: (i32, i32, u32, u32), x: f64, y: f64, width: f64, heig
 /// in the frame: `(source rect on the root, x and y offset in the frame)`.
 /// `None` when nothing of `rect` is on screen (a window dragged off it).
 pub fn visible_part(rect: Rect, root_w: u32, root_h: u32) -> Option<(Rect, u32, u32)> {
-    let left = rect.x.max(0);
-    let top = rect.y.max(0);
-    let right = (rect.x + rect.width as i32).min(root_w as i32);
-    let bottom = (rect.y + rect.height as i32).min(root_h as i32);
+    visible_within(
+        rect,
+        Rect {
+            x: 0,
+            y: 0,
+            width: root_w,
+            height: root_h,
+        },
+    )
+}
+
+/// `visible_part` against any `clip` on the root (a display's bounds): the
+/// part of `rect` inside `clip`, and where it goes in the frame.
+pub fn visible_within(rect: Rect, clip: Rect) -> Option<(Rect, u32, u32)> {
+    let left = rect.x.max(clip.x);
+    let top = rect.y.max(clip.y);
+    let right = (rect.x + rect.width as i32).min(clip.x + clip.width as i32);
+    let bottom = (rect.y + rect.height as i32).min(clip.y + clip.height as i32);
     if right <= left || bottom <= top {
         return None;
     }
@@ -664,6 +687,26 @@ pub fn visible_part(rect: Rect, root_w: u32, root_h: u32) -> Option<(Rect, u32, 
         (left - rect.x) as u32,
         (top - rect.y) as u32,
     ))
+}
+
+/// Blacks out everything of a `w`x`h` BGRA frame outside `visible` (the
+/// part that was read, from `visible_within`); all of it when `None`.
+pub fn blank_outside(frame: &mut [u8], w: u32, h: u32, visible: Option<(Rect, u32, u32)>) {
+    let row = w as usize * 4;
+    let Some((part, off_x, off_y)) = visible else {
+        frame.fill(0);
+        return;
+    };
+    let (left, top) = (off_x as usize, off_y as usize);
+    let (right, bottom) = (left + part.width as usize, top + part.height as usize);
+    for (y, line) in frame.chunks_exact_mut(row).enumerate().take(h as usize) {
+        if y < top || y >= bottom {
+            line.fill(0);
+        } else {
+            line[..left * 4].fill(0);
+            line[right * 4..].fill(0);
+        }
+    }
 }
 
 /// Where a `src_w`x`src_h` picture sits when scaled to fit `dst_w`x`dst_h`
@@ -858,6 +901,31 @@ impl X11Grabber {
             .is_some();
         let net_wm_state = intern(&conn, "_NET_WM_STATE")?;
         let net_wm_state_hidden = intern(&conn, "_NET_WM_STATE_HIDDEN")?;
+        // Layout changes (a mode switch, a monitor plugged or moved) arrive
+        // as RandR events, so the capture loop re-reads the layout at once
+        // rather than at its next once-a-second check, when a shrunk display
+        // could already have shown its neighbour. Without them the
+        // once-a-second check still runs.
+        let randr_events = {
+            use x11rb::protocol::randr::{ConnectionExt as _, NotifyMask};
+            conn.randr_query_version(1, 5)
+                .ok()
+                .and_then(|c| c.reply().ok())
+                .is_some()
+                && conn
+                    .randr_select_input(
+                        root,
+                        NotifyMask::SCREEN_CHANGE
+                            | NotifyMask::CRTC_CHANGE
+                            | NotifyMask::OUTPUT_CHANGE,
+                    )
+                    .ok()
+                    .and_then(|c| c.check().ok())
+                    .is_some()
+        };
+        if !randr_events {
+            tracing::debug!("X11 capture: no RandR layout events; checking once a second");
+        }
         Ok(Self {
             conn,
             screen_num,
@@ -909,6 +977,20 @@ impl X11Grabber {
         Some(!hidden)
     }
 
+    /// True when the X server sent a RandR layout event since the last call
+    /// (the queue is drained). Never blocks.
+    fn layout_changed(&self) -> bool {
+        let mut changed = false;
+        while let Ok(Some(event)) = self.conn.poll_for_event() {
+            changed |= matches!(
+                event,
+                x11rb::protocol::Event::RandrScreenChangeNotify(_)
+                    | x11rb::protocol::Event::RandrNotify(_)
+            );
+        }
+        changed
+    }
+
     /// Re-read the root window's size. `Ok(true)` when it changed.
     fn refresh_root(&mut self) -> Result<bool> {
         let geometry = self
@@ -932,9 +1014,27 @@ impl X11Grabber {
     /// Read `rect` of the root as BGRA (`rect.width * rect.height * 4`
     /// bytes). Whatever lies off the root is black. The pointer is drawn in.
     fn grab(&mut self, rect: Rect) -> Result<Vec<u8>> {
+        self.grab_within(rect, None)
+    }
+
+    /// `grab`, reading only what lies inside `clip` (a display's current
+    /// bounds) as well as on the root; the rest of the frame is black, the
+    /// pointer included, so a take never shows another display.
+    fn grab_within(&mut self, rect: Rect, clip: Option<Rect>) -> Result<Vec<u8>> {
         let (w, h) = (rect.width, rect.height);
         let len = (w as usize) * (h as usize) * 4;
-        let mut out = match visible_part(rect, self.root_w, self.root_h) {
+        let root = Rect {
+            x: 0,
+            y: 0,
+            width: self.root_w,
+            height: self.root_h,
+        };
+        let readable = match clip {
+            Some(clip) => visible_within(clip, root).map(|(part, _, _)| part),
+            None => Some(root),
+        };
+        let visible = readable.and_then(|readable| visible_within(rect, readable));
+        let mut out = match visible {
             // The common case (a display, a region, a window wholly on
             // screen): the read is the frame, with no second copy.
             Some((part, _, _)) if part == rect => {
@@ -973,6 +1073,10 @@ impl X11Grabber {
                     &c.cursor_image,
                 );
             }
+        }
+        // The pointer may have been drawn past what was read.
+        if self.cursor && visible.is_none_or(|(part, _, _)| part != rect) {
+            blank_outside(&mut out, w, h, visible);
         }
         Ok(out)
     }
@@ -1071,29 +1175,54 @@ enum Target {
     Window { id: u32, width: u32, height: u32 },
 }
 
-/// The display a display or region take is on. Checked once a second and
-/// after a failed read: the take moves with the display when the layout
-/// changes, and ends when the display is unplugged.
+/// The display a display or region take is on. Checked once a second, on
+/// a RandR layout event and after a failed read: the take moves with the
+/// display when the layout changes, and ends when the display is unplugged.
 #[derive(Clone, Copy, Debug)]
 struct DisplayAnchor {
     id: u32,
     origin: (i32, i32),
+    /// The display's bounds now: the only part of the root the take reads.
+    bounds: Rect,
+}
+
+/// A display or region take's rectangle after a layout change.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Anchored {
+    /// Where the take's rectangle is now: same size as before.
+    pub rect: Rect,
+    /// The display's bounds now; only the part of `rect` inside them is
+    /// read (`visible_within`).
+    pub bounds: Rect,
 }
 
 /// Where a fixed rectangle on a display is once that display's bounds are
-/// `display` (`None`: the display is gone). The rectangle keeps its size and
-/// its place on the display; whatever no longer lies on the screen reads
-/// black.
+/// `display` (`None`: the display is gone).
+///
+/// The rectangle keeps its size and its place on the display, and only what
+/// lies on the display now is read: the rest of the frame is black. So a
+/// display whose resolution dropped mid-take never shows the monitor beside
+/// it. Clipping (rather than scaling the smaller display into the encoder's
+/// fixed frame) keeps every pixel 1:1, so text stays sharp and the cursor
+/// sidecar's mapping (a fixed viewport size) stays true.
 pub fn reanchor(
     rect: Rect,
     old_origin: (i32, i32),
     display: Option<(i32, i32, u32, u32)>,
-) -> Option<Rect> {
-    let (x, y, _, _) = display?;
-    Some(Rect {
-        x: rect.x - old_origin.0 + x,
-        y: rect.y - old_origin.1 + y,
-        ..rect
+) -> Option<Anchored> {
+    let (x, y, width, height) = display?;
+    Some(Anchored {
+        rect: Rect {
+            x: rect.x - old_origin.0 + x,
+            y: rect.y - old_origin.1 + y,
+            ..rect
+        },
+        bounds: Rect {
+            x,
+            y,
+            width,
+            height,
+        },
     })
 }
 
@@ -1211,6 +1340,9 @@ struct FrameSource {
     target: Target,
     /// The display under a display or region take (`None` for a window).
     anchor: Option<DisplayAnchor>,
+    /// Where a display or region take's rectangle is on the root now, for
+    /// the cursor tracker (`ScreenCapturer::capture_origin`).
+    origin: Option<crate::cursor_track::SharedCaptureOrigin>,
     /// When the anchored display was first seen missing.
     display_missing_since: Option<Instant>,
     letterbox: Letterbox,
@@ -1238,7 +1370,10 @@ impl FrameSource {
 
     fn next(&mut self) -> Result<Vec<u8>> {
         let (id, width, height) = match self.target {
-            Target::Fixed(rect) => return self.grabber.grab(rect),
+            Target::Fixed(rect) => {
+                let clip = self.anchor.map(|anchor| anchor.bounds);
+                return self.grabber.grab_within(rect, clip);
+            }
             Target::Window { id, width, height } => (id, width, height),
         };
         let state = match self.grabber.window_visible(id) {
@@ -1297,16 +1432,28 @@ impl FrameSource {
             self.grabber.screen_num,
             anchor.id,
         );
-        match (reanchor(rect, anchor.origin, bounds), bounds) {
-            (Some(moved), Some((x, y, _, _))) => {
+        match reanchor(rect, anchor.origin, bounds) {
+            Some(Anchored {
+                rect: moved,
+                bounds,
+            }) => {
                 self.display_missing_since = None;
-                if moved != rect {
-                    tracing::info!(from = ?rect, to = ?moved, "recorded display moved");
+                if moved != rect || bounds != anchor.bounds {
+                    tracing::info!(
+                        from = ?rect,
+                        to = ?moved,
+                        display = ?bounds,
+                        "recorded display moved or changed size"
+                    );
                     self.target = Target::Fixed(moved);
                     self.anchor = Some(DisplayAnchor {
-                        origin: (x, y),
+                        origin: (bounds.x, bounds.y),
+                        bounds,
                         ..anchor
                     });
+                    if let Some(origin) = &self.origin {
+                        *origin.lock() = (moved.x as f64, moved.y as f64);
+                    }
                 }
                 Ok(())
             }
@@ -1340,6 +1487,12 @@ fn resolve_target(
         Some(DisplayAnchor {
             id,
             origin: (d.0, d.1),
+            bounds: Rect {
+                x: d.0,
+                y: d.1,
+                width: d.2,
+                height: d.3,
+            },
         })
     };
     Ok(match source {
@@ -1409,10 +1562,14 @@ fn start_x11(
     ensure_x11()?;
     let grabber = X11Grabber::open().map_err(|e| CaptureFailure::tag("x11_open_failed", e))?;
     let (target, rect, display_origin, anchor) = resolve_target(&grabber, source)?;
+    let origin = anchor
+        .is_some()
+        .then(|| Arc::new(parking_lot::Mutex::new((rect.x as f64, rect.y as f64))));
     let mut frames = FrameSource {
         grabber,
         target,
         anchor,
+        origin: origin.clone(),
         display_missing_since: None,
         letterbox: Letterbox { ctx: None },
         last: None,
@@ -1466,6 +1623,7 @@ fn start_x11(
         ScreenCapturer {
             stop: Some(stop_fn),
             ended,
+            origin,
         },
         ScreenCaptureHandles {
             video_rx,
@@ -1656,6 +1814,7 @@ fn start_wayland(
         ScreenCapturer {
             stop: Some(stop_fn),
             ended,
+            origin: None,
         },
         ScreenCaptureHandles {
             video_rx,
@@ -1716,7 +1875,7 @@ fn capture_loop(
         if next < captured_at {
             next = captured_at + interval;
         }
-        if captured_at >= next_layout_check {
+        if captured_at >= next_layout_check || frames.grabber.layout_changed() {
             next_layout_check = captured_at + LAYOUT_CHECK_INTERVAL;
             if let Err(why) = frames.follow_layout(captured_at) {
                 tracing::warn!("X11 capture ended: {why}");
@@ -2789,19 +2948,117 @@ mod tests {
             width: 640,
             height: 480,
         };
+        let moved = reanchor(rect, (1920, 0), Some((0, 0, 1920, 1080))).unwrap();
         assert_eq!(
-            reanchor(rect, (1920, 0), Some((0, 0, 1920, 1080))),
-            Some(Rect {
+            moved.rect,
+            Rect {
                 x: 100,
                 y: 50,
                 ..rect
-            })
+            }
         );
         assert_eq!(
-            reanchor(rect, (1920, 0), Some((1920, 0, 1280, 1024))),
-            Some(rect)
+            visible_within(moved.rect, moved.bounds),
+            Some((moved.rect, 0, 0))
         );
+        let same = reanchor(rect, (1920, 0), Some((1920, 0, 1280, 1024))).unwrap();
+        assert_eq!(same.rect, rect);
         assert_eq!(reanchor(rect, (1920, 0), None), None);
+    }
+
+    #[test]
+    fn a_shrunk_display_keeps_the_frame_size_and_reads_only_itself() {
+        // A whole 1920x1080 display at x=0, with another display at x=1920.
+        // Its mode drops to 1280x720 (the neighbour may move left to x=1280):
+        // the frame stays 1920x1080, only the 1280x720 is read, the rest is
+        // black.
+        let whole = Rect {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1080,
+        };
+        let shrunk = reanchor(whole, (0, 0), Some((0, 0, 1280, 720))).unwrap();
+        assert_eq!(shrunk.rect, whole);
+        assert_eq!(
+            visible_within(shrunk.rect, shrunk.bounds),
+            Some((
+                Rect {
+                    x: 0,
+                    y: 0,
+                    width: 1280,
+                    height: 720
+                },
+                0,
+                0
+            ))
+        );
+
+        // A 600x400 region at (1000, 500) on a display at x=1920 that is
+        // now 1280x720 and at x=2560: the region moves with it and is cut
+        // at the display's new right and bottom edges.
+        let region = Rect {
+            x: 2920,
+            y: 500,
+            width: 600,
+            height: 400,
+        };
+        let moved = reanchor(region, (1920, 0), Some((2560, 0, 1280, 720))).unwrap();
+        assert_eq!(
+            moved.rect,
+            Rect {
+                x: 3560,
+                y: 500,
+                ..region
+            }
+        );
+        let (part, off_x, off_y) = visible_within(moved.rect, moved.bounds).unwrap();
+        assert_eq!(
+            part,
+            Rect {
+                x: 3560,
+                y: 500,
+                width: 280,
+                height: 220
+            }
+        );
+        assert_eq!((off_x, off_y), (0, 0));
+        assert!(part.x + part.width as i32 <= 2560 + 1280);
+        assert!(part.y + part.height as i32 <= 720);
+
+        // A region wholly past the shrunk display's edge reads nothing.
+        let past = reanchor(
+            Rect {
+                x: 1500,
+                y: 800,
+                width: 200,
+                height: 200,
+            },
+            (0, 0),
+            Some((0, 0, 1280, 720)),
+        )
+        .unwrap();
+        assert_eq!(visible_within(past.rect, past.bounds), None);
+    }
+
+    #[test]
+    fn only_what_was_read_survives_blanking() {
+        let (w, h) = (4u32, 3u32);
+        let mut frame = vec![9u8; (w * h * 4) as usize];
+        let part = Rect {
+            x: 10,
+            y: 10,
+            width: 2,
+            height: 2,
+        };
+        blank_outside(&mut frame, w, h, Some((part, 1, 0)));
+        let lit: Vec<(u32, u32)> = (0..h)
+            .flat_map(|y| (0..w).map(move |x| (x, y)))
+            .filter(|&(x, y)| frame[((y * w + x) * 4) as usize] != 0)
+            .collect();
+        assert_eq!(lit, vec![(1, 0), (2, 0), (1, 1), (2, 1)]);
+        blank_outside(&mut frame, w, h, None);
+        assert!(frame.iter().all(|&b| b == 0));
     }
 
     #[test]
@@ -3057,6 +3314,125 @@ mod live_tests {
         capturer.stop().await.unwrap();
         assert!(closed.is_ok(), "capture kept running without its display");
         assert_eq!(ended.get().as_deref(), Some(DISPLAY_DISCONNECTED));
+    }
+
+    /// A display whose size drops mid-take keeps the take's frame size and
+    /// reads only itself: the monitor beside it never shows, the rest is
+    /// black. A display that moves takes the capture origin (which the
+    /// cursor tracker follows) with it. Uses virtual monitors (`xrandr
+    /// --setmonitor`), so the real layout is left alone.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_shrunk_display_reads_only_itself_and_a_moved_one_moves_the_origin() {
+        let Some((display, _live)) = live_display() else {
+            return;
+        };
+        let run = |cmd: &str, args: &[&str]| {
+            std::process::Command::new(cmd)
+                .env("DISPLAY", &display)
+                .args(args)
+                .status()
+                .is_ok_and(|s| s.success())
+        };
+        let (a, b) = ("CLIPYSHRINK", "CLIPYBESIDE");
+        let _ = run("xrandr", &["--delmonitor", a]);
+        let _ = run("xrandr", &["--delmonitor", b]);
+        if !run("xrandr", &["--setmonitor", a, "640/100x360/60+0+0", "none"])
+            || !run(
+                "xrandr",
+                &["--setmonitor", b, "640/100x360/60+640+0", "none"],
+            )
+        {
+            let _ = run("xrandr", &["--delmonitor", a]);
+            eprintln!("xrandr --setmonitor unavailable; skipping");
+            return;
+        }
+        // Keep the pointer out of the sampled pixels.
+        let _ = run("xdotool", &["mousemove", "1800", "1000"]);
+        let id = crate::linux_x11::list_displays()
+            .unwrap()
+            .into_iter()
+            .find(|d| d.name == a)
+            .expect("the virtual monitor is listed")
+            .id;
+        let (capturer, mut handles) =
+            ScreenCapturer::start(30, Some(&CaptureSourceDto::Display { id }), None)
+                .await
+                .expect("start");
+        let origin = capturer
+            .capture_origin()
+            .expect("a display take has an origin");
+        let px = |f: &VideoFrame, x: u32, y: u32| {
+            let i = ((y * f.width + x) * 4) as usize;
+            [f.bgra[i], f.bgra[i + 1], f.bgra[i + 2]]
+        };
+        let before = tokio::time::timeout(Duration::from_secs(2), handles.video_rx.recv())
+            .await
+            .ok()
+            .flatten()
+            .expect("a frame before the change");
+
+        // Shrink the recorded display; the one beside it stays. (A virtual
+        // monitor cannot be redefined in place: it is removed and added
+        // again at once, well inside the take's grace for a missing display.)
+        let redefine = |geometry: &str| {
+            run("xrandr", &["--delmonitor", a])
+                && run("xrandr", &["--setmonitor", a, geometry, "none"])
+        };
+        assert!(redefine("320/50x180/30+0+0"));
+        let changed = Instant::now();
+        let mut after = None;
+        while changed.elapsed() < Duration::from_secs(5) {
+            let Ok(Some(f)) =
+                tokio::time::timeout(Duration::from_millis(500), handles.video_rx.recv()).await
+            else {
+                continue;
+            };
+            if px(&f, 620, 20) == [0, 0, 0] {
+                after = Some((f, changed.elapsed()));
+                break;
+            }
+        }
+
+        // Move it: the origin the cursor tracker reads follows.
+        assert!(redefine("320/50x180/30+100+50"));
+        let moved_at = Instant::now();
+        let mut moved = false;
+        while moved_at.elapsed() < Duration::from_secs(5) {
+            let _ = tokio::time::timeout(Duration::from_millis(200), handles.video_rx.recv()).await;
+            if *origin.lock() == (100.0, 50.0) {
+                moved = true;
+                break;
+            }
+        }
+        let ended = capturer.end_reason();
+        capturer.stop().await.unwrap();
+        let _ = run("xrandr", &["--delmonitor", a]);
+        let _ = run("xrandr", &["--delmonitor", b]);
+
+        assert_eq!((before.width, before.height), (640, 360));
+        assert_ne!(px(&before, 620, 20), [0, 0, 0], "the take read nothing");
+        let (after, took) = after.expect("the shrunk display still showed its neighbour");
+        eprintln!("the shrunk display was clipped {took:?} after the change");
+        assert_eq!((after.width, after.height), (640, 360));
+        assert_ne!(
+            px(&after, 100, 100),
+            [0, 0, 0],
+            "the display itself went black"
+        );
+        // Nothing past the display's new 320x180 was read.
+        for (x, y) in [(330, 10), (639, 0), (10, 190), (639, 359), (400, 300)] {
+            assert_eq!(
+                px(&after, x, y),
+                [0, 0, 0],
+                "({x}, {y}) shows another display"
+            );
+        }
+        assert!(
+            moved,
+            "the capture origin did not follow the display: {:?}",
+            *origin.lock()
+        );
+        assert_eq!(ended.get(), None);
     }
 
     #[tokio::test]

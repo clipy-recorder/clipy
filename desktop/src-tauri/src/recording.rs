@@ -7399,11 +7399,34 @@ async fn start_capture<R: Runtime>(
     };
     #[cfg(not(target_os = "linux"))]
     let capture_timeline = None;
-    let cursor_tracker = cursor_capture.map(|_| {
-        crate::cursor_track::CursorTracker::start_paused_aware_with_capture_timeline(
+    // A Linux display or region take moves with its display when the screen
+    // layout changes (`capture::linux::reanchor`). The tracker follows the
+    // origin the capture thread publishes, so the sidecar's
+    // `capture_timeline` maps the cursor onto the moved take.
+    #[cfg(target_os = "linux")]
+    let capture_follow = match (&capture_timeline, cursor_capture, screen.capture_origin()) {
+        (None, Some(initial), Some(origin)) => Some(crate::cursor_track::CaptureOriginConfig {
+            initial,
+            // Where the take's rectangle was when `initial` was taken.
+            start: (
+                initial.screen_x.unwrap_or(initial.x),
+                initial.screen_y.unwrap_or(initial.y),
+            ),
+            origin,
+        }),
+        _ => None,
+    };
+    #[cfg(not(target_os = "linux"))]
+    let capture_follow: Option<crate::cursor_track::CaptureOriginConfig> = None;
+    let cursor_tracker = cursor_capture.map(|_| match capture_follow {
+        Some(follow) => crate::cursor_track::CursorTracker::start_paused_aware_following_origin(
+            Arc::clone(&pause),
+            follow,
+        ),
+        None => crate::cursor_track::CursorTracker::start_paused_aware_with_capture_timeline(
             Arc::clone(&pause),
             capture_timeline,
-        )
+        ),
     });
 
     // `pause` is created above, before the pump task, so the pump holds a
@@ -7517,6 +7540,10 @@ async fn start_capture<R: Runtime>(
             .unwrap_or((c.x as i32, c.y as i32));
         show_region_highlight(app, origin, c);
     }
+    // Placed once: when the region's display moves mid-take (the capture
+    // and the cursor sidecar follow it), the frame stays where the region
+    // was, and so does the Flare overlay below. Moving them would need the
+    // capture origin watched on the main thread for a rare layout change.
     #[cfg(target_os = "linux")]
     if let (Some(v), Some(CaptureSourceDto::Area { .. })) = (cursor_capture.as_ref(), source) {
         let origin = (
