@@ -235,7 +235,18 @@ fn list_displays_on(conn: &RustConnection, screen_num: usize) -> Result<Vec<X11D
 
 /// Bounds (x, y, width, height) of a display id from `list_displays`.
 pub fn display_bounds(id: u32) -> Option<(i32, i32, u32, u32)> {
-    let displays = list_displays().ok()?;
+    let (conn, screen_num) = connect().ok()?;
+    display_bounds_on(&conn, screen_num, id)
+}
+
+/// `display_bounds` on a connection the caller already holds (the capture
+/// thread re-checks its display once a second).
+pub fn display_bounds_on(
+    conn: &RustConnection,
+    screen_num: usize,
+    id: u32,
+) -> Option<(i32, i32, u32, u32)> {
+    let displays = list_displays_on(conn, screen_num).ok()?;
     displays
         .iter()
         .find(|d| d.id == id)
