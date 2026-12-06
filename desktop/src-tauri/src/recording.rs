@@ -665,6 +665,16 @@ pub(crate) fn is_benign_stop_error(error: &anyhow::Error) -> bool {
         || crate::upload::is_upload_cancelled(error)
 }
 
+/// Moves a live take (recording or paused) to Stopping. `false` when there is
+/// none to stop, or another stop already claimed it.
+fn claim_stop(state: &mut RecordingStateDto) -> bool {
+    if state.phase != RecordingPhase::Recording && state.phase != RecordingPhase::Paused {
+        return false;
+    }
+    state.phase = RecordingPhase::Stopping;
+    true
+}
+
 impl RecordingController {
     pub fn new(api_base: String) -> Self {
         Self {
@@ -1089,24 +1099,29 @@ impl RecordingController {
         &self,
         app: &AppHandle<R>,
     ) -> Result<RecordingMetadata> {
+        // Checked and claimed under one lock: of two stops racing (the
+        // user's and a source-ended watcher's), the loser gets the benign
+        // `NoRecordingInProgress`, never a half-stopped take.
         {
-            let guard = self.state.lock();
-            if guard.phase != RecordingPhase::Recording && guard.phase != RecordingPhase::Paused {
+            let mut guard = self.state.lock();
+            if !claim_stop(&mut guard) {
                 return Err(NoRecordingInProgress.into());
             }
+            let dto = guard.clone();
+            drop(guard);
+            let _ = app.emit(EVENT_RECORDING_STATE_CHANGED, dto);
         }
         // Fold any open pause into the totals so the pump's shutdown fill
         // targets the correct (pause-excluded) timeline position.
         if let Some(active) = self.active.lock().as_ref() {
             active.pause.end_pause_for_stop();
         }
-        self.set_phase(app, RecordingPhase::Stopping, None);
 
-        let mut active = self
-            .active
-            .lock()
-            .take()
-            .ok_or_else(|| anyhow!("internal: no active recording"))?;
+        // Gone already: a cancel took the take after the phase check. That
+        // path resets the phase itself.
+        let Some(mut active) = self.active.lock().take() else {
+            return Err(NoRecordingInProgress.into());
+        };
 
         let started_at = active.started_at;
         let stopped_at = Instant::now();
@@ -11770,6 +11785,31 @@ mod private_folder_tests {
             .open(&path);
         assert!(reopened.is_err());
         std::fs::remove_file(path).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod stop_claim_tests {
+    use super::claim_stop;
+    use crate::types::{RecordingPhase, RecordingStateDto};
+
+    #[test]
+    fn only_the_first_of_two_stops_claims_the_take() {
+        for live in [RecordingPhase::Recording, RecordingPhase::Paused] {
+            let mut state = RecordingStateDto::idle();
+            state.phase = live;
+            assert!(claim_stop(&mut state));
+            assert_eq!(state.phase, RecordingPhase::Stopping);
+            // The losing stop: benign, and the phase stays Stopping.
+            assert!(!claim_stop(&mut state));
+            assert_eq!(state.phase, RecordingPhase::Stopping);
+        }
+        for idle in [RecordingPhase::Idle, RecordingPhase::Countdown] {
+            let mut state = RecordingStateDto::idle();
+            state.phase = idle;
+            assert!(!claim_stop(&mut state));
+            assert_eq!(state.phase, idle);
+        }
     }
 }
 
