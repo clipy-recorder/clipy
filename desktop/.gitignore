@@ -8,10 +8,13 @@ src-tauri/target/
 src-tauri/gen/
 src-tauri/WixTools/
 
-# Generated icons (regenerate via `npm run tauri:icon`)
+# Generated icons (regenerate via `pnpm tauri:icon`). `tauri icon` also writes
+# Android and iOS sets, which the desktop app does not use.
 src-tauri/icons/*.png
 src-tauri/icons/*.ico
 src-tauri/icons/*.icns
+src-tauri/icons/android/
+src-tauri/icons/ios/
 !src-tauri/icons/.gitkeep
 
 # macOS
