@@ -70,7 +70,8 @@ on-device speech model as a video file. Before the first X import, run
 the one-time setup described under "A video file on this machine" and **ask
 before running it**. If the user has a caption file, add `--transcript <file.vtt>`
 instead. Do not add `--sync`, `--language`, `--tag`, `--folder` or
-`--no-frames`: they do not apply to X and are refused.
+`--no-frames`: they do not apply to X and are refused with `invalid_args`.
+`--out <dir>` names the take folder itself, which must be new or empty.
 
 If a global `clipy` answers with `invalid_url` and says direct media URLs are
 not supported yet, it is older than 0.23.0 and cannot read X posts. Use
@@ -175,6 +176,7 @@ Read `code` and `remediation` from the JSON and act on them:
 |---|---|
 | `no_captions` | The video has no usable captions. If the error lists other languages, re-run with `--language <code>`. Otherwise offer `--transcript <file.vtt>`, or, if the user has the video file, a `--local` import of it. If the error says local files cannot be transcribed, this CLI has no on-device transcription: see the note under "A video file on this machine". |
 | `invalid_url` | Only a single video works, not a channel, playlist, folder or search page, an X profile, Space or Article. The Loom link or X post must exist. Ask for the video's own link. |
+| `invalid_args` | A flag was passed that does not apply to an X post. Run the same command without the flag the error names. |
 | `no_video` | The X post has photos or text only. Tell the user there is nothing to watch and ask for a post with a video. |
 | `x_unreachable` | X did not answer. Wait a moment and try once more. |
 | `source_unreadable` | The path is not a readable file. Paths are relative to the current folder; check it exists and quote it if it has spaces. |
