@@ -197,9 +197,7 @@ pub fn transcribe_with_provider(
             token,
             base_url,
             keyterms,
-        } => {
-            deepgram::transcribe_clipy(&input, token, base_url, keyterms)
-        }
+        } => deepgram::transcribe_clipy(&input, token, base_url, keyterms),
     }
 }
 

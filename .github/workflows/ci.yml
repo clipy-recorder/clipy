@@ -183,33 +183,11 @@ jobs:
       - name: Install ffprobe
         run: brew install ffmpeg
 
-      # rust-cache restores target/sherpa-onnx-prebuilt only in part: the
-      # extracted lib folder can come back without its static libraries.
-      # sherpa-onnx-sys's build script reuses any lib folder that exists
-      # without looking inside, so when its rlib has to be rebuilt the link
-      # fails with "could not find native static library". Start that crate
-      # over (it downloads the archive again) unless the libraries are there.
+      # rust-cache can restore sherpa-onnx's extracted lib folder without its
+      # static libraries; see the script for why that breaks the link.
       - name: Drop stale sherpa-onnx build output
         working-directory: desktop/src-tauri
-        run: |
-          prebuilt=target/sherpa-onnx-prebuilt
-          stale=""
-          for lib in "$prebuilt"/*/lib; do
-            [ -d "$lib" ] || continue
-            [ -f "$lib/libsherpa-onnx-c-api.a" ] || stale="$lib has no libsherpa-onnx-c-api.a"
-          done
-          for out in target/debug/build/sherpa-onnx-sys-*/output; do
-            [ -f "$out" ] || continue
-            dir=$(sed -n 's/^cargo:rustc-link-search=\(native=\)\{0,1\}//p' "$out" | head -1)
-            if [ -n "$dir" ] && [ ! -f "$dir/libsherpa-onnx-c-api.a" ]; then
-              stale="$out links from $dir, which has no libsherpa-onnx-c-api.a"
-            fi
-          done
-          if [ -n "$stale" ]; then
-            echo "Rebuilding sherpa-onnx-sys: $stale"
-            rm -rf "$prebuilt"
-            cargo clean --locked -p sherpa-onnx-sys
-          fi
+        run: bash ../scripts/drop-stale-sherpa-onnx.sh
 
       - name: Rust tests
         run: bash scripts/test-rust.sh --locked --lib
@@ -318,6 +296,12 @@ jobs:
       # variables that switch the live X11, capture and mic tests on.
       - name: Start a virtual display and audio server
         run: bash scripts/linux-live-test-env.sh >> "$GITHUB_ENV"
+
+      # rust-cache can restore sherpa-onnx's extracted lib folder without its
+      # static libraries; see the script for why that breaks the link.
+      - name: Drop stale sherpa-onnx build output
+        working-directory: desktop/src-tauri
+        run: bash ../scripts/drop-stale-sherpa-onnx.sh
 
       - name: Rust tests
         working-directory: desktop/src-tauri
