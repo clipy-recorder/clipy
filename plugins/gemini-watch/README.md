@@ -1,8 +1,8 @@
 # Watch: let Gemini CLI watch any video
 
 This is the [Gemini CLI](https://github.com/google-gemini/gemini-cli) version of
-Clipy's `/watch` command. Point it at a YouTube video, a Loom link or a video
-file on your machine, ask a question, and Gemini answers with the timestamps
+Clipy's `/watch` command. Point it at a YouTube video, a Loom link, an X
+(Twitter) post or a video file on your machine, ask a question, and Gemini answers with the timestamps
 that back it up — the same workflow as the
 [Claude Code `watch` plugin](../watch/README.md).
 
@@ -21,6 +21,7 @@ Then, in any Gemini CLI session:
 ```text
 /watch https://www.youtube.com/watch?v=<id> what are the three main steps?
 /watch https://www.loom.com/share/<id> list every bug the speaker points out
+/watch https://x.com/<user>/status/<id> what does this demo show?
 /watch ./demo.mov summarize this
 ```
 
@@ -30,7 +31,7 @@ extension name (`/gemini-watch.watch`).
 ## How it works
 
 The command runs the Clipy CLI (`@clipy/cli`). If you do not have it installed,
-it runs through `npx -y @clipy/cli@0.21.0`, so the only requirement is Node.js
+it runs through `npx -y @clipy/cli@0.23.0`, so the only requirement is Node.js
 18.17 or later. Each import turns the video into an AREC file — the transcript,
 the key moments and timestamps in plain Markdown — which Gemini reads to answer.
 
@@ -41,7 +42,8 @@ is public domain (CC0); read it at [arecformat.org](https://arecformat.org).
 
 No Clipy account and no login. YouTube captions and Loom transcripts are fetched
 on your machine; a `--local` file import transcribes on your machine with an
-on-device model. Nothing is uploaded to Clipy unless you add `--sync` (which
+on-device model, and so does an X post, whose video is downloaded to your
+machine from X's public embed service with no X account. Nothing is uploaded to Clipy unless you add `--sync` (which
 needs an account).
 
 ## Kept in sync with the Claude skill

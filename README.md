@@ -66,11 +66,13 @@ Then hand it any video and ask:
 ```text
 /watch https://www.youtube.com/watch?v=<id> what are the setup steps?
 /watch https://www.loom.com/share/<id> list every bug the speaker points out
+/watch https://x.com/<user>/status/<id> what does this demo show?
 /watch ./demo.mov summarize this
 ```
 
 No account and no login. YouTube captions and Loom transcripts are fetched on
-your machine, and a video file is transcribed on your machine. Claude answers
+your machine, an X post's video is downloaded and transcribed on your machine,
+and a video file is transcribed on your machine. Claude answers
 with the timestamps behind each claim, so you can check them in seconds.
 Details in [plugins/watch](plugins/watch/README.md).
 
@@ -129,7 +131,7 @@ command:
 ## How it works
 
 ```text
- video file, YouTube or Loom link, or your screen
+ video file, YouTube, Loom or X link, or your screen
         |
         v
  transcript      on your machine: Apple speech on macOS, Parakeet or Whisper
@@ -174,7 +176,7 @@ showing is faster than writing it down.
 
 Install the CLI, record on your own machine, turn every take into an AREC,
 hand it to Claude Code, Codex or Cursor, and let any AI agent watch a YouTube
-link, a Loom link or a video file.
+link, a Loom link, an X post or a video file.
 [Watch it on Clipy](https://clipy.online/video/f8lshuommnk5), or give your
 agent the [agent-readable version](https://clipy.online/video/f8lshuommnk5.arec).
 
@@ -193,8 +195,8 @@ agent the [agent-readable version](https://clipy.online/video/f8lshuommnk5.arec)
   on your own computer and nothing leaves it.
 - **Everywhere you record.** macOS, Windows, Linux (the desktop app on X11,
   and the CLI), Chrome, iPhone and Android.
-- **Bring any video.** Hand your agent a YouTube link, a Loom link or a video
-  file and it gets the same agent-readable context.
+- **Bring any video.** Hand your agent a YouTube link, a Loom link, an X post
+  or a video file and it gets the same agent-readable context.
 
 ## Screenshots
 
@@ -451,7 +453,7 @@ a `/record` command. Record your screen and talk, press stop, and Claude reads t
 and a screenshot of each. Details in [plugins/clipy-record](plugins/clipy-record/README.md).
 
 **Can Claude watch videos?**
-With the [`watch` plugin](plugins/watch/README.md), yes: `/watch` a YouTube link, a Loom link or a video file
+With the [`watch` plugin](plugins/watch/README.md), yes: `/watch` a YouTube link, a Loom link, an X post or a video file
 and Claude answers with timestamps. No account needed.
 
 **How do I show Claude Code a bug?**
@@ -464,7 +466,7 @@ Yes. `npx @clipy/cli@latest setup codex` (or `cursor`, `windsurf`, `opencode`) i
 `recording.arec`.
 
 **How do I turn a video into Markdown?**
-`npx @clipy/cli@latest context import <YouTube or Loom link>`, or a file with `--local`. It writes
+`npx @clipy/cli@latest context import <YouTube, Loom or X link>`, or a file with `--local`. It writes
 `recording.arec`: the transcript, key moments and frames in plain Markdown. See
 [the AREC walkthrough](docs/arec-walkthrough.md).
 
