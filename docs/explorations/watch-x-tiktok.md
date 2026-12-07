@@ -220,6 +220,52 @@ The same honesty applies to API vendors: they scrape for you. Disclose in the
 README and the CLI output that the link goes to a third party. This is a
 product and legal call, not an engineering one (see open questions).
 
+## 2b. Getting direct download links (tested 2026-12-07)
+
+The goal is a URL that any process (ffmpeg, curl, a browser, another agent)
+can download with **no cookies and no login**, so "watch it and act on it"
+works the same everywhere.
+
+| Flow | Link it gives | Plain `curl`, no cookies | Lifetime | Cost |
+|---|---|---|---|---|
+| **X: syndication** `tweet-result` → `mediaDetails[].video_info.variants` | `https://video.twimg.com/amplify_video/<id>/vid/avc1/<WxH>/<name>.mp4?tag=16` (270p, 360p, 720p and HLS) | ✅ **200**, full file | **Unsigned**: no expiry in the URL. It stays valid while the post is up | free |
+| X: yt-dlp `-g` | the same `video.twimg.com` URLs | ✅ | same | free |
+| X: treg → TikHub tweet detail | the same `video.twimg.com` URLs | ✅ (parent session) | same | $0.001 |
+| **TikTok: yt-dlp `-g`** (web API) | `v19-webapp-prime.us.tiktok.com/video/tos/...` | ❌ **403**, even with User-Agent and Referer | session-bound | free |
+| TikTok: yt-dlp `-g --cookies jar.txt`, then `curl -b jar.txt` | same | ✅ **206**, but only with the `tt_chain_token` cookie jar from the same yt-dlp session | session-bound, hours | free |
+| TikTok: yt-dlp download (`-o file.mp4`) | n/a: yt-dlp downloads the file itself | ✅ 3.8 MB h264 720p | n/a | free |
+| TikTok: treg → TikHub `tiktok.video.detail` (web) | a mix: `*-webapp-prime.us.tiktok.com` links return 403; `v16m-webapp.tiktokcdn-us.com` and `v16m.tiktokcdn-us.com` links return 206 | ⚠️ some | expiry hex in the path (+1 to 2 days) | $0.001 |
+| **TikTok: treg → ScrapeCreators `/v2/tiktok/video`** (app API) | `aweme_detail.video.{play_addr, play_addr_h264, download_addr, download_no_watermark_addr}.url_list[]` on `v16m.tiktokcdn-us.com` and `api16-normal-*.tiktokv.us/aweme/v1/play/` | ✅ **200**: full 5.2 MB **no-watermark** h264 720×1280 with AAC audio, downloaded with plain curl | signed. The path segment `6b179061` is a hex Unix expiry, about **6 h** later. Also includes caption URLs | $0.00188 |
+
+**What this means.**
+
+- **X is solved for free.** The syndication MP4 links are stable, public and
+  unsigned, so Clipy can store the link itself in the AREC metadata, and any
+  tool can download it later.
+- **TikTok has two working routes.**
+  1. Free and local: let yt-dlp **download the file**, rather than trying to
+     hand out a link. Its link only works inside its own cookie session.
+  2. A cheap API: ScrapeCreators' app-API response gives **portable,
+     no-watermark** links for about $0.002. They expire within hours, so
+     download straight away and never store the link as a permanent reference.
+     TikHub's web response is cheaper but only some of its links are portable.
+     Pick the `tiktokcdn` hosts and try them in order.
+- **Design consequence:** the resolver's output should be
+  `{ mediaUrl, headers?, expiresAt? }` or `{ localFile }`. The X and
+  ScrapeCreators paths fill `mediaUrl` (with `expiresAt` for TikTok). The
+  yt-dlp path fills `localFile`. Downstream code (frames, speech-to-text,
+  "act on it") always works from a local, bounded temporary file, so link
+  expiry never leaks into the AREC.
+- **"Maybe all of that" (Instagram, Facebook, YouTube Shorts and others).**
+  - yt-dlp covers more than 1,800 sites. Instagram often demands login from
+    datacenter IPs.
+  - The same cheap vendors (ScrapeCreators, TikHub, Supadata, through treg)
+    already expose Instagram and Facebook post detail and transcripts with media
+    links.
+  - A pluggable `resolve(url)` with a local-first chain (dedicated public
+    endpoint → yt-dlp → opt-in API) scales to those without new architecture.
+  - Not tested live here.
+
 ## 3. URLs to detect
 
 ### X
