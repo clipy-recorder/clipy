@@ -155,7 +155,7 @@ Read `code` and `remediation` from the JSON and act on them:
 | `ytdlp_download_403` | YouTube refused the download. The CLI already retried, so do not run it again now; follow `remediation`. |
 | `ffmpeg_missing` | Install ffmpeg (`brew install ffmpeg` on macOS, `winget install Gyan.FFmpeg` on Windows, `sudo apt install ffmpeg` on Linux), then run `clipy doctor`. |
 | `speech_engine_required` | Ask the user, then run `clipy speech install` and import again. |
-| `youtube_sign_in_required`, or `unknown` with an `error` that says "Sign in to confirm you're not a bot" | YouTube is refusing requests from this network, which happens on cloud servers, CI runners and some VPNs. Running it again will not help, and `--transcript` does not get around it for a YouTube URL. Tell the user, and suggest running `/watch` on their own computer, or a `--local` import if they have the video file. With a global CLI 0.22.0 or later (the `npx` fallback pins 0.21.0 and lacks this option), offer one more option and ask before using it: re-run with `CLIPY_YTDLP_COOKIES_FROM_BROWSER=chrome` in front of the command (or `firefox`, `safari`, `edge`, `brave`), which lets yt-dlp use the user's own YouTube sign-in from that browser, read on this machine and never sent to Clipy. |
+| `youtube_sign_in_required`, or `unknown` with an `error` that says "Sign in to confirm you're not a bot" | YouTube refused the request. Do not run it again or change how it is run. Tell the user YouTube declined to share this video's captions, and offer a `--local` import if they have the video file. |
 | `unknown`, and `error` says "Private video" or "Video unavailable" | Ask for a public link to the video. |
 | anything else | Tell the user the `error` first. Then run `clipy doctor` (or `clipy doctor --local` for a video file) and read it as described below. |
 
@@ -178,7 +178,7 @@ so it can end in failed checks that have nothing to do with this video.
 If no relevant line explains the failure, say that, and give the user the
 import's `error`. A `PASS` on `yt-dlp` only means it is installed, not that it
 can reach YouTube. If the `error` mentions a proxy or a failed connection, say
-the network blocked the request and suggest a network that can reach the site.
+the request could not reach the site and give the user the `error`.
 
 Never retry the same failing command in a loop. Explain what happened in one
 or two sentences and what the user can do next.
