@@ -120,7 +120,11 @@ pub(crate) fn transcribe_clipy(
         ("utterances", "true"),
         ("detect_language", "true"),
     ];
-    query.extend(clipy_keyterms(keyterms).into_iter().map(|term| ("keyterm", term)));
+    query.extend(
+        clipy_keyterms(keyterms)
+            .into_iter()
+            .map(|term| ("keyterm", term)),
+    );
     let http = client()?;
     let raw = request_json_retrying_clipy(input.cancel, || {
         Ok(http

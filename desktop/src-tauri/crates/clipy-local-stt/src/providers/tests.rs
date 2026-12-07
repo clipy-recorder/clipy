@@ -1072,7 +1072,12 @@ fn clipy_sends_dictionary_words_as_keyterms() {
             }}),
         )
     });
-    let mut words: Vec<String> = vec![" Sawyer ".into(), "sawyer".into(), "".into(), "x".repeat(101)];
+    let mut words: Vec<String> = vec![
+        " Sawyer ".into(),
+        "sawyer".into(),
+        "".into(),
+        "x".repeat(101),
+    ];
     words.extend((0..60).map(|i| format!("term{i}")));
     let config = ProviderConfig::Clipy {
         token: KEY.into(),
