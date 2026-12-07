@@ -1598,6 +1598,13 @@ pub(crate) fn cloud_dictation_ready<R: Runtime>(app: &AppHandle<R>) -> bool {
     matches!(own_key::chosen(app), own_key::OwnKey::Ready { .. })
 }
 
+/// Linux: dictated words stay on the computer (no provider or Clipy cloud
+/// for dictation), so only a local model can transcribe a dictation.
+#[cfg(target_os = "linux")]
+pub(crate) fn cloud_dictation_ready<R: Runtime>(_app: &AppHandle<R>) -> bool {
+    false
+}
+
 /// A dictation with "Transcribe with" set to Clipy cloud or the user's own
 /// key: `None` when neither is chosen and ready (signed out, no key), so the
 /// model on this computer transcribes it. Blocking; the caller bounds the
