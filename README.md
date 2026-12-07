@@ -108,6 +108,22 @@ agent that reads files, or attach it in ChatGPT, Claude or Gemini along with
 its referenced screenshots and video. Gemini CLI users can install the same
 `/watch` command directly: [plugins/gemini-watch](plugins/gemini-watch/README.md).
 
+### One-command setup repos
+
+Each of these small repos wraps one of the setups above in a single install
+command:
+
+- [claude-code-screen-recorder](https://github.com/clipy-recorder/claude-code-screen-recorder)
+  sets up the Record with Clipy button, `/record` and `/watch` in Claude Code.
+- [claude-watch-video](https://github.com/clipy-recorder/claude-watch-video)
+  installs `/watch` in Claude Code, Codex, Cursor, Windsurf or OpenCode, with
+  no account.
+- [codex-screen-recorder](https://github.com/clipy-recorder/codex-screen-recorder)
+  sets up Clipy for Codex, or only the Clipy skill with `--skill-only`.
+- [video-to-markdown](https://github.com/clipy-recorder/video-to-markdown)
+  turns a YouTube video, a Loom link or a video file into a Markdown file with
+  the transcript, key moments and screenshots.
+
 ## How it works
 
 ```text
