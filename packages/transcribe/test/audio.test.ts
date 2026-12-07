@@ -394,6 +394,11 @@ describe.skipIf(!hasFfmpeg)("an input ffmpeg cannot read", () => {
       await expect(transcribe(folder, config)).rejects.toThrow(`${folder} is a folder`);
     });
 
+    it("says when a parent path component is a file", async () => {
+      const nested = join(video, "child.mp4");
+      await expect(transcribe(nested, config)).rejects.toThrow(`${nested} does not exist`);
+    });
+
     // Windows ignores the mode bits and root reads anything, so only a POSIX user can check this.
     it.skipIf(process.platform === "win32" || process.getuid?.() === 0)("says when the file cannot be opened", async () => {
       const locked = join(tempDir(), "locked.mp4");
