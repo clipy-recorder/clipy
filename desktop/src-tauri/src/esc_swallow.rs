@@ -550,26 +550,50 @@ mod backend {
         if !shared.gate.lock().is_live() {
             return Ok(());
         }
+        // Esc is grabbed under each modifier combination on its own, not
+        // with AnyModifier: X refuses an AnyModifier grab outright when any
+        // client holds Esc under one combination, and window managers
+        // commonly do (openbox, GNOME and Xfce bind Alt+Esc). Combinations
+        // another client holds stay theirs; Esc itself must be Clipy's.
         let mut grabbed = Vec::new();
+        let mut held_elsewhere = 0usize;
         for keycode in &keycodes {
-            let result = conn
-                .grab_key(false, root, ModMask::ANY, *keycode, GrabMode::ASYNC, GrabMode::ASYNC)
-                .map_err(anyhow::Error::from)
-                .and_then(|cookie| cookie.check().map_err(anyhow::Error::from));
-            match result {
-                Ok(()) => grabbed.push(*keycode),
-                Err(err) => {
-                    // Another client holds Esc (BadAccess): leave it alone.
-                    for keycode in &grabbed {
-                        let _ = conn.ungrab_key(*keycode, root, ModMask::ANY);
+            let mut cookies = Vec::with_capacity(256);
+            for mask in 0..=u8::MAX {
+                cookies.push((
+                    mask,
+                    conn.grab_key(
+                        false,
+                        root,
+                        ModMask::from(u16::from(mask)),
+                        *keycode,
+                        GrabMode::ASYNC,
+                        GrabMode::ASYNC,
+                    )?,
+                ));
+            }
+            grabbed.push(*keycode);
+            let mut refused = None;
+            for (mask, cookie) in cookies {
+                if let Err(err) = cookie.check() {
+                    if mask == 0 {
+                        refused = Some(err);
+                    } else {
+                        held_elsewhere += 1;
                     }
-                    let _ = conn.flush();
-                    anyhow::bail!("Esc grab refused: {err}");
                 }
+            }
+            if let Some(err) = refused {
+                // Another client holds Esc itself (BadAccess): leave it alone.
+                for keycode in &grabbed {
+                    let _ = conn.ungrab_key(*keycode, root, ModMask::ANY);
+                }
+                let _ = conn.flush();
+                anyhow::bail!("Esc grab refused: {err}");
             }
         }
         shared.installed.store(true, Ordering::SeqCst);
-        tracing::info!(what, "esc filter on");
+        tracing::info!(what, held_elsewhere, "esc filter on");
 
         let mut ungrabbed = false;
         let mut finished_at = None;
