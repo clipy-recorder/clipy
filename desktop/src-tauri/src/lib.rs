@@ -121,8 +121,14 @@ mod pointer;
 // Talk to your agent: hold a key, talk and point, let go, and the words and
 // the Local AREC path are pasted where you were typing.
 mod talk;
+// Esc belongs to Clipy while a Talk take or the window picker is listening
+// for it, so the app in front never sees it.
+mod esc_swallow;
 // Dictation for the Dictate key: the microphone only, no recording.
 mod dictation;
+// Dictation streamed to Clipy cloud while the key is held (Mac, Windows,
+// Linux).
+mod cloud_stream;
 
 // Settings → Transcription: Apple Speech or a downloaded open-source model.
 mod transcription_models;

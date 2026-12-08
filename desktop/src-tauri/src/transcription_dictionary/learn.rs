@@ -877,10 +877,10 @@ mod tests {
         assert_eq!(applied[0].sounds_like, vec!["Nemedron".to_string()]);
         assert_eq!(fixes(&applied, "Nemedron").as_deref(), Some("Nemotron"));
         // A spelling the sound-alike pass would not reach is offered too.
-        assert_eq!(fixes(&entries, "Nomatrone"), None);
+        assert_eq!(fixes(&entries, "Nobotrom"), None);
         assert_eq!(
-            suggestion_for(&pair("Nomatrone", "Nemotron"), &entries).map(|s| s.sounds_like),
-            Some(Some("Nomatrone".into()))
+            suggestion_for(&pair("Nobotrom", "Nemotron"), &entries).map(|s| s.sounds_like),
+            Some(Some("Nobotrom".into()))
         );
     }
 

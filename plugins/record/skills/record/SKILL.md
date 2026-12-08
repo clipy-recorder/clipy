@@ -38,7 +38,7 @@ share a video file or a link with `/watch` instead, and stop.
 
 Run `command -v clipy`. If it prints a path, run `clipy --version`. Use `clipy`
 in the commands below when the version is 0.20.0 or later. Otherwise, or when
-`command -v` prints nothing, use `npx -y @clipy/cli@0.21.0` in place of
+`command -v` prints nothing, use `npx -y @clipy/cli@0.23.0` in place of
 `clipy` (it needs Node.js 18.17 or later). Do not install anything globally
 without asking.
 

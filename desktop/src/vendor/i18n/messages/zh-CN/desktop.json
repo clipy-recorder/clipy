@@ -79,7 +79,9 @@
       "saveVideoTitle": "保存视频",
       "exportZipTitle": "将录制导出为 ZIP",
       "videoFilter": "MP4 视频",
-      "zipFilter": "ZIP 压缩包"
+      "zipFilter": "ZIP 压缩包",
+      "saveDocumentTitle": "另存为 Word",
+      "wordFilter": "Word 文档"
     },
     "agentConsent": {
       "title": "Clipy：允许 AI 智能体录制吗？",
@@ -718,6 +720,22 @@
       "confirmTitle": "要在此 {device} 上退出登录吗？",
       "confirmBody": "你的录制会保留在你的资料库中。下一位登录的人会录制到自己的账户。",
       "cancel": "取消"
+    },
+    "localPitch": {
+      "notNow": "暂不",
+      "cards": {
+        "shareTrial": {
+          "title": "以链接分享",
+          "body": "登录 Clipy，任何录制都能变成人人可看的链接，观看无需注册。对方的 AI 智能体也能读取同一个链接。",
+          "cta": "开始免费试用",
+          "note": "{days} 天免费试用，无需银行卡。"
+        },
+        "lifetime": {
+          "title": "Clipy Pro，一次付费",
+          "body": "一次付费，所有设备永久使用 Pro。",
+          "cta": "获取终身版"
+        }
+      }
     }
   },
   "notes": {
@@ -1293,6 +1311,51 @@
     "hints": {
       "crop": "拖动选出要保留的区域。裁剪会在复制或上传时生效。",
       "cut": "沿行向下或沿列横向拖动，即可剪掉这条区域，并在复制或上传时拼接其余部分。点击某条区域可以改为保留它。"
+    }
+  },
+  "cursorTrail": {
+    "offCapture": "此屏幕未在录制。Clipy 正在录制另一台显示器。"
+  },
+  "library": {
+    "generate": {
+      "title": "生成",
+      "subtitle": "把这段录屏变成可以发送的文档。",
+      "types": {
+        "sop": {
+          "label": "SOP",
+          "description": "一份团队无需观看录屏就能照做的标准操作流程，录屏中展示的每一步都配有截图。"
+        },
+        "how_to_guide": {
+          "label": "操作指南",
+          "description": "带截图的分步说明，写给第一次做这件事的人。"
+        },
+        "bug_report": {
+          "label": "缺陷报告",
+          "description": "可直接提交的缺陷报告：哪里出错、复现步骤，以及预期与实际行为的对比。"
+        },
+        "qa_steps": {
+          "label": "QA 步骤",
+          "description": "带编号步骤和每步预期结果的测试计划，测试人员可以直接执行。"
+        },
+        "pr_description": {
+          "label": "PR 描述",
+          "description": "拉取请求描述：改了什么、为什么改，以及录屏如何展示它正常工作。"
+        },
+        "code_doc": {
+          "label": "代码文档",
+          "description": "录屏中展示的代码、系统和行为的技术文档。"
+        }
+      },
+      "generate": "生成{label}",
+      "generating": "正在撰写{label}…",
+      "regenerate": "重新生成",
+      "generatedAt": "生成于 {time}",
+      "copy": "复制文本",
+      "copied": "已复制",
+      "saveWord": "另存为 Word…",
+      "saving": "正在保存…",
+      "savePdf": "另存为 PDF…",
+      "disclosure": "会把转录文本、关键时刻说明和被点击元素的标签发送给 Clipy 来撰写文档。视频和截图保留在这台{device}上，文档保存在录屏旁边。"
     }
   }
 }

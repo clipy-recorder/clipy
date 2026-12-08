@@ -1,8 +1,8 @@
 {
   "name": "watch",
   "displayName": "Watch",
-  "version": "1.0.4",
-  "description": "Let Claude Code watch any video. /watch a YouTube URL, a Loom link or a video file on your machine, then ask about it. Clipy turns the video into an AREC file (transcript, key moments and timestamps in plain Markdown) on your machine. Free, no account.",
+  "version": "1.1.0",
+  "description": "Let Claude Code watch any video. /watch a YouTube URL, a Loom link, an X (Twitter) post or a video file on your machine, then ask about it. Clipy turns the video into an AREC file (transcript, key moments and timestamps in plain Markdown) on your machine. Free, no account.",
   "author": {
     "name": "Clipy",
     "url": "https://clipy.online"
@@ -10,5 +10,5 @@
   "homepage": "https://clipy.online/ai-watch-videos",
   "repository": "https://github.com/clipy-recorder/clipy",
   "license": "Apache-2.0",
-  "keywords": ["video", "youtube", "loom", "transcript", "arec"]
+  "keywords": ["video", "youtube", "loom", "x", "twitter", "transcript", "arec"]
 }

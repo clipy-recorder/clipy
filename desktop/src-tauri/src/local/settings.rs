@@ -132,11 +132,16 @@ pub fn save_local_settings(
 
 /// Whether the official app offers Clipy transcription here.
 
-/// Whether Clipy transcription is chosen for recordings. A stored choice
-/// always wins. Unset, it is off on the Mac; on Windows it is on unless the
-/// user picked a speech model themselves (a model the automatic download
-/// selected does not count), since Windows recordings were transcribed by
-/// Clipy before on-device models existed. Dictate keeps its model either way.
+/// The unset "Transcribe with" choice: Clipy cloud on a PC while signed in,
+/// unless the user picked a speech model themselves.
+#[allow(dead_code)]
+fn clipy_by_default(pc: bool, signed_in: bool, model_chosen_by_user: bool) -> bool {
+    pc && signed_in && !model_chosen_by_user
+}
+
+/// Why "Transcribe with" recommends Clipy cloud here, for Settings: on a PC
+/// it is the default, and a low-end one gets its memory and processor count
+/// named.
 
 #[tauri::command]
 pub fn local_model_status() -> Vec<LocalModelStatusDto> {
@@ -517,5 +522,21 @@ mod downloads {
         _model: LocalModelId,
     ) -> Result<(), String> {
         Err("This Mac transcribes on the device with Apple Speech, so there is no model to download.".into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::clipy_by_default;
+
+    #[test]
+    fn a_pc_defaults_to_clipy_cloud_only_while_signed_in() {
+        assert!(clipy_by_default(true, true, false));
+        // Signed out, the model on the PC transcribes.
+        assert!(!clipy_by_default(true, false, false));
+        // A speech model the user picked is their choice.
+        assert!(!clipy_by_default(true, true, true));
+        // The Mac keeps its own engines unless Clipy cloud is chosen.
+        assert!(!clipy_by_default(false, true, false));
     }
 }

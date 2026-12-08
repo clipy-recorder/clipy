@@ -145,6 +145,7 @@ import { useDesktopT, type DesktopT } from "../lib/messages";
 import { Icon, Menu, OnOffPill, PrimaryButton, Row, ScreenHeader, type MenuItem, SectionTitle } from "../components/recorder/ui";
 import { APP_NAME, LOCAL_EDITION, LOCAL_PROJECT_URL } from "../lib/edition";
 import { LocalDestination } from "../edition-local/LocalDestination";
+import { LocalPitchBanner } from "../edition-local/LocalPitchBanner";
 
 type ThumbnailMap = Record<string, string | null>;
 type AreaCaptureSource = Extract<CaptureSourceDto, { type: "area" }>;
@@ -3650,6 +3651,8 @@ export default function Home({ user, onCloud, initialLocal = false }: Props) {
       {showUpgrade && (
         <UpgradeBanner onUpgrade={() => void handleUpgrade("banner")} />
       )}
+
+      {LOCAL_EDITION && phase === "idle" && captureSetupComplete && <LocalPitchBanner />}
 
       {phase === "idle" && captureSetupComplete && !gated && captureMode !== "transcribe" && (
         <nav className="relative z-10 flex flex-shrink-0 items-start justify-around px-1 pb-2 pt-0" aria-label={t("home.strip.label")}>

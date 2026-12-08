@@ -441,6 +441,12 @@ fn run_is_unbroken(run: &[Token]) -> bool {
         && run[1..].iter().all(|t| t.lead.is_empty())
 }
 
+/// Loads the word list the sound-alike pass checks, so the first paste does
+/// not wait for it. Cheap after the first call.
+pub fn warm_sound_alike() {
+    let _ = sound_alike::english::knows(b"a");
+}
+
 /// The sound-alike pass: a transcript word, or a short run of words, that is
 /// close to a dictionary word in spelling AND in pronunciation becomes that
 /// word ("Nemedron" → "Nemotron", "clawed code" → "Claude Code").
@@ -499,6 +505,15 @@ mod sound_alike {
     const LONE_SOUND: f64 = 0.25;
     /// ...or pronunciation identical and spelling a little further.
     const LONE_SPELL_SAME_SOUND: f64 = 0.30;
+    /// ...or, for a word no English dictionary knows, pronunciation off by
+    /// one sound and up to this much of the spelling ("Kodasara" →
+    /// "Codasera", "bitsius" → "bitcs": how a name sounds when spoken, which
+    /// the stricter tiers miss). Needs `LOOSE_MIN_LETTERS` letters, a sound
+    /// key of `LOOSE_MIN_SOUNDS` and the same first two sounds, so short or
+    /// modern words the 1934 word list lacks ("bytes", "email") stay as heard.
+    const LOOSE_SPELL: f64 = 0.45;
+    const LOOSE_MIN_SOUNDS: usize = 4;
+    const LOOSE_MIN_LETTERS: usize = 6;
     /// A word next to an exact anchor: both moderately close...
     const ANCHORED_SPELL: f64 = 0.34;
     const ANCHORED_SOUND: f64 = 0.34;
@@ -918,13 +933,19 @@ mod sound_alike {
         {
             return None;
         }
-        let spell = ratio(joined, target, LONE_SPELL_SAME_SOUND)?;
+        let spell = ratio(joined, target, LOOSE_SPELL)?;
         let sound = ratio(key, target_key, LONE_SOUND)?;
         let ok = if joined.len() < 5 {
             sound == 0.0 && spell <= LONE_SPELL
         } else {
             (spell <= LONE_SPELL && sound <= LONE_SOUND)
                 || (sound == 0.0 && spell <= LONE_SPELL_SAME_SOUND)
+                || (spell <= LOOSE_SPELL
+                    && joined.len() >= LOOSE_MIN_LETTERS
+                    && key.len().max(target_key.len()) >= LOOSE_MIN_SOUNDS
+                    && key.get(..2).is_some_and(|start| target_key.starts_with(start))
+                    && edit_distance(key, target_key, 1).is_some()
+                    && !english::knows(joined))
         };
         ok.then_some((spell + sound) / 2.0)
     }
@@ -1166,6 +1187,85 @@ mod sound_alike {
         "yeah", "year", "yes", "yet", "you", "young", "your", "yourself", "audio", "bug",
         "app", "tab", "web", "site", "upload", "online", "account", "setting",
     ];
+
+    /// The system's English word list (macOS `/usr/share/dict/words`, Webster's
+    /// 2nd, about 236,000 words), for the loose tier only: a word it knows is
+    /// a real word, never a misheard name. Read once, on first use, into one
+    /// sorted buffer. Without the list (Windows, a Linux with none) the loose
+    /// tier is off.
+    pub(crate) mod english {
+        use std::sync::OnceLock;
+
+        const WORDS: &str = "/usr/share/dict/words";
+
+        struct List {
+            bytes: Vec<u8>,
+            starts: Vec<u32>,
+        }
+
+        impl List {
+            fn word(&self, i: usize) -> &[u8] {
+                let end = self.starts.get(i + 1).map_or(self.bytes.len(), |&e| e as usize);
+                &self.bytes[self.starts[i] as usize..end]
+            }
+
+            fn contains(&self, word: &[u8]) -> bool {
+                let (mut lo, mut hi) = (0, self.starts.len());
+                while lo < hi {
+                    let mid = (lo + hi) / 2;
+                    match self.word(mid).cmp(word) {
+                        std::cmp::Ordering::Less => lo = mid + 1,
+                        std::cmp::Ordering::Greater => hi = mid,
+                        std::cmp::Ordering::Equal => return true,
+                    }
+                }
+                false
+            }
+        }
+
+        fn list() -> Option<&'static List> {
+            static LIST: OnceLock<Option<List>> = OnceLock::new();
+            LIST.get_or_init(|| {
+                let text = std::fs::read_to_string(WORDS).ok()?;
+                let mut words: Vec<String> = text
+                    .lines()
+                    .map(|w| w.trim().to_ascii_lowercase())
+                    .filter(|w| !w.is_empty())
+                    .collect();
+                words.sort_unstable();
+                words.dedup();
+                let mut bytes = Vec::with_capacity(words.iter().map(String::len).sum());
+                let mut starts = Vec::with_capacity(words.len());
+                for word in &words {
+                    starts.push(bytes.len() as u32);
+                    bytes.extend_from_slice(word.as_bytes());
+                }
+                Some(List { bytes, starts })
+            })
+            .as_ref()
+        }
+
+        /// Whether the list is there (the loose tier can run).
+        #[cfg(test)]
+        pub(crate) fn available() -> bool {
+            list().is_some()
+        }
+
+        /// Whether a lowercase word, or it without a simple ending, is in the
+        /// list. True when there is no list, so the loose tier stays off.
+        pub(crate) fn knows(word: &[u8]) -> bool {
+            let Some(list) = list() else {
+                return true;
+            };
+            if list.contains(word) {
+                return true;
+            }
+            ["s", "es", "d", "ed", "ing", "er", "ers", "ly"].iter().any(|suffix| {
+                word.strip_suffix(suffix.as_bytes())
+                    .is_some_and(|stem| stem.len() >= 3 && list.contains(stem))
+            })
+        }
+    }
 
     fn common() -> &'static HashSet<&'static str> {
         static SET: OnceLock<HashSet<&'static str>> = OnceLock::new();
@@ -1716,6 +1816,26 @@ mod tests {
         );
         assert_eq!(fix("the Sherpa guided us", &d), "the Sherpa guided us");
         assert_eq!(fix("venkataraman", &d), "venkataraman");
+    }
+
+    #[test]
+    fn sound_alike_fixes_names_as_they_are_spoken() {
+        // macOS always has the word list; elsewhere the loose tier is off.
+        if cfg!(target_os = "macos") {
+            assert!(sound_alike::english::available());
+        } else if !sound_alike::english::available() {
+            return;
+        }
+        let d = vec![entry("Codasera", &[]), entry("bitcs", &[]), entry("vaibhav", &[]), entry("heygen", &[])];
+        assert_eq!(fix("words like Kodasara, bitsius and nagmani", &d), "words like Codasera, bitcs and nagmani");
+        // Too far to guess, and real English words, stay as heard.
+        assert_eq!(fix("ask vapa", &d), "ask vapa");
+        assert_eq!(fix("good hygiene matters", &d), "good hygiene matters");
+        assert_eq!(fix("the coders said", &d), "the coders said");
+        // Modern words the 1934 list lacks are not names either.
+        for line in ["it sends bytes", "send an email", "okay then", "the backend team", "a podcast episode"] {
+            assert_eq!(fix(line, &d), line);
+        }
     }
 
     #[test]

@@ -263,6 +263,39 @@ pub(crate) use imp::model_chosen_by_user;
 /// Windows and Linux have no Neural Engine, so no FluidAudio model exists
 /// there. An enum with no values keeps the shared code below free of `cfg`s:
 /// every match on it is empty and every `parse` is `None`.
+/// This PC's hardware, for the low-end rule (`transcription_choice::
+/// low_end`): read once per launch.
+#[cfg(any(target_os = "windows", target_os = "linux"))]
+pub(crate) mod pc {
+    use crate::transcription_choice::{self as choice, Hardware};
+
+    pub(crate) fn hardware() -> Hardware {
+        static HARDWARE: std::sync::OnceLock<Hardware> = std::sync::OnceLock::new();
+        *HARDWARE.get_or_init(|| {
+            let hardware = Hardware {
+                memory_mb: crate::recording_health::total_memory_bytes().map(|bytes| bytes / (1024 * 1024)),
+                logical_cpus: std::thread::available_parallelism()
+                    .ok()
+                    .map(|cpus| u32::try_from(cpus.get()).unwrap_or(u32::MAX)),
+            };
+            tracing::info!(
+                memory_mb = hardware.memory_mb,
+                logical_cpus = hardware.logical_cpus,
+                low_end = choice::low_end(hardware),
+                "speech hardware"
+            );
+            hardware
+        })
+    }
+
+    /// Too slow to run speech-to-text on the CPU without slowing the user
+    /// down: Clipy cloud is the default and the 482 MB model is never the
+    /// recommended one.
+    pub(crate) fn low_end() -> bool {
+        choice::low_end(hardware())
+    }
+}
+
 #[cfg(any(target_os = "windows", target_os = "linux"))]
 mod no_ane {
     use std::sync::atomic::AtomicBool;
@@ -540,21 +573,15 @@ mod imp {
         choice::recommended(engines(), mac_language()).and_then(ChosenModel::parse)
     }
 
-    /// The model Windows Settings recommends, by the PC's language
-    /// (`transcription_choice::recommended_windows`), the one that downloads
-    /// by itself there.
-    #[cfg(target_os = "windows")]
+    /// The model Windows Settings recommends, by the PC's language and
+    /// whether it is low-end (`transcription_choice::recommended_windows`),
+    /// the one that downloads by itself there. Linux runs the same CPU
+    /// models, so it recommends the same way, by the user's locale (`LANG`
+    /// and friends).
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
     fn recommended_model() -> Option<ChosenModel> {
         let language = crate::local::system_language();
-        ChosenModel::parse(choice::recommended_windows(language.as_deref()))
-    }
-
-    /// Linux runs the same CPU models as Windows, so it recommends the same
-    /// way, by the user's locale (`LANG` and friends).
-    #[cfg(target_os = "linux")]
-    fn recommended_model() -> Option<ChosenModel> {
-        let language = crate::local::system_language();
-        ChosenModel::parse(choice::recommended_windows(language.as_deref()))
+        ChosenModel::parse(choice::recommended_windows(language.as_deref(), super::pc::low_end()))
     }
 
     /// The model ids Settings lists, in order (`transcription_choice`).
@@ -568,7 +595,7 @@ mod imp {
     #[cfg(any(target_os = "windows", target_os = "linux"))]
     fn listed(in_use: Option<&str>) -> Vec<String> {
         let language = crate::local::system_language();
-        choice::listed_windows(language.as_deref(), in_use)
+        choice::listed_windows(language.as_deref(), super::pc::low_end(), in_use)
     }
 
     pub(super) fn parse_engine(value: &str) -> Option<Option<ChosenModel>> {

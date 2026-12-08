@@ -1,5 +1,6 @@
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
+import { useTranslations } from "use-intl";
 import { ANNOTATION_WIDTH_MAX, ANNOTATION_WIDTH_MIN, getAnnotationColor, getAnnotationWidth, isAnnotationColor, type AnnotationColor } from "../lib/annotation";
 import { getCursorTrailEnabled } from "../lib/bridge";
 import { flareOpacity, splitTrail, strokeFlarePath, trailSplitDistance } from "../lib/flareTrail";
@@ -38,12 +39,16 @@ function backingSize(): { width: number; height: number } {
 }
 
 export default function CursorTrail() {
+  const t = useTranslations("desktop.cursorTrail");
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const pointsRef = useRef<TrailPoint[]>([]);
   const lastDrawnAtRef = useRef(0);
   const hadContentRef = useRef(false);
   // Set by an invisible sample; the next visible point starts a new stroke.
   const breakPendingRef = useRef(false);
+  // The pointer is on a display the take does not record: the overlay
+  // followed it there so the drawing shows, and says it is not recorded.
+  const [offCapture, setOffCapture] = useState(false);
 
   useEffect(() => {
     let disposed = false;
@@ -207,6 +212,7 @@ export default function CursorTrail() {
       breakPendingRef.current = true;
     };
     register(listen("annotation-clear", clear));
+    register(listen<boolean>("cursor-trail-off-capture", ({ payload }) => setOffCapture(payload === true)));
     void getAnnotationColor().then((value) => { if (!disposed && !receivedColor && isAnnotationColor(value)) color = value; }).catch(() => {});
     void getCursorTrailEnabled().then((value) => { if (!disposed && !receivedMode) enabled = value; }).catch(() => {});
     const canvas = canvasRef.current;
@@ -249,6 +255,11 @@ export default function CursorTrail() {
   return (
     <main className="h-full w-full overflow-hidden bg-transparent">
       <canvas ref={canvasRef} className="h-full w-full cursor-crosshair touch-none" aria-label="Annotation canvas" />
+      {offCapture ? (
+        <div className="pointer-events-none fixed left-1/2 top-10 -translate-x-1/2 rounded-full bg-black/80 px-4 py-2 text-[13px] font-medium text-white shadow-lg">
+          {t("offCapture")}
+        </div>
+      ) : null}
     </main>
   );
 }

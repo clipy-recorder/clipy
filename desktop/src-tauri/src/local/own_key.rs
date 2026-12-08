@@ -18,8 +18,8 @@
 //! The official app also runs Clipy transcription (beta) here: Clipy's hosted
 //! service, which transcribes with Deepgram on Clipy's key, reached with the
 //! signed-in Clipy token. It is a choice in Settings, Transcription on the
-//! Mac and Windows, and Windows' default until the user picks a speech
-//! model. Same rules as a provider: the
+//! Mac, Windows and Linux, and the default on Windows and Linux until the
+//! user picks a speech model. Same rules as a provider: the
 //! recipient is recorded before any audio leaves, a failure fails the take
 //! with Retry, nothing falls back, and Dictate keeps its engine.
 
@@ -104,9 +104,9 @@ pub(crate) fn is_clipy(recipient: &Recipient) -> bool {
     recipient.name == CLIPY
 }
 
-/// Clipy transcription for recordings: chosen in Settings (Mac, Windows),
-/// and Windows' default until the user picks a speech model
-/// (`settings::clipy_transcription_on`).
+/// Clipy transcription for recordings: chosen in Settings (Mac, Windows,
+/// Linux), and the default on Windows and Linux until the user picks a
+/// speech model (`settings::clipy_transcription_on`).
 
 fn clipy_chosen<R: Runtime>(_app: &AppHandle<R>) -> bool {
     false

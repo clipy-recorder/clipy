@@ -79,7 +79,9 @@
       "saveVideoTitle": "Save video",
       "exportZipTitle": "Export recording as ZIP",
       "videoFilter": "MP4 video",
-      "zipFilter": "ZIP archive"
+      "zipFilter": "ZIP archive",
+      "saveDocumentTitle": "Save as Word",
+      "wordFilter": "Word document"
     },
     "agentConsent": {
       "title": "Clipy: allow AI agents to record?",
@@ -615,6 +617,10 @@
       },
       "fallbackMac": "If it can't be reached, this Mac transcribes instead.",
       "fallbackPc": "If a dictation can't reach it, this {device} transcribes it instead.",
+      "recommended": "Recommended for this {device}",
+      "reasonSlow": "Recommended because this {device} has {memory} GB of memory and {cpus} processor threads, where a speech model runs slowly. Clipy cloud streams your words while you talk.",
+      "reasonSlowUnknown": "Recommended because a speech model runs slowly on this {device}. Clipy cloud streams your words while you talk.",
+      "reasonFast": "Recommended because Clipy cloud streams your words while you talk, so a dictation pastes right after you let go. The speech model below stays as the fallback.",
       "save": "Save",
       "saving": "Saving…",
       "saved": "Saved."
@@ -1036,6 +1042,22 @@
       "record": "Record",
       "notNow": "Not now",
       "accepted": "System audio is on. Choose what to share and press Record; Clipy stops when the {app} call ends."
+    },
+    "localPitch": {
+      "notNow": "Not now",
+      "cards": {
+        "shareTrial": {
+          "title": "Share it as a link",
+          "body": "Sign in to Clipy and any recording can become a link anyone can watch, with no signup to watch. Their AI agent reads the same link.",
+          "cta": "Start free trial",
+          "note": "{days}-day free trial, no card."
+        },
+        "lifetime": {
+          "title": "Clipy Pro, paid once",
+          "body": "One payment, Pro on every device for good.",
+          "cta": "Get lifetime"
+        }
+      }
     }
   },
   "notes": {
@@ -1298,6 +1320,46 @@
       "title": "Send it to someone",
       "body": "Save video gives you one MP4 with a readable name. Save it to your Desktop, or straight into a OneDrive, Dropbox or Google Drive folder, then send it in Teams, Slack or email.",
       "zip": "Export as ZIP keeps the AREC, screenshots and transcript together, so the other person's agent can read it too."
+    },
+    "generate": {
+      "title": "Generate",
+      "subtitle": "Turn this recording into a document you can send.",
+      "types": {
+        "sop": {
+          "label": "SOP",
+          "description": "A standard operating procedure your team can follow without watching the recording, with a screenshot for each step it shows."
+        },
+        "how_to_guide": {
+          "label": "How-to guide",
+          "description": "A step-by-step walkthrough with screenshots, written for someone doing this for the first time."
+        },
+        "bug_report": {
+          "label": "Bug report",
+          "description": "A filable bug report: what broke, steps to reproduce, and expected against actual behavior."
+        },
+        "qa_steps": {
+          "label": "QA steps",
+          "description": "A test plan with numbered steps and the expected result of each, ready for a tester to run."
+        },
+        "pr_description": {
+          "label": "PR description",
+          "description": "A pull-request description: what changed, why, and how the recording shows it working."
+        },
+        "code_doc": {
+          "label": "Code doc",
+          "description": "Technical documentation of the code, systems and behavior shown in the recording."
+        }
+      },
+      "generate": "Generate {label}",
+      "generating": "Writing your {label}…",
+      "regenerate": "Regenerate",
+      "generatedAt": "Generated {time}",
+      "copy": "Copy text",
+      "copied": "Copied",
+      "saveWord": "Save as Word…",
+      "saving": "Saving…",
+      "savePdf": "Save as PDF…",
+      "disclosure": "Sends the transcript, key-moment captions and clicked-element labels to Clipy to write the document. The video and screenshots stay on this {device}, and the document is saved next to the recording."
     },
     "processing": "Clipy is finishing this recording on your {device}. It stays here the whole time.",
     "empty": {
@@ -1891,5 +1953,8 @@
     "where": "Spelled your way from now on.",
     "undo": "Undo",
     "close": "Close"
+  },
+  "cursorTrail": {
+    "offCapture": "This screen is not being recorded. Clipy is recording another display."
   }
 }

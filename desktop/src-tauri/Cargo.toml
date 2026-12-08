@@ -100,11 +100,22 @@ clipy-local-edition = { path = "crates/clipy-local-edition", optional = true }
 # call detector. Pure Rust, no network (the notes request goes through
 # clipy-local-moments' client).
 clipy-local-meetings = { path = "crates/clipy-local-meetings" }
+pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
 
 # Only the native audio capture backends open cpal streams. Linux uses its
 # ALSA host, whose default device PipeWire and PulseAudio both serve.
 [target.'cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))'.dependencies]
 cpal = "0.15"
+# Streamed Clipy cloud dictation (`cloud_stream.rs`) on every desktop, which
+# connects out over rustls with the same webpki roots reqwest uses; on the
+# Mac also the camera preview socket (`camera_preview_ws.rs`), the transport
+# Cap uses for its camera window.
+futures = "0.3"
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake", "connect", "rustls-tls-webpki-roots"] }
+# Both rustls crypto backends are in the tree (reqwest picks ring itself), so
+# the streamed dictation installs ring as the process default before it
+# connects; rustls cannot choose between two on its own.
+rustls = { version = "0.23", default-features = false, features = ["ring"] }
 
 # macOS reads the cursor through Core Graphics.
 [target.'cfg(not(target_os = "macos"))'.dependencies]
@@ -147,13 +158,9 @@ clipy-local-edition = { path = "crates/clipy-local-edition", optional = true, fe
 trash = "5"
 
 [target.'cfg(target_os = "macos")'.dependencies]
-futures = "0.3"
 security-framework = "3"
 cap-camera = { git = "https://github.com/CapSoftware/Cap", rev = "52b0acc85570abf77748fe5533a42fbc0f2de556", package = "cap-camera" }
 cap-camera-ffmpeg = { git = "https://github.com/CapSoftware/Cap", rev = "52b0acc85570abf77748fe5533a42fbc0f2de556", package = "cap-camera-ffmpeg" }
-# Camera preview socket (`camera_preview_ws.rs`), the transport Cap uses for
-# its camera window.
-tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
 # Optional open-source transcription models (Settings → Transcription,
 # `transcription_models.rs`). sherpa-onnx is linked in (about 5.6 MB of the
 # DMG); the models themselves download only when the user asks. Same name as
@@ -256,6 +263,9 @@ windows = { version = "0.58", features = [
     # Clipboard history pastes into the previous window with SendInput; the
     # Dictate key is read with GetAsyncKeyState (`talk.rs`).
     "Win32_UI_Input_KeyboardAndMouse",
+    # GetModuleHandleW, for the low-level keyboard hook that takes Esc during
+    # a Talk take or the window picker (`esc_swallow.rs`).
+    "Win32_System_LibraryLoader",
     # The user's locale, for the recommended transcription model.
     "Win32_Globalization",
 ] }

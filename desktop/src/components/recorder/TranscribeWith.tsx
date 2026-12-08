@@ -10,7 +10,7 @@ import {
   type TranscriptionKind,
 } from "../../edition-local/settings-api";
 import { TRANSCRIPTION_PROVIDERS, transcriptionProvider } from "../../edition-local/transcriptionProviders";
-import { getClipyTranscription, setClipyTranscription } from "../../lib/bridge";
+import { getClipyTranscription, setClipyTranscription, type ClipyTranscriptionDto } from "../../lib/bridge";
 import { deviceName, hasAppleSpeech } from "../../lib/platform";
 import { Icon, InlineSelect, SectionTitle, type IconName } from "./ui";
 
@@ -18,6 +18,7 @@ import { Icon, InlineSelect, SectionTitle, type IconName } from "./ui";
 export type Where = "device" | "clipy" | "key";
 
 type Stored = LocalSettingsDto["transcription"];
+type ClipyState = ClipyTranscriptionDto;
 
 const FIELD = "w-full rounded-xl bg-surface px-3 py-2 text-[14px] text-ink-text placeholder:text-ink-muted";
 const BUTTON =
@@ -47,11 +48,13 @@ function noProvider(): NonNullable<SaveLocalSettingsRequest["transcription"]> {
  * again). Dictation in the cloud falls back to the speech model on this
  * computer when the cloud is slow or unreachable (`CloudDictation` in
  * `talk.rs`), and on the Mac so does a recording (`process` in `local`).
+ * On Windows and Linux the Clipy tile says it is recommended for this PC,
+ * with the reason (`recommended` from Rust: slow hardware, or streaming).
  */
 export function TranscribeWith({ onChange }: { onChange?: (where: Where) => void } = {}) {
   const t = useTranslations("desktop.settings.transcribeWith");
   const [stored, setStored] = useState<Stored | null>(null);
-  const [clipy, setClipy] = useState({ supported: false, on: false });
+  const [clipy, setClipy] = useState<ClipyState>({ supported: false, on: false });
   const [where, setWhere] = useState<Where>("device");
   const [provider, setProvider] = useState<TranscriptionKind>(FIRST_PROVIDER);
   const [keyDraft, setKeyDraft] = useState("");
@@ -66,7 +69,7 @@ export function TranscribeWith({ onChange }: { onChange?: (where: Where) => void
 
   /** Shows the saved settings; `keepForm` updates only what is saved. */
   const show = useCallback(
-    (settings: Stored, clipyState: { supported: boolean; on: boolean }, keepForm = false) => {
+    (settings: Stored, clipyState: ClipyState, keepForm = false) => {
       setStored(settings);
       setClipy(clipyState);
       const next = whereOf(settings, clipyState.on);
@@ -83,7 +86,7 @@ export function TranscribeWith({ onChange }: { onChange?: (where: Where) => void
 
   const load = useCallback(
     (keepForm = false) => {
-      const off = { supported: false, on: false };
+      const off: ClipyState = { supported: false, on: false };
       Promise.all([getLocalSettings(), getClipyTranscription().then((state) => state ?? off, () => off)])
         .then(([settings, clipyState]) => show(settings.transcription, clipyState, keepForm))
         .catch((err) => setMessage({ tone: "error", text: String(err) }));
@@ -154,7 +157,17 @@ export function TranscribeWith({ onChange }: { onChange?: (where: Where) => void
       model.trim() !== (stored.model ?? ""));
   editing.current = keyDirty;
 
-  const tiles: { value: Where; icon: IconName; title: string; body: string; badge?: string }[] = [
+  // Windows and Linux: Clipy cloud is the recommended choice, and why.
+  const recommended = clipy.supported ? clipy.recommended ?? null : null;
+  const reason = !recommended
+    ? null
+    : !recommended.lowEnd
+      ? t("reasonFast")
+      : recommended.memoryGb != null && recommended.logicalCpus != null
+        ? t("reasonSlow", { device: deviceName, memory: recommended.memoryGb, cpus: recommended.logicalCpus })
+        : t("reasonSlowUnknown", { device: deviceName });
+
+  const tiles: { value: Where; icon: IconName; title: string; body: string; badges?: string[] }[] = [
     {
       value: "device",
       icon: "laptop",
@@ -162,7 +175,15 @@ export function TranscribeWith({ onChange }: { onChange?: (where: Where) => void
       body: hasAppleSpeech ? t("device.body", { device: deviceName }) : t("device.bodyPc", { device: deviceName }),
     },
     ...(clipy.supported
-      ? [{ value: "clipy" as Where, icon: "cloudUpload" as IconName, title: t("clipy.title"), body: t("clipy.body"), badge: t("beta") }]
+      ? [
+          {
+            value: "clipy" as Where,
+            icon: "cloudUpload" as IconName,
+            title: t("clipy.title"),
+            body: t("clipy.body"),
+            badges: recommended ? [t("recommended", { device: deviceName }), t("beta")] : [t("beta")],
+          },
+        ]
       : []),
     { value: "key", icon: "lock", title: t("key.title"), body: t("key.body") },
   ];
@@ -202,9 +223,11 @@ export function TranscribeWith({ onChange }: { onChange?: (where: Where) => void
               </span>
               <span className="flex flex-wrap items-center gap-1.5 text-[15px] font-bold text-ink-text">
                 {tile.title}
-                {tile.badge && (
-                  <span className="rounded-full bg-spark-50 px-2 py-0.5 text-[10px] font-bold text-[#9A6400]">{tile.badge}</span>
-                )}
+                {tile.badges?.map((badge) => (
+                  <span key={badge} className="rounded-full bg-spark-50 px-2 py-0.5 text-[10px] font-bold text-[#9A6400]">
+                    {badge}
+                  </span>
+                ))}
               </span>
               <span className="mt-1 text-[12px] leading-snug text-ink-secondary">{tile.body}</span>
             </button>
@@ -221,6 +244,7 @@ export function TranscribeWith({ onChange }: { onChange?: (where: Where) => void
             {t("clipy.detail", { device: deviceName })} {fallback}
           </p>
         )}
+        {reason && where !== "key" && <p className="mt-1.5">{reason}</p>}
         {where === "key" && (
           <div className="space-y-2">
             <div className="flex items-center gap-2">

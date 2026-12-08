@@ -79,7 +79,9 @@
       "saveVideoTitle": "Guardar vídeo",
       "exportZipTitle": "Exportar grabación como ZIP",
       "videoFilter": "Vídeo MP4",
-      "zipFilter": "Archivo ZIP"
+      "zipFilter": "Archivo ZIP",
+      "saveDocumentTitle": "Guardar como Word",
+      "wordFilter": "Documento de Word"
     },
     "agentConsent": {
       "title": "Clipy: ¿permitir que agentes de IA graben?",
@@ -718,6 +720,22 @@
       "confirmTitle": "¿Cerrar sesión en este {device}?",
       "confirmBody": "Tus grabaciones se quedan en tu biblioteca. La próxima persona que inicie sesión grabará en su propia cuenta.",
       "cancel": "Cancelar"
+    },
+    "localPitch": {
+      "notNow": "Ahora no",
+      "cards": {
+        "shareTrial": {
+          "title": "Compártelo como enlace",
+          "body": "Inicia sesión en Clipy y cualquier grabación puede convertirse en un enlace que cualquiera puede ver, sin registrarse para verlo. Su agente de IA lee el mismo enlace.",
+          "cta": "Empezar prueba gratis",
+          "note": "Prueba gratis de {days} días, sin tarjeta."
+        },
+        "lifetime": {
+          "title": "Clipy Pro, un solo pago",
+          "body": "Un pago, Pro en todos tus dispositivos para siempre.",
+          "cta": "Obtener de por vida"
+        }
+      }
     }
   },
   "notes": {
@@ -1293,6 +1311,51 @@
     "hints": {
       "crop": "Arrastra el área que quieres conservar. El recorte se aplica al copiar o subir.",
       "cut": "Arrastra hacia abajo por las filas o hacia los lados por las columnas para quitar esa franja y unir el resto al copiar o subir. Haz clic en una franja para conservarla."
+    }
+  },
+  "cursorTrail": {
+    "offCapture": "Esta pantalla no se está grabando. Clipy está grabando otra pantalla."
+  },
+  "library": {
+    "generate": {
+      "title": "Generar",
+      "subtitle": "Convierte esta grabación en un documento que puedes enviar.",
+      "types": {
+        "sop": {
+          "label": "POE",
+          "description": "Un procedimiento operativo estándar que tu equipo puede seguir sin ver la grabación, con una captura de pantalla para cada paso que muestra."
+        },
+        "how_to_guide": {
+          "label": "Guía paso a paso",
+          "description": "Un recorrido paso a paso con capturas de pantalla, escrito para alguien que lo hace por primera vez."
+        },
+        "bug_report": {
+          "label": "Informe de error",
+          "description": "Un informe de error listo para registrar: qué falló, cómo reproducirlo y el comportamiento esperado frente al real."
+        },
+        "qa_steps": {
+          "label": "Pasos de QA",
+          "description": "Un plan de pruebas con pasos numerados y el resultado esperado de cada uno, listo para que lo ejecute un tester."
+        },
+        "pr_description": {
+          "label": "Descripción de PR",
+          "description": "Una descripción de pull request: qué cambió, por qué y cómo la grabación muestra que funciona."
+        },
+        "code_doc": {
+          "label": "Documentación de código",
+          "description": "Documentación técnica del código, los sistemas y el comportamiento que muestra la grabación."
+        }
+      },
+      "generate": "Generar {label}",
+      "generating": "Escribiendo tu {label}…",
+      "regenerate": "Volver a generar",
+      "generatedAt": "Generado {time}",
+      "copy": "Copiar texto",
+      "copied": "Copiado",
+      "saveWord": "Guardar como Word…",
+      "saving": "Guardando…",
+      "savePdf": "Guardar como PDF…",
+      "disclosure": "Envía la transcripción, los subtítulos de los momentos clave y las etiquetas de los elementos en los que hiciste clic a Clipy para escribir el documento. El video y las capturas de pantalla se quedan en este {device}, y el documento se guarda junto a la grabación."
     }
   }
 }

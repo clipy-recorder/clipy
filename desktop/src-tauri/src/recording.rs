@@ -4347,6 +4347,7 @@ async fn start_capture<R: Runtime>(
         source,
         video.max_height,
         video.window_capture,
+        video.follow_pointer,
     );
     let (uploader_res, capture_res) = tokio::join!(uploader_fut, capture_fut);
     let uploader = match uploader_res {
@@ -4387,6 +4388,7 @@ async fn start_capture<R: Runtime>(
         height,
         capture: cursor_capture,
         window_follow,
+        display_follow,
         stream_stats,
     } = handles;
     let mut system_audio_rx = system_audio_rx;
@@ -5190,11 +5192,21 @@ async fn start_capture<R: Runtime>(
         }),
         _ => None,
     };
-    let cursor_tracker = cursor_capture.map(|_| {
-        crate::cursor_track::CursorTracker::start_paused_aware_with_capture_timeline(
+    // A Show take moves to the display the user points at; each move
+    // lands in `capture_timeline` the same way.
+    let cursor_tracker = cursor_capture.map(|initial| match display_follow {
+        Some(follow) => crate::cursor_track::CursorTracker::start_paused_aware_following_display(
+            pause.clone(),
+            crate::cursor_track::DisplayFollowConfig {
+                initial,
+                display: follow.display,
+                content: follow.content,
+            },
+        ),
+        None => crate::cursor_track::CursorTracker::start_paused_aware_with_capture_timeline(
             pause.clone(),
             capture_timeline,
-        )
+        ),
     });
 
     // Resource samples once a minute, for Instant takes that upload (Local AI

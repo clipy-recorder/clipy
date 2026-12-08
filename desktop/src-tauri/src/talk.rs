@@ -16,7 +16,10 @@
 //!   dictation take, since holding Control is how it is started.
 //! - Hold a key to talk; letting go stops the take and pastes.
 //! - Double-tap it to talk hands-free; tap it once more to stop and paste.
-//! - Esc throws the take away and pastes nothing.
+//! - Esc throws the take away and pastes nothing. While a take lives (from
+//!   its start until it pastes or is thrown away) Esc is Clipy's alone: the
+//!   app in front never sees it, so cancelling a take cannot also interrupt
+//!   that app (in Claude, Esc stops the running turn). `esc_swallow.rs`.
 //! - While showing, hold Control to point, exactly as in any recording.
 //!
 //! Rules this module keeps:
@@ -37,10 +40,12 @@
 //!
 //! Windows: Show and Dictate. The keys are read by
 //! polling `GetAsyncKeyState` every 15 ms, the same model as the Mac's
-//! `CGEventSourceKeyState` polling, into the same `TalkTracker`: no
-//! low-level keyboard hook, so Clipy can never slow down or swallow anyone's
-//! typing (Windows removes a hook that answers slowly, and every keystroke
-//! system-wide waits on it). Dictation's words come from the model
+//! `CGEventSourceKeyState` polling, into the same `TalkTracker`: the keys
+//! are never read through a low-level keyboard hook, so Clipy cannot slow
+//! down anyone's typing (Windows removes a hook that answers slowly, and
+//! every keystroke system-wide waits on it). The one hook is the Esc filter
+//! of a live take (`esc_swallow.rs`), on its own thread and only for the
+//! length of the take. Dictation's words come from the model
 //! downloaded in Settings → Transcription, run on the PC after the release;
 //! a Show take is a Local take transcribed by that model or by Clipy. Both
 //! paste with Ctrl+V (`SendInput`). Allowed Windows keys: Ctrl, Right Ctrl
@@ -52,9 +57,10 @@
 //!
 //! Linux (X11): the Windows design, run by the same code (`win`). The keys
 //! are polled every 15 ms with the core protocol's `QueryKeymap` (which keys
-//! are down, never what was typed; no grab, no XRecord, no input device
-//! opened), mapped to the Windows key codes (`x11_keys`) so `win_read_keys`
-//! and `win_captured_key` read them unchanged. It is opt in: no key is set
+//! are down, never what was typed; no XRecord, no input device opened,
+//! and no grab except Esc while a take lives, `esc_swallow.rs`), mapped to
+//! the Windows key codes (`x11_keys`) so `win_read_keys` and
+//! `win_captured_key` read them unchanged. It is opt in: no key is set
 //! until the user picks one in Settings → Shortcuts, and until then nothing
 //! reads the keyboard. The same keys as Windows are allowed (Alt opens menus
 //! and Super belongs to the desktop here too). Dictation uses the model of
@@ -1444,34 +1450,26 @@ const CLOUD_DICTATION_MAX_WAIT_MS: u64 = 30_000;
 impl CloudDictation {
     /// Starts sending `pcm`, or `None` when the cloud is not chosen.
     fn start(app: &AppHandle, pcm: &[f32]) -> Option<Self> {
-        #[cfg(any(target_os = "macos", target_os = "windows"))]
-        {
-            if pcm.is_empty() || !crate::local::recordings_transcribed_elsewhere(app) {
-                return None;
-            }
-            let audio_ms = pcm.len() as u64 * 1000 / u64::from(crate::dictation::PCM_RATE);
-            let wait = Duration::from_millis(
-                (CLOUD_DICTATION_BASE_WAIT_MS + audio_ms / 2).min(CLOUD_DICTATION_MAX_WAIT_MS),
-            );
-            let cancel = clipy_local_stt::CancelToken::new();
-            let (app, pcm, token) = (app.clone(), pcm.to_vec(), cancel.clone());
-            let task = tauri::async_runtime::spawn_blocking(move || {
-                let started = std::time::Instant::now();
-                crate::local::transcribe_dictation_in_cloud(&app, &pcm, &token)
-                    .map(|result| (result, started.elapsed()))
-            });
-            Some(CloudDictation {
-                task,
-                cancel,
-                deadline: tokio::time::Instant::now() + wait,
-                wait,
-            })
+        if pcm.is_empty() || !crate::local::recordings_transcribed_elsewhere(app) {
+            return None;
         }
-        #[cfg(target_os = "linux")]
-        {
-            let _ = (app, pcm);
-            None
-        }
+        let audio_ms = pcm.len() as u64 * 1000 / u64::from(crate::dictation::PCM_RATE);
+        let wait = Duration::from_millis(
+            (CLOUD_DICTATION_BASE_WAIT_MS + audio_ms / 2).min(CLOUD_DICTATION_MAX_WAIT_MS),
+        );
+        let cancel = clipy_local_stt::CancelToken::new();
+        let (app, pcm, token) = (app.clone(), pcm.to_vec(), cancel.clone());
+        let task = tauri::async_runtime::spawn_blocking(move || {
+            let started = std::time::Instant::now();
+            crate::local::transcribe_dictation_in_cloud(&app, &pcm, &token)
+                .map(|result| (result, started.elapsed()))
+        });
+        Some(CloudDictation {
+            task,
+            cancel,
+            deadline: tokio::time::Instant::now() + wait,
+            wait,
+        })
     }
 
     /// The cloud's words, or `None` to keep the local ones.
@@ -1557,6 +1555,10 @@ mod mac {
         started: Instant,
         /// Stop or Esc arrived while the capture was still starting.
         pending: Option<End>,
+        /// Esc is Clipy's while the take lives: the app in front never sees
+        /// it (`esc_swallow.rs`). Removed with the session, after the paste
+        /// or the discard, whichever way the take ends.
+        esc: crate::esc_swallow::EscSwallow,
     }
 
     static SESSION: parking_lot::Mutex<Option<Session>> = parking_lot::Mutex::new(None);
@@ -1567,6 +1569,12 @@ mod mac {
 
     fn session_kind() -> Option<TalkKind> {
         SESSION.lock().as_ref().map(|s| s.kind)
+    }
+
+    /// Esc as the take's filter saw it: a press it swallowed may not show in
+    /// the polled key state.
+    fn swallowed_escape() -> bool {
+        SESSION.lock().as_ref().is_some_and(|s| s.esc.escape())
     }
 
     /// Ends the session. Flare comes back with it, and the dictation pill
@@ -1741,7 +1749,9 @@ mod mac {
                 reconcile(&app, &mut trackers[i]);
                 let in_take = session_kind() == Some(kind);
                 let now_ms = clock.elapsed().as_millis() as u64;
-                match trackers[i].update(read_keys(keys[i], in_take), now_ms) {
+                let mut read = read_keys(keys[i], in_take);
+                read.escape |= in_take && swallowed_escape();
+                match trackers[i].update(read, now_ms) {
                     Some(TalkAction::Start(mode)) => {
                         if !try_begin(&app, kind) {
                             trackers[i].clear_active();
@@ -1833,6 +1843,7 @@ mod mac {
                 released_in: None,
                 started: Instant::now(),
                 pending: None,
+                esc: crate::esc_swallow::EscSwallow::start("talk take"),
             });
         }
         // First, before the microphone opens, so the key press is answered
@@ -1911,6 +1922,7 @@ mod mac {
                 if session.pending != Some(End::Cancel) {
                     if let Some(capture) = session.capture.as_ref() {
                         capture.recognize();
+                        capture.allow_stream();
                     }
                 }
             }
@@ -1930,7 +1942,16 @@ mod mac {
         // muddy the words.
         audio.include_mic = true;
         audio.include_system_audio = false;
-        let source = display_under_pointer().map(|id| CaptureSourceDto::Display { id });
+        // It starts on the display under the pointer and moves to the one
+        // the user points at (`capture::display_follow`): the pointer is
+        // often still on the app the paste goes to when the key goes down.
+        let source = Some(CaptureSourceDto::Display {
+            id: display_under_pointer(),
+        });
+        let video = crate::types::VideoOptionsDto {
+            follow_pointer: true,
+            ..Default::default()
+        };
         let recording_id = app
             .state::<RecordingController>()
             .start(
@@ -1938,7 +1959,7 @@ mod mac {
                 String::new(),
                 source,
                 Some(audio),
-                None,
+                Some(video),
                 None,
                 None,
                 RecordingMode::Local,
@@ -1969,9 +1990,13 @@ mod mac {
         });
         let settings = crate::commands::get_recording_settings(app.clone()).unwrap_or_default();
         let device = settings.audio.mic_device_id;
+        // Clipy cloud streams while the key is held (`cloud_stream`).
+        let stream = crate::cloud_stream::start(app);
+        // The sound-alike word list loads while the user talks, not at the paste.
+        std::thread::spawn(crate::transcription_dictionary::rules::warm_sound_alike);
         let capture_app = app.clone();
         let opened = tauri::async_runtime::spawn_blocking(move || {
-            crate::dictation::start(&capture_app, device)
+            crate::dictation::start(&capture_app, device, stream)
         })
         .await
         .map_err(|e| anyhow::anyhow!("dictation capture task: {e}"))
@@ -2020,37 +2045,12 @@ mod mac {
             .flatten())
     }
 
-    fn display_under_pointer() -> Option<u32> {
-        #[repr(C)]
-        struct CGPoint {
-            x: f64,
-            y: f64,
-        }
-        #[link(name = "CoreGraphics", kind = "framework")]
-        extern "C" {
-            fn CGGetDisplaysWithPoint(
-                point: CGPoint,
-                max_displays: u32,
-                displays: *mut u32,
-                matching: *mut u32,
-            ) -> i32;
-        }
-        let (x, y) = crate::cursor_track::current_cursor_position()?;
-        let mut display = 0u32;
-        let mut count = 0u32;
-        // SAFETY: room for exactly the one display asked for.
-        let err = unsafe {
-            CGGetDisplaysWithPoint(
-                CGPoint {
-                    x: x as f64,
-                    y: y as f64,
-                },
-                1,
-                &mut display,
-                &mut count,
-            )
-        };
-        (err == 0 && count == 1).then_some(display)
+    /// The display under the pointer, else the one with the menu bar.
+    fn display_under_pointer() -> u32 {
+        use crate::capture::macos::{display_at_point, main_display_id};
+        crate::cursor_track::current_cursor_position()
+            .and_then(|(x, y)| display_at_point(f64::from(x), f64::from(y)))
+            .unwrap_or_else(main_display_id)
     }
 
     fn request_end(app: &AppHandle, how: End) {
@@ -2222,7 +2222,7 @@ mod mac {
     async fn finish_dictation(
         app: &AppHandle,
         how: End,
-        capture: crate::dictation::Capture,
+        mut capture: crate::dictation::Capture,
         apple_language: Option<String>,
         target: Option<PasteTarget>,
         released_in: Option<PasteTarget>,
@@ -2241,13 +2241,19 @@ mod mac {
         }
         let released = Instant::now();
         crate::dictation::pill::working(app);
+        // Stopping the capture finalizes its stream.
+        let stream = capture.take_stream();
         let pcm = tauri::async_runtime::spawn_blocking(move || capture.stop())
             .await
             .unwrap_or_default();
         crate::media_pause::resume_after_take();
         let audio_ms = pcm.len() as u64 * 1000 / u64::from(crate::dictation::PCM_RATE);
 
-        let cloud = CloudDictation::start(app, &pcm);
+        // A provider with the user's key, which does not stream, sends the
+        // whole dictation now.
+        let cloud = if stream.is_none() { CloudDictation::start(app, &pcm) } else { None };
+        // Kept for the batch request if the stream fails.
+        let batch_pcm = stream.is_some().then(|| pcm.clone());
         let live = tauri::async_runtime::spawn_blocking(crate::local::live_stt::finish_dictation);
         let model = crate::transcription_models::chosen_model(app).filter(|_| !pcm.is_empty());
         let model_run = model.map(|model| {
@@ -2265,9 +2271,29 @@ mod mac {
         });
         // A cloud answer pastes at once; the local model keeps running as the
         // fallback and its words are used only when the cloud has none.
-        let cloud_heard = match cloud {
-            Some(cloud) => cloud.heard().await,
-            None => None,
+        let cloud_heard = match (stream, cloud) {
+            (Some(stream), _) => match stream.heard().await {
+                crate::cloud_stream::Outcome::Heard(heard) => Some(heard),
+                // A slow stream gives way to this Mac's words, when there
+                // are any: a downloaded model, or Apple's live words.
+                crate::cloud_stream::Outcome::Slow
+                    if model.is_some() || live.as_ref().is_some_and(|l| !l.segments.is_empty()) =>
+                {
+                    None
+                }
+                // A failed stream (token refused, no socket), or a slow one
+                // with nothing local to paste, goes to the batch request
+                // with the audio in hand.
+                crate::cloud_stream::Outcome::Slow | crate::cloud_stream::Outcome::Failed => match batch_pcm.as_deref() {
+                    Some(pcm) => match CloudDictation::start(app, pcm) {
+                        Some(cloud) => cloud.heard().await,
+                        None => None,
+                    },
+                    None => None,
+                },
+            },
+            (None, Some(cloud)) => cloud.heard().await,
+            (None, None) => None,
         };
         let model_heard = match (cloud_heard, model, model_run) {
             (Some(heard), _, _) => heard,
@@ -2437,6 +2463,10 @@ mod win {
         released_in: Option<Option<PasteTarget>>,
         started: Instant,
         pending: Option<End>,
+        /// Esc is Clipy's while the take lives: the app in front never sees
+        /// it (`esc_swallow.rs`). Removed with the session, after the paste
+        /// or the discard, whichever way the take ends.
+        esc: crate::esc_swallow::EscSwallow,
     }
 
     static SESSION: parking_lot::Mutex<Option<Session>> = parking_lot::Mutex::new(None);
@@ -2447,6 +2477,12 @@ mod win {
 
     fn session_kind() -> Option<TalkKind> {
         SESSION.lock().as_ref().map(|s| s.kind)
+    }
+
+    /// Esc as the take's filter saw it: a press it swallowed may not show in
+    /// the polled key state.
+    fn swallowed_escape() -> bool {
+        SESSION.lock().as_ref().is_some_and(|s| s.esc.escape())
     }
 
     fn session_phase() -> Option<Phase> {
@@ -2574,7 +2610,10 @@ mod win {
                 reconcile(&app, &mut trackers[i]);
                 let in_take = session_kind() == Some(kind);
                 let now_ms = clock.elapsed().as_millis() as u64;
-                match trackers[i].update(win_read_keys(keys[i], in_take, down), now_ms) {
+                let mut read = win_read_keys(keys[i], in_take, down);
+                // A swallowed Esc never reaches `GetAsyncKeyState`.
+                read.escape |= in_take && swallowed_escape();
+                match trackers[i].update(read, now_ms) {
                     Some(TalkAction::Start(mode)) => {
                         if try_begin(&app, kind) {
                             tracing::info!(?mode, ?kind, "talk take starting");
@@ -2639,12 +2678,10 @@ mod win {
     }
 
     fn try_begin(app: &AppHandle, kind: TalkKind) -> bool {
-        // Windows has no built-in engine for dictation: without a downloaded
-        // model only a ready cloud choice (Clipy signed in, or a key) can turn
-        // the audio into words. Linux never dictates through the cloud
-        // (`cloud_dictation_ready` is false there), so it always needs a
-        // model. Show does not need one (Clipy transcribes the take when no
-        // model is chosen).
+        // Windows and Linux have no built-in engine for dictation: without a
+        // downloaded model only a ready cloud choice (Clipy signed in, or a
+        // key; a key only on Linux) can turn the audio into words. Show does not need one (Clipy transcribes the
+        // take when no model is chosen).
         let model = dictate_model(app);
         if kind == TalkKind::Dictate && model.is_none() && !crate::local::cloud_dictation_ready(app) {
             notify(app, &needs_model_message());
@@ -2672,6 +2709,7 @@ mod win {
                 released_in: None,
                 started: Instant::now(),
                 pending: None,
+                esc: crate::esc_swallow::EscSwallow::start("talk take"),
             });
         }
         // Before the microphone opens: answers the key press at once and
@@ -2695,6 +2733,14 @@ mod win {
                                 session.recording_id = Some(id);
                                 session.dir = Some(dir);
                                 session.started = Instant::now();
+                            }
+                            // The account check passed: the Clipy cloud
+                            // stream may send what it holds, unless Esc
+                            // already threw the dictation away.
+                            if session.pending != Some(End::Cancel) {
+                                if let Some(capture) = session.capture.as_ref() {
+                                    capture.allow_stream();
+                                }
                             }
                             session.phase = Phase::Recording;
                             session.pending.take()
@@ -2787,8 +2833,18 @@ mod win {
     /// so no words are lost to it. The capture goes into the session as
     /// soon as it opens, so a release or Esc during the check stops the
     /// microphone at once.
+    ///
+    /// With "Transcribe with" set to Clipy cloud the audio also streams to
+    /// it while the key is held (`cloud_stream`), once the check passes.
+    /// The model on this PC is then only the fallback: nothing transcribes
+    /// during the hold, and a low-end PC (`transcription_models::pc`) does
+    /// not even load it unless the stream fails.
     async fn begin_dictation(app: &AppHandle) -> anyhow::Result<()> {
-        prewarm_model(app);
+        let stream = crate::cloud_stream::start(app);
+        let streaming = stream.is_some();
+        if !streaming || !crate::transcription_models::pc::low_end() {
+            prewarm_model(app);
+        }
         let check_app = app.clone();
         let checks = tauri::async_runtime::spawn(async move {
             crate::local::preflight_new_recording(&check_app).await
@@ -2799,12 +2855,12 @@ mod win {
         let capture_app = app.clone();
         let capture = tauri::async_runtime::spawn_blocking(move || {
             let words = crate::transcription_dictionary::saved_prompt_words();
-            let ahead = model.and_then(|model| {
+            let ahead = model.filter(|_| !streaming).and_then(|model| {
                 crate::dictation::ahead::Ahead::start(model, words)
                     .map_err(|error| tracing::warn!("dictation transcriber did not start: {error}"))
                     .ok()
             });
-            crate::dictation::start(&capture_app, device, ahead)
+            crate::dictation::start(&capture_app, device, ahead, stream)
         })
         .await
         .map_err(|e| anyhow::anyhow!("dictation capture task: {e}"))??;
@@ -2978,9 +3034,34 @@ mod win {
         }
     }
 
-    /// From the release to the paste: stop the microphone, transcribe the
-    /// audio in memory with the downloaded model, clean the words and paste
-    /// them. Nothing touches disk.
+    /// Transcribes a dictation's audio with the model on this PC, using the
+    /// pieces `ahead` already transcribed during the hold when it ran.
+    fn spawn_local(
+        model: crate::transcription_models::ChosenModel,
+        pcm: Vec<f32>,
+        ahead: Option<crate::dictation::ahead::Ahead>,
+    ) -> tauri::async_runtime::JoinHandle<(Result<clipy_local_stt::Transcript, String>, Duration)> {
+        tauri::async_runtime::spawn_blocking(move || {
+            let started = Instant::now();
+            let whole = |pcm: &[f32]| {
+                let words = crate::transcription_dictionary::saved_prompt_words();
+                crate::transcription_models::transcribe(model, pcm, &AtomicBool::new(false), &words)
+            };
+            let result = match ahead.filter(|ahead| ahead.model() == model) {
+                Some(ahead) => ahead.finish(&pcm).or_else(|error| {
+                    tracing::warn!("dictation pieces failed, transcribing it whole: {error}");
+                    whole(&pcm)
+                }),
+                None => whole(&pcm),
+            };
+            (result, started.elapsed())
+        })
+    }
+
+    /// From the release to the paste: stop the microphone, take the Clipy
+    /// cloud stream's words, or transcribe the audio in memory with the
+    /// downloaded model, clean the words and paste them. Nothing touches
+    /// disk.
     async fn finish_dictation(
         app: &AppHandle,
         how: End,
@@ -3002,43 +3083,56 @@ mod win {
         }
         let released = Instant::now();
         crate::dictation::pill::working(app);
+        // Stopping the capture finalizes its stream.
+        let mut capture = capture;
+        let stream = capture.take_stream();
         let crate::dictation::Heard { pcm, ahead } =
             tauri::async_runtime::spawn_blocking(move || capture.stop())
                 .await
                 .unwrap_or_default();
         let audio_ms = pcm.len() as u64 * 1000 / u64::from(crate::dictation::PCM_RATE);
-        let cloud = CloudDictation::start(app, &pcm);
+        // A provider with the user's key, which does not stream, sends the
+        // whole dictation now.
+        let cloud = if stream.is_none() { CloudDictation::start(app, &pcm) } else { None };
         // The model chosen when the key went down, if it is still installed.
         let model = model
             .filter(|_| !pcm.is_empty())
             .filter(|chosen| dictate_model(app) == Some(*chosen));
-        // The local model starts now, alongside the cloud, so either can be
-        // used without waiting for the other.
-        let local_run = model.map(|model| {
-            (
-                model,
-                tauri::async_runtime::spawn_blocking(move || {
-                    let started = Instant::now();
-                    let whole = |pcm: &[f32]| {
-                        let words = crate::transcription_dictionary::saved_prompt_words();
-                        crate::transcription_models::transcribe(model, pcm, &AtomicBool::new(false), &words)
-                    };
-                    let result = match ahead.filter(|ahead| ahead.model() == model) {
-                        Some(ahead) => ahead.finish(&pcm).or_else(|error| {
-                            tracing::warn!("dictation pieces failed, transcribing it whole: {error}");
-                            whole(&pcm)
-                        }),
-                        None => whole(&pcm),
-                    };
-                    (result, started.elapsed())
-                }),
-            )
-        });
-        // A cloud answer pastes at once; the local words are the fallback.
-        let cloud_heard = match cloud {
-            Some(cloud) => cloud.heard().await,
-            None => None,
+        // Without a stream the local model starts now, alongside a batch
+        // request, so either can be used without waiting for the other.
+        // With one it runs only if the stream has no words: it would cost
+        // seconds of the user's CPU for words the stream already has.
+        let mut local_run = if stream.is_none() {
+            model.map(|model| (model, spawn_local(model, pcm.clone(), ahead)))
+        } else {
+            None
         };
+        // A cloud answer pastes at once; the local words are the fallback.
+        let cloud_heard = match (stream, cloud) {
+            (Some(stream), _) => match stream.heard().await {
+                crate::cloud_stream::Outcome::Heard(heard) => Some(heard),
+                // A slow stream gives way to this PC's model.
+                crate::cloud_stream::Outcome::Slow if model.is_some() => None,
+                // A failed stream (token refused, no socket), or a slow one
+                // with no model on this PC, goes to the batch request with
+                // the audio in hand. After a failure the model starts now,
+                // beside it, as it does without a stream.
+                outcome @ (crate::cloud_stream::Outcome::Slow | crate::cloud_stream::Outcome::Failed) => {
+                    if matches!(outcome, crate::cloud_stream::Outcome::Failed) {
+                        local_run = model.map(|model| (model, spawn_local(model, pcm.clone(), None)));
+                    }
+                    match CloudDictation::start(app, &pcm) {
+                        Some(cloud) => cloud.heard().await,
+                        None => None,
+                    }
+                }
+            },
+            (None, Some(cloud)) => cloud.heard().await,
+            (None, None) => None,
+        };
+        if cloud_heard.is_none() && local_run.is_none() {
+            local_run = model.map(|model| (model, spawn_local(model, pcm.clone(), None)));
+        }
         let heard = match (cloud_heard, local_run) {
             (Some(heard), _) => heard,
             (None, None) => ModelHeard::NotChosen,

@@ -79,7 +79,9 @@
       "saveVideoTitle": "Salvar vídeo",
       "exportZipTitle": "Exportar gravação como ZIP",
       "videoFilter": "Vídeo MP4",
-      "zipFilter": "Arquivo ZIP"
+      "zipFilter": "Arquivo ZIP",
+      "saveDocumentTitle": "Salvar como Word",
+      "wordFilter": "Documento do Word"
     },
     "agentConsent": {
       "title": "Clipy: permitir que agentes de IA gravem?",
@@ -718,6 +720,22 @@
       "confirmTitle": "Sair neste {device}?",
       "confirmBody": "Suas gravações continuam na sua biblioteca. A próxima pessoa que entrar grava na própria conta.",
       "cancel": "Cancelar"
+    },
+    "localPitch": {
+      "notNow": "Agora não",
+      "cards": {
+        "shareTrial": {
+          "title": "Compartilhe como link",
+          "body": "Entre no Clipy e qualquer gravação vira um link que qualquer pessoa pode assistir, sem cadastro para assistir. O agente de IA dela lê o mesmo link.",
+          "cta": "Começar teste grátis",
+          "note": "Teste grátis de {days} dias, sem cartão."
+        },
+        "lifetime": {
+          "title": "Clipy Pro, pagamento único",
+          "body": "Um pagamento, Pro em todos os dispositivos para sempre.",
+          "cta": "Garantir vitalício"
+        }
+      }
     }
   },
   "notes": {
@@ -1293,6 +1311,51 @@
     "hints": {
       "crop": "Arraste a área que quer manter. O corte é aplicado quando você copia ou envia.",
       "cut": "Arraste para baixo pelas linhas ou para o lado pelas colunas para tirar essa faixa e juntar o resto quando você copiar ou enviar. Clique em uma faixa para mantê-la, afinal."
+    }
+  },
+  "cursorTrail": {
+    "offCapture": "Esta tela não está sendo gravada. O Clipy está gravando outro monitor."
+  },
+  "library": {
+    "generate": {
+      "title": "Gerar",
+      "subtitle": "Transforme esta gravação em um documento que você pode enviar.",
+      "types": {
+        "sop": {
+          "label": "POP",
+          "description": "Um procedimento operacional padrão que sua equipe pode seguir sem assistir à gravação, com uma captura de tela para cada etapa mostrada."
+        },
+        "how_to_guide": {
+          "label": "Guia passo a passo",
+          "description": "Um passo a passo com capturas de tela, escrito para quem vai fazer isso pela primeira vez."
+        },
+        "bug_report": {
+          "label": "Relatório de bug",
+          "description": "Um relatório de bug pronto para registrar: o que quebrou, como reproduzir e o comportamento esperado comparado ao real."
+        },
+        "qa_steps": {
+          "label": "Passos de QA",
+          "description": "Um plano de teste com passos numerados e o resultado esperado de cada um, pronto para um testador executar."
+        },
+        "pr_description": {
+          "label": "Descrição de PR",
+          "description": "Uma descrição de pull request: o que mudou, por quê e como a gravação mostra que funciona."
+        },
+        "code_doc": {
+          "label": "Documentação de código",
+          "description": "Documentação técnica do código, dos sistemas e do comportamento mostrados na gravação."
+        }
+      },
+      "generate": "Gerar {label}",
+      "generating": "Escrevendo seu {label}…",
+      "regenerate": "Gerar novamente",
+      "generatedAt": "Gerado {time}",
+      "copy": "Copiar texto",
+      "copied": "Copiado",
+      "saveWord": "Salvar como Word…",
+      "saving": "Salvando…",
+      "savePdf": "Salvar como PDF…",
+      "disclosure": "Envia a transcrição, as legendas dos momentos principais e os rótulos dos elementos clicados ao Clipy para escrever o documento. O vídeo e as capturas de tela ficam neste {device}, e o documento é salvo junto da gravação."
     }
   }
 }

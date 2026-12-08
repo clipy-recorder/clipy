@@ -193,7 +193,7 @@
     ],
     "security": {
       "csp": {
-        "connect-src": "'self' ipc: http://ipc.localhost asset: http://asset.localhost https://asset.localhost ws://127.0.0.1:* http://127.0.0.1:1420 ws://localhost:* blob: data:"
+        "connect-src": "'self' ipc: http://ipc.localhost asset: http://asset.localhost https://asset.localhost ws://127.0.0.1:* http://127.0.0.1:1420 ws://localhost:* https://clipy.online blob: data:"
       },
       "assetProtocol": {
         "enable": true,

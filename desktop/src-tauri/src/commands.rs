@@ -2478,6 +2478,7 @@ pub(crate) fn show_idle_cursor_trail<R: Runtime>(
     }
     let point_scale = cursor_trail_point_scale(app, &rect);
     let _ = app.emit_to("cursor-trail", "annotation-clear", ());
+    let _ = app.emit_to("cursor-trail", EVENT_TRAIL_OFF_CAPTURE, false);
     place_cursor_trail_window(app, &rect, point_scale, true, true)?;
     #[cfg(target_os = "windows")]
     raise_cursor_trail(app);
@@ -2512,6 +2513,47 @@ pub(crate) fn raise_idle_cursor_trail<R: Runtime>(app: &AppHandle<R>) {
     }
 }
 
+/// Tells the overlay whether it is over a display the take does not record.
+const EVENT_TRAIL_OFF_CAPTURE: &str = "cursor-trail-off-capture";
+
+fn same_rect(a: &SourceHighlightRectDto, b: &SourceHighlightRectDto) -> bool {
+    a.x == b.x && a.y == b.y && a.width == b.width && a.height == b.height
+}
+
+fn rect_contains_centre(outer: &SourceHighlightRectDto, inner: &SourceHighlightRectDto) -> bool {
+    let (cx, cy) = (inner.x + inner.width / 2.0, inner.y + inner.height / 2.0);
+    cx >= outer.x && cx < outer.x + outer.width && cy >= outer.y && cy < outer.y + outer.height
+}
+
+/// Move a recording's Flare overlay to `rect`, keeping the pen's state: the
+/// placement makes the window click-through, so a pen switched on by hand
+/// takes the mouse again afterwards. A Control-held Flare leaves it
+/// click-through, as it was.
+fn move_recording_trail<R: Runtime>(
+    app: &AppHandle<R>,
+    rect: SourceHighlightRectDto,
+    point_scale: f64,
+    capturable: bool,
+    on_capture: bool,
+    manual_pen: bool,
+) -> Result<(), String> {
+    let _ = app.emit_to("cursor-trail", "annotation-clear", ());
+    place_cursor_trail_window(app, &rect, point_scale, capturable, false)?;
+    if manual_pen {
+        let _ = run_on_main_thread_result(app, "cursor trail pen", |app| {
+            if let Some(window) = app.get_webview_window("cursor-trail") {
+                crate::cursor_track::set_ignore_cursor_events(&window, false)
+                    .map_err(|e| e.to_string())?;
+            }
+            Ok(())
+        });
+    }
+    #[cfg(target_os = "windows")]
+    raise_cursor_trail(app);
+    let _ = app.emit_to("cursor-trail", EVENT_TRAIL_OFF_CAPTURE, !on_capture);
+    Ok(())
+}
+
 pub(crate) fn show_cursor_trail_overlay<R: tauri::Runtime + 'static>(
     app: &AppHandle<R>,
     rect: SourceHighlightRectDto,
@@ -2526,12 +2568,13 @@ pub(crate) fn show_cursor_trail_overlay<R: tauri::Runtime + 'static>(
     RECORDING_OWNS_TRAIL.store(true, Ordering::SeqCst);
     TRAIL_GENERATION.fetch_add(1, Ordering::SeqCst);
 
-    let point_scale = cursor_trail_point_scale(app, &rect);
-    let overlay_origin = (rect.x, rect.y);
+    let capture_point_scale = cursor_trail_point_scale(app, &rect);
     let setup_app = app.clone();
     let _ = app.emit_to("cursor-trail", "annotation-clear", ());
+    let _ = app.emit_to("cursor-trail", EVENT_TRAIL_OFF_CAPTURE, false);
     let _ = app.emit("annotation-mode", false);
-    if let Err(err) = place_cursor_trail_window(app, &rect, point_scale, capturable, false) {
+    if let Err(err) = place_cursor_trail_window(app, &rect, capture_point_scale, capturable, false)
+    {
         RECORDING_OWNS_TRAIL.store(false, Ordering::SeqCst);
         return Err(err);
     }
@@ -2550,6 +2593,22 @@ pub(crate) fn show_cursor_trail_overlay<R: tauri::Runtime + 'static>(
             // Set when Control switched the pen on, so releasing Control
             // switches it back off; a pen the user toggled by hand stays.
             let mut control_armed_pen = false;
+            // Where the overlay is now. It starts over what is recorded and
+            // follows the pointer to another display while it draws, so a
+            // Flare or pen stroke is never drawn off screen where the user
+            // cannot see it (2026-12-07: a Show take recorded the display
+            // above the laptop while the user pointed on the laptop, and
+            // nothing drew). The window says so when that display is not
+            // the one being recorded.
+            let mut on_capture = true;
+            let mut overlay_rect = rect;
+            let mut point_scale = capture_point_scale;
+            // What the take records. A Show take that follows the pointer
+            // moves it to another display (`capture::display_follow`).
+            let mut capture_rect = rect;
+            let mut capture_scale = capture_point_scale;
+            let mut displays: Vec<SourceHighlightRectDto> = Vec::new();
+            let mut retry_at: Option<Instant> = None;
             #[cfg(target_os = "windows")]
             let mut flare_ticks: u32 = 0;
             while !stop_for_thread.load(Ordering::Relaxed) {
@@ -2592,14 +2651,82 @@ pub(crate) fn show_cursor_trail_overlay<R: tauri::Runtime + 'static>(
                     control_armed_pen = false;
                     let _ = setup_app.emit("annotation-mode", false);
                 }
+                if let Some(followed) = crate::capture::display_follow::recorded_rect() {
+                    if !same_rect(&followed, &capture_rect) {
+                        capture_rect = followed;
+                        capture_scale = cursor_trail_point_scale(&setup_app, &followed);
+                        let now_on_capture = rect_contains_centre(&overlay_rect, &capture_rect);
+                        if now_on_capture != on_capture {
+                            on_capture = now_on_capture;
+                            let _ = setup_app.emit_to(
+                                "cursor-trail",
+                                EVENT_TRAIL_OFF_CAPTURE,
+                                !on_capture,
+                            );
+                        }
+                    }
+                }
+                let pen_on = CURSOR_TRAIL_ENABLED.load(Ordering::SeqCst);
+                let pointer = if control_held || pen_on {
+                    crate::cursor_track::current_cursor_position()
+                } else {
+                    None
+                };
+                if let Some((x, y)) = pointer {
+                    let (x, y) = (x as f64, y as f64);
+                    let off_overlay = !(x >= overlay_rect.x
+                        && x < overlay_rect.x + overlay_rect.width
+                        && y >= overlay_rect.y
+                        && y < overlay_rect.y + overlay_rect.height);
+                    if (off_overlay || !on_capture)
+                        && retry_at.is_none_or(|at| Instant::now() >= at)
+                    {
+                        if crate::pointer::display_at(&displays, x, y).is_none() {
+                            displays = crate::pointer::display_rects(&setup_app);
+                        }
+                        let target = crate::pointer::recording_trail_target(&capture_rect, &displays, x, y);
+                        let next = match target {
+                            Some(crate::pointer::RecordingTrailTarget::Capture) if !on_capture => {
+                                Some((capture_rect, capture_scale, true))
+                            }
+                            Some(crate::pointer::RecordingTrailTarget::Other(display))
+                                if on_capture || !same_rect(&display, &overlay_rect) =>
+                            {
+                                Some((display, cursor_trail_point_scale(&setup_app, &display), false))
+                            }
+                            _ => None,
+                        };
+                        if let Some((next_rect, next_scale, next_on_capture)) = next {
+                            match move_recording_trail(
+                                &setup_app,
+                                next_rect,
+                                next_scale,
+                                capturable,
+                                next_on_capture,
+                                pen_on && !control_armed_pen,
+                            ) {
+                                Ok(()) => {
+                                    overlay_rect = next_rect;
+                                    point_scale = next_scale;
+                                    on_capture = next_on_capture;
+                                    retry_at = None;
+                                }
+                                Err(err) => {
+                                    tracing::debug!("flare overlay not moved: {err}");
+                                    retry_at = Some(Instant::now() + Duration::from_secs(1));
+                                }
+                            }
+                        }
+                    }
+                }
                 if control_held {
-                    if let Some((x, y)) = crate::cursor_track::current_cursor_position() {
+                    if let Some((x, y)) = pointer {
                         let _ = setup_app.emit_to(
                             "cursor-trail",
                             "cursor-trail-point",
                             serde_json::json!({
-                                "x": (x as f64 - overlay_origin.0) / point_scale,
-                                "y": (y as f64 - overlay_origin.1) / point_scale,
+                                "x": (x as f64 - overlay_rect.x) / point_scale,
+                                "y": (y as f64 - overlay_rect.y) / point_scale,
                                 "visible": true,
                             }),
                         );
@@ -2631,6 +2758,7 @@ pub(crate) fn teardown_cursor_trail_overlay<R: tauri::Runtime>(app: &AppHandle<R
     // place the window again before its next stroke.
     RECORDING_OWNS_TRAIL.store(false, Ordering::SeqCst);
     TRAIL_GENERATION.fetch_add(1, Ordering::SeqCst);
+    let _ = app.emit_to("cursor-trail", EVENT_TRAIL_OFF_CAPTURE, false);
     if let Some(mut session) = cursor_trail_session().lock().take() {
         CURSOR_TRAIL_ENABLED.store(false, Ordering::SeqCst);
         session.stop.store(true, Ordering::SeqCst);
@@ -4126,16 +4254,20 @@ fn poll_window_click(
 ) -> Option<u32> {
     let started = Instant::now();
     let mut last_hovered = None;
+    // Esc cancels the picker and must not also reach the app under the
+    // pointer. Removed when this returns, whichever way.
+    let esc = crate::esc_swallow::EscSwallow::start("window picker");
+    let escape = || crate::cursor_track::current_escape_key_active() || esc.escape();
 
     while crate::cursor_track::current_primary_button_active() {
-        if crate::cursor_track::current_escape_key_active() {
+        if escape() {
             return None;
         }
         std::thread::sleep(Duration::from_millis(16));
     }
 
     while started.elapsed() < timeout {
-        if crate::cursor_track::current_escape_key_active() {
+        if escape() {
             return None;
         }
         let Some((x, y)) = crate::cursor_track::current_cursor_position() else {

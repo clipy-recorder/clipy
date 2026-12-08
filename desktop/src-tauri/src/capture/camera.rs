@@ -222,6 +222,7 @@ impl CameraCapturer {
                 height: dimensions.1,
                 capture: None,
                 window_follow: None,
+                display_follow: None,
                 stream_stats: None,
             },
         ))

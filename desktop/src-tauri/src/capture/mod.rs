@@ -38,6 +38,7 @@ pub(crate) async fn ensure_supported_async() -> Result<(), String> {
     }
 }
 
+pub mod display_follow;
 pub mod failure;
 pub mod level;
 pub mod mic_reopen;

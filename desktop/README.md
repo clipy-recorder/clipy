@@ -301,11 +301,12 @@ network. The first take an agent starts asks for your consent in the app.
 
 ## What stays on your machine
 
-Everything, unless you choose otherwise in Settings:
+Your recordings, unless you choose otherwise in Settings:
 
 | Choice | What leaves your machine |
 |---|---|
-| No model provider, on-device transcription | Nothing. |
+| No model provider, on-device transcription | Nothing from your recordings. |
+| Opening Clipy Local | One request to clipy.online for the offer card on the home screen, in the app's language. It carries no recording, account, cookie or device ID; like any web request, it shows your IP address. |
 | A model provider for spoken moments (OpenRouter, OpenAI, Gemini, Groq or a custom URL) | The transcript text, the labels of what you clicked and a bounded sample of pointer and key events go to that provider. Video and screenshots do not. With OpenRouter, requests also name the app (`HTTP-Referer: https://clipy.online`, `X-Title: Clipy`). |
 | Ollama or LM Studio | Nothing: the model runs on your machine. |
 | A transcription key (OpenRouter, OpenAI, Groq, Deepgram, AssemblyAI, ElevenLabs or Gemini) | The audio goes to that provider. With OpenRouter it goes to openrouter.ai, which passes it to the transcription model you name (Whisper large v3 turbo unless you pick another). |

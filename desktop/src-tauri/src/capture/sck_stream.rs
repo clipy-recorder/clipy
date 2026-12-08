@@ -131,4 +131,9 @@ impl SckStream {
     pub async fn stop(&self) -> Result<(), arc::R<ns::Error>> {
         self.stream.stop().await
     }
+
+    /// The stream, for a follower that changes its filter mid-take.
+    pub fn stream(&self) -> arc::R<sc::Stream> {
+        self.stream.retained()
+    }
 }

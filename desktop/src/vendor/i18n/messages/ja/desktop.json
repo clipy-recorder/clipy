@@ -79,7 +79,9 @@
       "saveVideoTitle": "動画を保存",
       "exportZipTitle": "録画を ZIP で書き出す",
       "videoFilter": "MP4 動画",
-      "zipFilter": "ZIP アーカイブ"
+      "zipFilter": "ZIP アーカイブ",
+      "saveDocumentTitle": "Word として保存",
+      "wordFilter": "Word 文書"
     },
     "agentConsent": {
       "title": "Clipy：AI エージェントによる録画を許可しますか？",
@@ -718,6 +720,22 @@
       "confirmTitle": "この{device}からサインアウトしますか？",
       "confirmBody": "録画はライブラリに残ります。次にサインインした人は自分のアカウントに録画します。",
       "cancel": "キャンセル"
+    },
+    "localPitch": {
+      "notNow": "今はしない",
+      "cards": {
+        "shareTrial": {
+          "title": "リンクで共有",
+          "body": "Clipy にサインインすると、どの録画も誰でも見られるリンクになります。視聴に登録は不要です。相手の AI エージェントも同じリンクを読み取れます。",
+          "cta": "無料トライアルを開始",
+          "note": "{days} 日間の無料トライアル、カード不要。"
+        },
+        "lifetime": {
+          "title": "Clipy Pro、買い切り",
+          "body": "一度の支払いで、すべてのデバイスでずっと Pro。",
+          "cta": "買い切りを入手"
+        }
+      }
     }
   },
   "notes": {
@@ -1293,6 +1311,51 @@
     "hints": {
       "crop": "残したい範囲をドラッグしてください。切り抜きはコピーまたはアップロード時に適用されます。",
       "cut": "行に沿って下へ、または列に沿って横へドラッグすると、その帯を切り取り、コピーまたはアップロード時に残りをつなげます。帯をクリックすると、やはり残せます。"
+    }
+  },
+  "cursorTrail": {
+    "offCapture": "この画面は録画されていません。Clipy は別のディスプレイを録画しています。"
+  },
+  "library": {
+    "generate": {
+      "title": "生成",
+      "subtitle": "この録画を、送れるドキュメントにします。",
+      "types": {
+        "sop": {
+          "label": "SOP",
+          "description": "録画を見なくてもチームが従える標準作業手順書。録画に映る各ステップにスクリーンショットが付きます。"
+        },
+        "how_to_guide": {
+          "label": "ハウツーガイド",
+          "description": "初めて行う人向けに書かれた、スクリーンショット付きのステップごとの手順です。"
+        },
+        "bug_report": {
+          "label": "バグレポート",
+          "description": "そのまま登録できるバグレポート：何が壊れたか、再現手順、期待される動作と実際の動作。"
+        },
+        "qa_steps": {
+          "label": "QA 手順",
+          "description": "番号付きの手順と各手順の期待結果をまとめた、テスターがそのまま実行できるテスト計画です。"
+        },
+        "pr_description": {
+          "label": "PR の説明",
+          "description": "プルリクエストの説明：何を変えたか、なぜか、録画でどう動作が確認できるか。"
+        },
+        "code_doc": {
+          "label": "コードドキュメント",
+          "description": "録画に映るコード、システム、動作の技術ドキュメントです。"
+        }
+      },
+      "generate": "{label}を生成",
+      "generating": "{label}を作成中…",
+      "regenerate": "再生成",
+      "generatedAt": "{time}に生成",
+      "copy": "テキストをコピー",
+      "copied": "コピーしました",
+      "saveWord": "Word として保存…",
+      "saving": "保存中…",
+      "savePdf": "PDF として保存…",
+      "disclosure": "ドキュメントを作成するため、文字起こし、キーモーメントの説明、クリックした要素のラベルを Clipy に送信します。動画とスクリーンショットはこの{device}に残り、ドキュメントは録画の隣に保存されます。"
     }
   }
 }

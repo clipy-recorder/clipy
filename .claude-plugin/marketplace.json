@@ -1,6 +1,6 @@
 {
   "name": "clipy",
-  "description": "Clipy plugins for Claude Code. Show your AI agent your screen, or let it watch any video: YouTube, Loom or a file on your machine.",
+  "description": "Clipy plugins for Claude Code. Show your AI agent your screen, or let it watch any video: YouTube, Loom, X or a file on your machine.",
   "owner": {
     "name": "Clipy",
     "url": "https://clipy.online"
@@ -9,12 +9,14 @@
     {
       "name": "watch",
       "source": "./plugins/watch",
-      "description": "/watch a YouTube video, a Loom link or a local video file, then ask about it. Answers cite timestamps.",
+      "description": "/watch a YouTube video, a Loom link, an X (Twitter) post or a local video file, then ask about it. Answers cite timestamps.",
       "category": "productivity",
       "tags": [
         "video",
         "youtube",
         "loom",
+        "x",
+        "twitter",
         "transcript",
         "arec"
       ]

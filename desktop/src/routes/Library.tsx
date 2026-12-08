@@ -4,6 +4,7 @@ import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useFormatter, useTranslations } from "use-intl";
 import { ClipyMark } from "../components/ClipyWordmark";
+import { LocalGenerate } from "../components/LocalGenerate";
 import { Icon, type IconName } from "../components/recorder/ui";
 import {
   exportLocalRecordingZip,
@@ -853,6 +854,18 @@ function RecordingDetail({ row, onChanged }: { row: LocalLibraryRowDto; onChange
           </InfoCard>
         </aside>
       </div>
+
+      {/* Generate needs Clipy's servers, so the local edition leaves it out. */}
+      {!LOCAL_EDITION && done && recording && (
+        <LocalGenerate
+          key={row.id}
+          id={row.id}
+          directory={recording.directory}
+          baseName={suggestedName(row)}
+          onSaved={(file) => setToast({ name: fileName(file.path), path: file.path })}
+          onError={(error) => setToast({ error })}
+        />
+      )}
 
       {toast && (
         <div className="fixed bottom-6 left-1/2 z-20 flex -translate-x-1/2 items-center gap-3 rounded-full bg-[#0a0d16] py-2 pl-4 pr-2 text-[13px] text-white shadow-modal animate-fade-up">

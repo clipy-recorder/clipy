@@ -466,6 +466,14 @@ pub fn shifted_capture_viewport(
     }
 }
 
+/// What the sampler needs to follow a Show take between displays.
+#[derive(Clone)]
+pub struct DisplayFollowConfig {
+    pub initial: CaptureViewport,
+    pub display: crate::capture::display_follow::SharedFollowedDisplay,
+    pub content: SharedContentPlacement,
+}
+
 /// What the sampler needs to follow a window-only recording.
 #[derive(Clone)]
 pub struct CaptureTimelineConfig {
@@ -576,7 +584,7 @@ impl CursorTracker {
     // paused-aware variant.
     #[allow(dead_code)]
     pub fn start() -> Self {
-        Self::start_inner(None, None, None)
+        Self::start_inner(None, None, None, None)
     }
 
     /// Pause-aware variant: while the shared PauseState is
@@ -585,7 +593,7 @@ impl CursorTracker {
     /// (which excludes paused time via the pump's anchor shift).
     #[allow(dead_code)]
     pub fn start_paused_aware(pause: Arc<crate::recording::PauseState>) -> Self {
-        Self::start_inner(Some(pause), None, None)
+        Self::start_inner(Some(pause), None, None, None)
     }
 
     /// Window-only recordings follow their window, so the viewport is
@@ -594,7 +602,7 @@ impl CursorTracker {
         pause: Arc<crate::recording::PauseState>,
         capture: Option<CaptureTimelineConfig>,
     ) -> Self {
-        Self::start_inner(Some(pause), capture, None)
+        Self::start_inner(Some(pause), capture, None, None)
     }
 
     /// A Linux display or region take: its rectangle moves with its display
@@ -605,13 +613,25 @@ impl CursorTracker {
         pause: Arc<crate::recording::PauseState>,
         follow: CaptureOriginConfig,
     ) -> Self {
-        Self::start_inner(Some(pause), None, Some(follow))
+        Self::start_inner(Some(pause), None, Some(follow), None)
+    }
+
+    /// A Show take moves to the display the user points at, so the
+    /// viewport follows the display the stream records now and lands in
+    /// `capture_timeline` (`capture::display_follow`).
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub fn start_paused_aware_following_display(
+        pause: Arc<crate::recording::PauseState>,
+        display: DisplayFollowConfig,
+    ) -> Self {
+        Self::start_inner(Some(pause), None, None, Some(display))
     }
 
     fn start_inner(
         pause: Option<Arc<crate::recording::PauseState>>,
         capture: Option<CaptureTimelineConfig>,
         follow: Option<CaptureOriginConfig>,
+        display: Option<DisplayFollowConfig>,
     ) -> Self {
         let events = Arc::new(Mutex::new(CursorEventBuffer::new()));
         let capture_timeline = Arc::new(Mutex::new(CaptureTimelineBuffer::new(
@@ -640,6 +660,7 @@ impl CursorTracker {
                     pause,
                     capture,
                     follow,
+                    display,
                 )
             })
             .expect("spawn cursor-track thread");
@@ -804,7 +825,11 @@ fn poll_loop(
     pause: Option<Arc<crate::recording::PauseState>>,
     capture: Option<CaptureTimelineConfig>,
     follow: Option<CaptureOriginConfig>,
+    display: Option<DisplayFollowConfig>,
 ) {
+    // Only a macOS Show take follows the pointer between displays.
+    #[cfg(not(target_os = "macos"))]
+    let _ = &display;
     #[cfg(not(target_os = "macos"))]
     let _ = &click_elements;
     // Only Linux captures publish a moving origin.
@@ -870,6 +895,11 @@ fn poll_loop(
     let mut capture_sampler = capture.map(|capture| {
         let previous = capture.initial;
         (capture, previous, Instant::now())
+    });
+    #[cfg(target_os = "macos")]
+    let mut display_sampler = display.map(|display| {
+        let previous = display.initial;
+        (display, previous, Instant::now())
     });
 
     while !stop.load(Ordering::Relaxed) {
@@ -943,6 +973,33 @@ fn poll_loop(
                             });
                             *previous = next;
                         }
+                    }
+                }
+            }
+            #[cfg(target_os = "macos")]
+            if let Some((display, previous, last_poll)) = display_sampler.as_mut() {
+                if last_poll.elapsed() >= CAPTURE_VIEWPORT_POLL_PERIOD {
+                    *last_poll = Instant::now();
+                    let next = crate::capture::display_follow::followed_viewport(
+                        *display.display.lock(),
+                        *display.content.lock(),
+                        display.initial,
+                    );
+                    if capture_viewport_changed(*previous, next) {
+                        let mut timeline = capture_timeline.lock();
+                        // The take's own viewport until the switch, as a
+                        // window take's timeline starts.
+                        if timeline.samples.is_empty() {
+                            timeline.push(CaptureViewportSample {
+                                time_ms: 0.0,
+                                viewport: display.initial,
+                            });
+                        }
+                        timeline.push(CaptureViewportSample {
+                            time_ms: now_ms,
+                            viewport: next,
+                        });
+                        *previous = next;
                     }
                 }
             }

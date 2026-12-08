@@ -125,7 +125,7 @@ impl HoldTracker {
 
 /// A display in cursor units: logical points on macOS (where the cursor is
 /// read in points), physical pixels on Windows (where it is read in pixels).
-fn display_rects<R: Runtime>(app: &AppHandle<R>) -> Vec<SourceHighlightRectDto> {
+pub(crate) fn display_rects<R: Runtime>(app: &AppHandle<R>) -> Vec<SourceHighlightRectDto> {
     let Some(window) = app.get_webview_window("cursor-trail") else {
         return Vec::new();
     };
@@ -155,12 +155,49 @@ fn contains(rect: &SourceHighlightRectDto, x: f64, y: f64) -> bool {
     x >= rect.x && x < rect.x + rect.width && y >= rect.y && y < rect.y + rect.height
 }
 
-fn display_at(
+pub(crate) fn display_at(
     displays: &[SourceHighlightRectDto],
     x: f64,
     y: f64,
 ) -> Option<SourceHighlightRectDto> {
     displays.iter().copied().find(|rect| contains(rect, x, y))
+}
+
+/// Where a recording's Flare overlay goes for a pointer at (x, y).
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum RecordingTrailTarget {
+    /// Over what is recorded (a display, or a Custom size area).
+    Capture,
+    /// Over another display, which the take does not contain.
+    Other(SourceHighlightRectDto),
+}
+
+/// The overlay sits over what is recorded while the pointer is on the
+/// recorded display, and follows the pointer to any other display, so a
+/// Flare or a pen stroke always shows where the user is looking. `None`
+/// means the pointer is on no known display: leave the overlay where it is.
+pub(crate) fn recording_trail_target(
+    capture: &SourceHighlightRectDto,
+    displays: &[SourceHighlightRectDto],
+    x: f64,
+    y: f64,
+) -> Option<RecordingTrailTarget> {
+    if contains(capture, x, y) {
+        return Some(RecordingTrailTarget::Capture);
+    }
+    let pointer_display = display_at(displays, x, y)?;
+    let capture_centre = (
+        capture.x + capture.width / 2.0,
+        capture.y + capture.height / 2.0,
+    );
+    if contains(&pointer_display, capture_centre.0, capture_centre.1) {
+        // Outside a Custom size area but on its display: nothing drawn here
+        // is recorded either way, and keeping the window put avoids moving
+        // it at every crossing of the area's edge.
+        Some(RecordingTrailTarget::Capture)
+    } else {
+        Some(RecordingTrailTarget::Other(pointer_display))
+    }
 }
 
 fn run<R: Runtime>(app: AppHandle<R>) {
@@ -369,5 +406,89 @@ mod tests {
         // Right and bottom edges belong to the next display, not this one.
         assert!(display_at(&displays, 1728.0, 10.0).is_none());
         assert!(display_at(&displays, -5.0, 900.0).is_none());
+    }
+
+    fn rect(x: f64, y: f64, width: f64, height: f64) -> SourceHighlightRectDto {
+        SourceHighlightRectDto {
+            x,
+            y,
+            width,
+            height,
+        }
+    }
+
+    fn other_x(target: Option<RecordingTrailTarget>) -> Option<f64> {
+        match target {
+            Some(RecordingTrailTarget::Other(r)) => Some(r.x),
+            _ => None,
+        }
+    }
+
+    // The layout of the 2026-12-07 Show take: the take recorded the external
+    // display above the laptop while the user pointed on the laptop.
+    const LAPTOP: SourceHighlightRectDto = SourceHighlightRectDto {
+        x: 0.0,
+        y: 0.0,
+        width: 1512.0,
+        height: 982.0,
+    };
+    const ABOVE: SourceHighlightRectDto = SourceHighlightRectDto {
+        x: 732.0,
+        y: -1440.0,
+        width: 3440.0,
+        height: 1440.0,
+    };
+    const LEFT: SourceHighlightRectDto = SourceHighlightRectDto {
+        x: -1828.0,
+        y: -1440.0,
+        width: 2560.0,
+        height: 1440.0,
+    };
+
+    #[test]
+    fn the_recording_overlay_follows_the_pointer_off_the_recorded_display() {
+        let displays = [LAPTOP, ABOVE, LEFT];
+        // On the laptop while the display above is recorded.
+        assert_eq!(
+            other_x(recording_trail_target(&ABOVE, &displays, 1440.0, 103.0)),
+            Some(0.0)
+        );
+        assert_eq!(
+            other_x(recording_trail_target(&ABOVE, &displays, -100.0, -100.0)),
+            Some(-1828.0)
+        );
+        // Back on the recorded display.
+        assert!(matches!(
+            recording_trail_target(&ABOVE, &displays, 1565.0, -15.0),
+            Some(RecordingTrailTarget::Capture)
+        ));
+    }
+
+    #[test]
+    fn a_custom_area_keeps_the_overlay_on_its_display() {
+        let displays = [LAPTOP, ABOVE];
+        let area = rect(1000.0, -1200.0, 800.0, 600.0);
+        assert!(matches!(
+            recording_trail_target(&area, &displays, 1200.0, -1000.0),
+            Some(RecordingTrailTarget::Capture)
+        ));
+        // Same display, outside the area.
+        assert!(matches!(
+            recording_trail_target(&area, &displays, 3000.0, -100.0),
+            Some(RecordingTrailTarget::Capture)
+        ));
+        assert_eq!(
+            other_x(recording_trail_target(&area, &displays, 100.0, 100.0)),
+            Some(0.0)
+        );
+    }
+
+    #[test]
+    fn a_pointer_on_no_known_display_leaves_the_overlay_alone() {
+        assert!(recording_trail_target(&ABOVE, &[], 100.0, 100.0).is_none());
+        assert!(matches!(
+            recording_trail_target(&ABOVE, &[], 1000.0, -100.0),
+            Some(RecordingTrailTarget::Capture)
+        ));
     }
 }

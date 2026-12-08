@@ -346,14 +346,14 @@ pub fn open_window<R: Runtime>(app: &AppHandle<R>, id: Option<String>) -> Result
 /// Stop has sealed the video: `capture.json` (the finalized capture) or
 /// `metadata.json` (which processing waits for) exists. Processing starts
 /// while the capture still runs, so the stage alone cannot say this.
-fn sealed(dir: &Path) -> bool {
+pub(super) fn sealed(dir: &Path) -> bool {
     dir.join("capture.json").is_file() || dir.join("metadata.json").is_file()
 }
 
 /// A recording still being processed by this run of the app: its AREC is
 /// still being written, so it cannot be exported yet. A take that stopped
 /// part way (status not final, nothing processing) can be.
-fn still_processing<R: Runtime>(app: &AppHandle<R>, dir: &Path) -> bool {
+pub(super) fn still_processing<R: Runtime>(app: &AppHandle<R>, dir: &Path) -> bool {
     let stage = read_json(&dir.join("status.json"))["stage"]
         .as_str()
         .unwrap_or("")
@@ -366,7 +366,7 @@ fn still_processing<R: Runtime>(app: &AppHandle<R>, dir: &Path) -> bool {
 /// Asks where to save, starting in Downloads, as a sheet on the window
 /// that asked (the library or a viewer). Runs on a blocking thread:
 /// the dialog plugin's blocking call must never run on the main thread.
-fn ask_destination<R: Runtime>(
+pub(super) fn ask_destination<R: Runtime>(
     app: &AppHandle<R>,
     parent: &WebviewWindow<R>,
     title: String,
@@ -393,6 +393,13 @@ fn ask_destination<R: Runtime>(
 pub struct SavedFile {
     path: PathBuf,
     bytes: u64,
+}
+
+impl SavedFile {
+    #[allow(dead_code)]
+    pub(super) fn new(path: PathBuf, bytes: u64) -> Self {
+        Self { path, bytes }
+    }
 }
 
 /// "Save video…": the MP4 under a name a person can read, wherever they

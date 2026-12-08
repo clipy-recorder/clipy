@@ -672,6 +672,8 @@ mod mac {
     pub(crate) struct Capture {
         flags: Arc<Flags>,
         join: Option<JoinHandle<Vec<f32>>>,
+        /// The Clipy cloud stream this capture feeds, when one was opened.
+        stream: Option<crate::cloud_stream::Stream>,
     }
 
     /// What `talk.rs` has decided, read by the capture thread.
@@ -694,8 +696,20 @@ mod mac {
     /// refuse to open until it is. The thread holds the batches back
     /// (`Backlog`) until `recognize`, then starts the session and feeds them
     /// in order. The 16 kHz copy for a downloaded model is kept either way.
-    pub(crate) fn start(app: &AppHandle, device_id: Option<String>) -> anyhow::Result<Capture> {
-        let (mic, rx) = MicSupervisor::start(device_id, Box::new(|_| {})).map_err(|error| {
+    pub(crate) fn start(
+        app: &AppHandle,
+        device_id: Option<String>,
+        stream: Option<(crate::cloud_stream::Feed, crate::cloud_stream::Stream)>,
+    ) -> anyhow::Result<Capture> {
+        let mut stream = stream;
+        let opened = MicSupervisor::start(device_id, Box::new(|_| {}));
+        if opened.is_err() {
+            // No audio will come: stop the stream before it asks for a token.
+            if let Some((_, stream)) = stream.take() {
+                stream.abort();
+            }
+        }
+        let (mic, rx) = opened.map_err(|error| {
             // Not interpolated: the cpal error names the device, and this
             // message reaches the notification and the warning log, as
             // recording.rs does for the same failure.
@@ -705,12 +719,17 @@ mod mac {
         let flags = Arc::new(Flags::default());
         let thread_flags = flags.clone();
         let thread_app = app.clone();
+        let (feed, stream) = match stream {
+            Some((feed, stream)) => (Some(feed), Some(stream)),
+            None => (None, None),
+        };
         let join = std::thread::Builder::new()
             .name("clipy-dictation".into())
-            .spawn(move || pump(thread_app, mic, rx, thread_flags))?;
+            .spawn(move || pump(thread_app, mic, rx, thread_flags, feed))?;
         Ok(Capture {
             flags,
             join: Some(join),
+            stream,
         })
     }
 
@@ -728,6 +747,18 @@ mod mac {
             self.flags.recognize.store(true, Ordering::SeqCst);
         }
 
+        /// The account check passed: the Clipy cloud stream may send audio.
+        pub(crate) fn allow_stream(&self) {
+            if let Some(stream) = &self.stream {
+                stream.allow();
+            }
+        }
+
+        /// The Clipy cloud stream, to read after `stop`, which finalizes it.
+        pub(crate) fn take_stream(&mut self) -> Option<crate::cloud_stream::Stream> {
+            self.stream.take()
+        }
+
         /// Stops the microphone, hands the last audio to the live session and
         /// returns the 16 kHz copy. Blocking.
         pub(crate) fn stop(mut self) -> Vec<f32> {
@@ -741,8 +772,11 @@ mod mac {
 
         /// Stops everything and keeps nothing (Esc, an accidental tap, a
         /// failed check, a recording that started). Blocking.
-        pub(crate) fn abort(self) {
+        pub(crate) fn abort(mut self) {
             self.flags.discard.store(true, Ordering::SeqCst);
+            if let Some(stream) = self.stream.take() {
+                stream.abort();
+            }
             drop(self.stop());
             crate::local::live_stt::abort_dictation();
         }
@@ -773,6 +807,10 @@ mod mac {
         live: bool,
         last_try: Option<Instant>,
         chunks: u64,
+        /// The Clipy cloud stream's end, and how much of `pcm` it has been
+        /// sent. Dropped with the pump, which finalizes the stream.
+        feed: Option<crate::cloud_stream::Feed>,
+        fed: usize,
     }
 
     impl Pump {
@@ -780,6 +818,11 @@ mod mac {
             self.chunks += 1;
             let mono = downmix(samples, channels);
             self.pcm.push(&mono, rate);
+            if let Some(feed) = &self.feed {
+                let heard = self.pcm.samples();
+                feed.send(&heard[self.fed.min(heard.len())..]);
+                self.fed = heard.len();
+            }
             if levels {
                 let now_ms = self.started.elapsed().as_millis() as u64;
                 let level = crate::capture::level::samples_level(samples);
@@ -842,6 +885,7 @@ mod mac {
         mic: MicSupervisor,
         mut rx: tokio::sync::mpsc::Receiver<crate::capture::audio::AudioPcmF32>,
         flags: Arc<Flags>,
+        feed: Option<crate::cloud_stream::Feed>,
     ) -> Vec<f32> {
         let mut pump = Pump {
             app,
@@ -854,6 +898,8 @@ mod mac {
             live: false,
             last_try: None,
             chunks: 0,
+            feed,
+            fed: 0,
         };
         let mut mic = Some(mic);
         let mut mic_gone = false;
@@ -943,6 +989,8 @@ mod win {
     pub(crate) struct Capture {
         flags: Arc<Flags>,
         join: Option<JoinHandle<Heard>>,
+        /// The Clipy cloud stream this capture feeds, when one was opened.
+        stream: Option<crate::cloud_stream::Stream>,
     }
 
     /// What a stopped capture hands back: the 16 kHz copy, and the
@@ -971,7 +1019,9 @@ mod win {
         app: &AppHandle,
         device_id: Option<String>,
         ahead: Option<super::ahead::Ahead>,
+        stream: Option<(crate::cloud_stream::Feed, crate::cloud_stream::Stream)>,
     ) -> anyhow::Result<Capture> {
+        let mut stream = stream;
         let opened = MicCapturer::start_with_device(device_id.as_deref()).or_else(|error| {
             if device_id.is_none() {
                 return Err(error);
@@ -980,6 +1030,12 @@ mod win {
             tracing::debug!(?error, "saved dictation microphone failure details");
             MicCapturer::start_with_device(None)
         });
+        if opened.is_err() {
+            // No audio will come: stop the stream before it asks for a token.
+            if let Some((_, stream)) = stream.take() {
+                stream.abort();
+            }
+        }
         let (mic, rx) = opened.map_err(|error| {
             // Not interpolated: the cpal error names the device.
             tracing::debug!(?error, "dictation microphone failure details");
@@ -988,12 +1044,17 @@ mod win {
         let flags = Arc::new(Flags::default());
         let thread_flags = flags.clone();
         let thread_app = app.clone();
+        let (feed, stream) = match stream {
+            Some((feed, stream)) => (Some(feed), Some(stream)),
+            None => (None, None),
+        };
         let join = std::thread::Builder::new()
             .name("clipy-dictation".into())
-            .spawn(move || pump(thread_app, mic, rx, thread_flags, ahead))?;
+            .spawn(move || pump(thread_app, mic, rx, thread_flags, ahead, feed))?;
         Ok(Capture {
             flags,
             join: Some(join),
+            stream,
         })
     }
 
@@ -1008,6 +1069,18 @@ mod win {
         /// `talk.rs` treats both platforms alike.
         pub(crate) fn recognize(&self) {}
 
+        /// The account check passed: the Clipy cloud stream may send audio.
+        pub(crate) fn allow_stream(&self) {
+            if let Some(stream) = &self.stream {
+                stream.allow();
+            }
+        }
+
+        /// The Clipy cloud stream, to read after `stop`, which finalizes it.
+        pub(crate) fn take_stream(&mut self) -> Option<crate::cloud_stream::Stream> {
+            self.stream.take()
+        }
+
         /// Stops the microphone and returns what was heard. Blocking.
         pub(crate) fn stop(mut self) -> Heard {
             self.flags.released.store(true, Ordering::SeqCst);
@@ -1019,8 +1092,11 @@ mod win {
         }
 
         /// Stops everything and keeps nothing. Blocking.
-        pub(crate) fn abort(self) {
+        pub(crate) fn abort(mut self) {
             self.flags.discard.store(true, Ordering::SeqCst);
+            if let Some(stream) = self.stream.take() {
+                stream.abort();
+            }
             drop(self.stop());
         }
     }
@@ -1052,14 +1128,25 @@ mod win {
         mut rx: tokio::sync::mpsc::Receiver<AudioChunk>,
         flags: Arc<Flags>,
         mut ahead: Option<super::ahead::Ahead>,
+        feed: Option<crate::cloud_stream::Feed>,
     ) -> Heard {
         let started = Instant::now();
         let mut pcm = Pcm16k::new(MAX_PCM_SECONDS);
         let mut meter = LevelMeter::default();
         let mut chunks = 0u64;
-        let mut take = |samples: &[f32], rate: u32, channels: u16, levels: bool| {
+        // The Clipy cloud stream's end, and how much of `pcm` it has been
+        // sent. Dropped as soon as the microphone stops, which finalizes the
+        // stream while the copy is handed back.
+        let mut feed = feed;
+        let mut fed = 0usize;
+        let mut take = |samples: &[f32], rate: u32, channels: u16, levels: bool, feed: Option<&crate::cloud_stream::Feed>| {
             chunks += 1;
             pcm.push(&downmix(samples, channels), rate);
+            if let Some(feed) = feed {
+                let heard = pcm.samples();
+                feed.send(&heard[fed.min(heard.len())..]);
+                fed = heard.len();
+            }
             if let Some(ahead) = ahead.as_mut() {
                 ahead.offer(pcm.samples());
             }
@@ -1082,8 +1169,10 @@ mod win {
                     }
                 }
                 while let Ok(chunk) = rx.try_recv() {
-                    take(&chunk.samples, chunk.sample_rate, chunk.channels, false);
+                    take(&chunk.samples, chunk.sample_rate, chunk.channels, false, feed.as_ref());
                 }
+                // Everything before the release is sent: Finalize now.
+                drop(feed.take());
             }
             if flags.done.load(Ordering::SeqCst) {
                 break;
@@ -1093,13 +1182,14 @@ mod win {
                 continue;
             }
             match rx.try_recv() {
-                Ok(chunk) => take(&chunk.samples, chunk.sample_rate, chunk.channels, true),
+                Ok(chunk) => take(&chunk.samples, chunk.sample_rate, chunk.channels, true, feed.as_ref()),
                 Err(TryRecvError::Empty) => std::thread::sleep(Duration::from_millis(5)),
                 // The stream died (device unplugged): keep what was heard.
                 Err(TryRecvError::Disconnected) => flags.released.store(true, Ordering::SeqCst),
             }
         }
         drop(take);
+        drop(feed);
         if flags.discard.load(Ordering::SeqCst) {
             return Heard::default();
         }

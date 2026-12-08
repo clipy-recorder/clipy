@@ -288,6 +288,10 @@ pub struct VideoOptionsDto {
     /// before this existed read as the default, `Window`.
     #[serde(default)]
     pub window_capture: WindowCaptureModeDto,
+    /// A Show take moves to the display the user points at
+    /// (`capture::display_follow`). Set only by Talk, never saved or sent.
+    #[serde(skip)]
+    pub follow_pointer: bool,
 }
 
 impl Default for VideoOptionsDto {
@@ -297,6 +301,7 @@ impl Default for VideoOptionsDto {
         Self {
             max_height: None,
             window_capture: WindowCaptureModeDto::default(),
+            follow_pointer: false,
         }
     }
 }
@@ -667,6 +672,7 @@ fn default_recording_video_options() -> VideoOptionsDto {
         // it in Settings.
         max_height: Some(720),
         window_capture: WindowCaptureModeDto::default(),
+        follow_pointer: false,
     }
 }
 
@@ -895,6 +901,7 @@ mod tests {
             video: VideoOptionsDto {
                 max_height: Some(720),
                 window_capture: WindowCaptureModeDto::Area,
+                follow_pointer: false,
             },
             webcam: WebcamCaptureDto {
                 enabled: true,
