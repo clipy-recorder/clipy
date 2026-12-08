@@ -497,8 +497,9 @@ mod backend {
 mod backend {
     use super::*;
     use x11rb::connection::Connection;
+    use x11rb::errors::ReplyError;
     use x11rb::protocol::xproto::{ConnectionExt as _, GrabMode, ModMask};
-    use x11rb::protocol::Event;
+    use x11rb::protocol::{ErrorKind, Event};
 
     /// XK_Escape.
     const ESCAPE_KEYSYM: u32 = 0xff1b;
@@ -554,7 +555,9 @@ mod backend {
         // with AnyModifier: X refuses an AnyModifier grab outright when any
         // client holds Esc under one combination, and window managers
         // commonly do (openbox, GNOME and Xfce bind Alt+Esc). Combinations
-        // another client holds stay theirs; Esc itself must be Clipy's.
+        // another client holds stay theirs; Esc itself must be Clipy's, with
+        // or without CapsLock and NumLock on.
+        let locks = u8::try_from(u16::from(ModMask::LOCK | ModMask::M2)).unwrap_or(0);
         let mut grabbed = Vec::new();
         let mut held_elsewhere = 0usize;
         for keycode in &keycodes {
@@ -575,12 +578,13 @@ mod backend {
             grabbed.push(*keycode);
             let mut refused = None;
             for (mask, cookie) in cookies {
-                if let Err(err) = cookie.check() {
-                    if mask == 0 {
-                        refused = Some(err);
-                    } else {
-                        held_elsewhere += 1;
-                    }
+                let Err(err) = cookie.check() else { continue };
+                let held =
+                    matches!(&err, ReplyError::X11Error(e) if e.error_kind == ErrorKind::Access);
+                if held && mask & !locks != 0 {
+                    held_elsewhere += 1;
+                } else if refused.is_none() {
+                    refused = Some(err);
                 }
             }
             if let Some(err) = refused {
