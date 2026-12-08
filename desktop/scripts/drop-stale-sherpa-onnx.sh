@@ -14,13 +14,14 @@ for lib in "$prebuilt"/*/lib; do
   [ -d "$lib" ] || continue
   [ -f "$lib/libsherpa-onnx-c-api.a" ] || stale="$lib has no libsherpa-onnx-c-api.a"
 done
-for out in target/*/build/sherpa-onnx-sys-*/output; do
-  [ -f "$out" ] || continue
-  dir=$(sed -n 's/^cargo:rustc-link-search=\(native=\)\{0,1\}//p' "$out" | head -1)
+# Host builds (target/<profile>/build) and --target builds
+# (target/<triple>/<profile>/build).
+while IFS= read -r out; do
+  dir=$(awk 'sub(/^cargo:rustc-link-search=(native=)?/, "") { print; exit }' "$out")
   if [ -n "$dir" ] && [ ! -f "$dir/libsherpa-onnx-c-api.a" ]; then
     stale="$out links from $dir, which has no libsherpa-onnx-c-api.a"
   fi
-done
+done < <(find target -path '*/build/sherpa-onnx-sys-*/output' -type f 2>/dev/null)
 if [ -n "$stale" ]; then
   echo "Rebuilding sherpa-onnx-sys: $stale"
   rm -rf "$prebuilt"

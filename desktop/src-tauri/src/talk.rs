@@ -2641,8 +2641,10 @@ mod win {
     fn try_begin(app: &AppHandle, kind: TalkKind) -> bool {
         // Windows has no built-in engine for dictation: without a downloaded
         // model only a ready cloud choice (Clipy signed in, or a key) can turn
-        // the audio into words. Show does not need one (Clipy transcribes the
-        // take when no model is chosen).
+        // the audio into words. Linux never dictates through the cloud
+        // (`cloud_dictation_ready` is false there), so it always needs a
+        // model. Show does not need one (Clipy transcribes the take when no
+        // model is chosen).
         let model = dictate_model(app);
         if kind == TalkKind::Dictate && model.is_none() && !crate::local::cloud_dictation_ready(app) {
             notify(app, &needs_model_message());
