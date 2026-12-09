@@ -132,6 +132,10 @@ mod cloud_stream;
 
 // Settings → Transcription: Apple Speech or a downloaded open-source model.
 mod transcription_models;
+// Keeps that model loaded for someone who dictates, and loads it again
+// after launch and wake.
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+mod model_keep_warm;
 // Which model is the default (by hardware on the Mac, by language on
 // Windows and Linux) and which others Settings lists; pure, std only.
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
@@ -778,6 +782,11 @@ pub fn run() {
 
             clipboard_history::init(app.handle());
             dictation_history::init(app.handle());
+            // For someone who dictates (read from the history just loaded):
+            // keeps the model loaded and loads it a few seconds after launch
+            // and after wake (VoiceInk's pattern).
+            #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+            model_keep_warm::spawn(app.handle().clone());
             whats_new::init(app.handle());
             pointer::init(app.handle());
             talk::init(app.handle());

@@ -148,6 +148,11 @@ impl DictationHistory {
         }
     }
 
+    /// When the newest dictation was kept, in ms since the epoch.
+    pub(crate) fn latest_at(&self) -> Option<i64> {
+        self.entries.lock().iter().map(|entry| entry.at).max()
+    }
+
     pub(crate) fn snapshot(&self) -> Vec<Dictation> {
         self.entries.lock().clone()
     }
@@ -235,6 +240,8 @@ pub(crate) fn record(app: &AppHandle, text: &str, kind: DictationKind) {
     if history.add(text, kind, now_ms()).is_some() {
         persist(app);
     }
+    #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+    crate::model_keep_warm::dictated();
 }
 
 /// Async so the list is cloned off the main thread.

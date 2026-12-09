@@ -261,7 +261,7 @@ pub(crate) fn download_in_progress() -> bool {
 }
 
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
-pub(crate) use imp::{chosen_model, prewarm, transcribe, ChosenModel};
+pub(crate) use imp::{chosen_model, prewarm, set_idle_unload, transcribe, ChosenModel};
 /// Read by the official app's Clipy transcription default only.
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 #[allow(unused_imports)]
@@ -361,6 +361,7 @@ mod no_ane {
     pub(crate) fn prewarm<T>(model: AneModel, _: &[T]) {
         match model {}
     }
+    pub(crate) fn set_idle_unload(_: Option<std::time::Duration>) {}
     pub(crate) fn download(
         model: AneModel,
         _: &mut (dyn FnMut(f64) + Send),
@@ -697,6 +698,14 @@ mod imp {
         }
     }
 
+    /// How long a loaded model stays after its last use, for both engines
+    /// (sherpa-onnx and whisper.cpp here, FluidAudio on the Neural Engine);
+    /// `None` keeps it until the app quits. `model_keep_warm` decides.
+    pub(crate) fn set_idle_unload(after: Option<Duration>) {
+        stt::set_idle_unload(after);
+        ane::set_idle_unload(after);
+    }
+
     /// Boosting terms for Parakeet on the Neural Engine: the saved
     /// dictionary only. The boosting session is rebuilt whenever its terms
     /// change, so a take's names from the screen would rebuild it on almost
@@ -731,7 +740,16 @@ mod imp {
                 } else {
                     Vec::new()
                 };
-                (transcribe_sherpa(model, pcm, cancel, words)?, boosted)
+                let started = Instant::now();
+                let transcript = transcribe_sherpa(model, pcm, cancel, words)?;
+                // Mostly the load when the model was not kept loaded.
+                tracing::info!(
+                    model = model.as_str(),
+                    audio_ms = (pcm.len() as u64 * 1000) / stt::SAMPLE_RATE as u64,
+                    total_ms = started.elapsed().as_millis() as u64,
+                    "local model transcribed a take"
+                );
+                (transcript, boosted)
             }
             // The Swift side polls `cancel` itself.
             ChosenModel::Ane(model) => {

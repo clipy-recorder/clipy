@@ -32,6 +32,13 @@
 //                    (`fluidaudio_paths.rs`), which removes only Clipy's
 //                    own model folders, never the rest of FluidAudio's
 //                    shared folder.
+//   set_idle_unload  how many seconds after the last use the loaded models
+//                    are dropped; 0 or less keeps them until the app quits
+//                    (Rust sets this for someone who dictates, so a
+//                    dictation after a break does not reload them). The
+//                    models are still dropped when macOS reports critical
+//                    memory pressure and nothing is transcribing. Optional,
+//                    like `unload`: without it the default stays.
 //   free             frees any string returned above
 //
 // Vocabulary boosting (the transcription dictionary): FluidAudio's
@@ -157,8 +164,12 @@ private func applyReplacements(
 
 /// Unloaded this long after the last transcription or prewarm, so a
 /// menu-bar app does not keep ~0.5 GB of Core ML models resident when idle,
-/// while takes a few minutes apart still find the model loaded.
-private let idleUnloadSeconds: UInt64 = 300
+/// while takes a few minutes apart still find the model loaded. Rust
+/// lengthens it, or turns it off, with `clipy_pk_set_idle_unload`.
+private let defaultIdleUnloadSeconds: UInt64 = 300
+/// The longest idle unload Rust may ask for (a week), so the nanoseconds
+/// below never overflow.
+private let maxIdleUnloadSeconds: UInt64 = 7 * 24 * 60 * 60
 
 private func modelVersion(for code: Int32) -> AsrModelVersion? {
     switch code {
@@ -377,6 +388,29 @@ private actor EngineCache {
     /// returned to its caller but not kept, so Remove model or the idle
     /// unload is never undone by a load that was already running.
     private var epoch = 0
+    /// Seconds after the last use before everything is dropped; `nil`
+    /// keeps it loaded (`clipy_pk_set_idle_unload`).
+    private var idleUnloadSeconds: UInt64? = defaultIdleUnloadSeconds
+    /// Transcriptions running now. Memory pressure never drops a model
+    /// one of them is using.
+    private var busy = 0
+
+    func enter() { busy += 1 }
+    func leave() { busy = max(0, busy - 1) }
+
+    /// Changes the idle unload. A shorter one starts counting now, so a
+    /// model kept loaded until then is still dropped once idle.
+    func setIdleUnload(seconds: UInt64?) {
+        idleUnloadSeconds = seconds
+        scheduleUnload()
+    }
+
+    /// Critical memory pressure: drops what is loaded unless a load or a
+    /// transcription is running. The next dictation loads it again.
+    func releaseForMemoryPressure() async {
+        guard busy == 0, loading == nil, building == nil else { return }
+        await unload(ifStill: generation)
+    }
 
     /// A boosting session for `terms`, reused while the dictionary (`key`)
     /// stays the same. Call only when `boostFilesPresent()`.
@@ -447,9 +481,10 @@ private actor EngineCache {
     }
 
     func scheduleUnload() {
+        guard let seconds = idleUnloadSeconds else { return }
         let scheduled = generation
         Task {
-            try? await Task.sleep(nanoseconds: idleUnloadSeconds * 1_000_000_000)
+            try? await Task.sleep(nanoseconds: seconds * 1_000_000_000)
             await self.unload(ifStill: scheduled)
         }
     }
@@ -469,7 +504,8 @@ private actor EngineCache {
     }
 
     private func unload(ifStill scheduled: Int) async {
-        guard scheduled == generation else { return }
+        // A transcription still running schedules its own unload when done.
+        guard scheduled == generation, busy == 0 else { return }
         epoch += 1
         session = nil
         sessionKey = ""
@@ -594,6 +630,46 @@ public func clipy_pk_unload() {
     }
 }
 
+/// Sets how long the loaded models stay after their last use: `seconds`
+/// greater than 0, or 0 and less to keep them until the app quits. Also
+/// starts watching for critical memory pressure, which drops them while
+/// nothing is transcribing. Returns at once.
+@_cdecl("clipy_pk_set_idle_unload")
+public func clipy_pk_set_idle_unload(_ seconds: Int64) {
+    memoryPressureWatch.resume()
+    let idle: UInt64? = seconds > 0 ? min(UInt64(seconds), maxIdleUnloadSeconds) : nil
+    Task.detached(priority: .utility) {
+        await EngineCache.shared.setIdleUnload(seconds: idle)
+    }
+}
+
+/// Critical memory pressure drops the loaded models (`EngineCache`).
+/// Started once, by the first `clipy_pk_set_idle_unload`.
+private let memoryPressureWatch = MemoryPressureWatch()
+
+private final class MemoryPressureWatch: @unchecked Sendable {
+    private let lock = NSLock()
+    private var started = false
+    private let source = DispatchSource.makeMemoryPressureSource(
+        eventMask: .critical, queue: .global(qos: .utility))
+
+    init() {
+        source.setEventHandler {
+            Task.detached(priority: .utility) {
+                await EngineCache.shared.releaseForMemoryPressure()
+            }
+        }
+    }
+
+    func resume() {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !started else { return }
+        started = true
+        source.resume()
+    }
+}
+
 /// Starts loading model `code` and, for a model that boosts the dictionary,
 /// the keyword spotter and the boosting session for `termsJson`, then
 /// returns without waiting. A transcription that starts meanwhile shares
@@ -639,6 +715,8 @@ public func clipy_pk_transcribe(
         boostsDictionary(code) ? boostTerms(termsJson) : (terms: [], key: "")
     let callbacks = Callbacks(context: context, progress: nil, cancelled: cancelled)
     let result: Result<[String: Any], Error> = runBlocking(callbacks) { _ in
+        await EngineCache.shared.enter()
+        defer { Task { await EngineCache.shared.leave() } }
         let manager = try await EngineCache.shared.loadedManager(for: version)
         defer { Task { await EngineCache.shared.scheduleUnload() } }
         try Task.checkCancellation()

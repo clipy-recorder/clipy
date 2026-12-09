@@ -116,6 +116,14 @@ pub fn prewarm_local(model: LocalModelId, model_dir: Option<&Path>, words: &[Str
     }
 }
 
+/// How long the loaded decoder is kept after its last use before it is
+/// freed. `None` keeps it until the process exits (or another model
+/// replaces it), for someone who dictates often; the default is three
+/// minutes.
+pub fn set_idle_unload(after: Option<Duration>) {
+    warm::set_idle(after);
+}
+
 fn engine_for(
     model: LocalModelId,
     model_dir: Option<&Path>,
@@ -172,16 +180,46 @@ fn engine_for(
 /// One loaded decoder kept between transcriptions. Building a recognizer
 /// loads the model into onnxruntime, 1.5 to 3 s on a laptop CPU, which was
 /// most of a short dictation's wait; decoding the words themselves takes a
-/// fraction of that. It is freed after `IDLE` unused.
+/// fraction of that. It is freed after `idle()` unused (three minutes
+/// unless `set_idle` changed it; never when it is `None`).
 mod warm {
     use super::{Factory, Worker};
     use crate::models::LocalModelId;
     use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::{Mutex, MutexGuard, Once};
     use std::time::{Duration, Instant};
 
-    const IDLE: Duration = Duration::from_secs(180);
+    const DEFAULT_IDLE_SECS: u64 = 180;
+    /// `KEEP` means never freed for idleness.
+    const KEEP: u64 = u64::MAX;
     const SWEEP: Duration = Duration::from_secs(15);
+
+    static IDLE_SECS: AtomicU64 = AtomicU64::new(DEFAULT_IDLE_SECS);
+
+    pub(super) fn set_idle(after: Option<Duration>) {
+        let secs = after.map_or(KEEP, |after| after.as_secs().min(KEEP - 1));
+        IDLE_SECS.store(secs, Ordering::Relaxed);
+    }
+
+    fn idle() -> Option<Duration> {
+        match IDLE_SECS.load(Ordering::Relaxed) {
+            KEEP => None,
+            secs => Some(Duration::from_secs(secs)),
+        }
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn idle_unload_can_be_lengthened_or_turned_off() {
+        assert_eq!(idle(), Some(Duration::from_secs(DEFAULT_IDLE_SECS)));
+        set_idle(Some(Duration::from_secs(3600)));
+        assert_eq!(idle(), Some(Duration::from_secs(3600)));
+        set_idle(None);
+        assert_eq!(idle(), None);
+        set_idle(Some(Duration::from_secs(DEFAULT_IDLE_SECS)));
+        assert_eq!(idle(), Some(Duration::from_secs(DEFAULT_IDLE_SECS)));
+    }
 
     /// What a decoder was built from; it is reused only for the same.
     #[derive(Clone, Debug, PartialEq, Eq)]
@@ -215,7 +253,10 @@ mod warm {
                     let mut slot = slot();
                     if slot
                         .as_ref()
-                        .is_some_and(|s| s.users == 0 && s.last_used.elapsed() >= IDLE)
+                        .is_some_and(|s| {
+                            s.users == 0
+                                && idle().is_some_and(|idle| s.last_used.elapsed() >= idle)
+                        })
                     {
                         *slot = None;
                     }

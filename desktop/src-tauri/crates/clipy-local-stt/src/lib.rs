@@ -50,8 +50,8 @@ mod test_server;
 pub use audio::{read_wav, read_wav_bytes, wav_from_pcm, SAMPLE_RATE};
 pub use error::{Result, SttError};
 pub use local::{
-    prewarm_local, transcribe_local, transcribe_local_with_words, LOCAL_ENGINE_AVAILABLE,
-    WHISPER_ENGINE_AVAILABLE,
+    prewarm_local, set_idle_unload, transcribe_local, transcribe_local_with_words,
+    LOCAL_ENGINE_AVAILABLE, WHISPER_ENGINE_AVAILABLE,
 };
 pub use models::{
     default_model_dir, download_model, model_status, remove_model, LocalModelId, ModelStatus,

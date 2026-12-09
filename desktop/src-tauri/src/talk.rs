@@ -926,7 +926,7 @@ async fn wait_for_words(dir: &Path, wait: Duration) -> Words {
 /// Starts loading the chosen model while the user is still talking, so the
 /// words come back without the model's load time after the key is let go.
 #[cfg(any(target_os = "macos", target_os = "windows"))]
-fn prewarm_model(app: &AppHandle) {
+pub(crate) fn prewarm_model(app: &AppHandle) {
     if let Some(model) = crate::transcription_models::chosen_model(app) {
         tauri::async_runtime::spawn_blocking(move || {
             let words = crate::transcription_dictionary::saved_prompt_words();
@@ -937,7 +937,7 @@ fn prewarm_model(app: &AppHandle) {
 
 /// Linux: the same, with the model dictation will use.
 #[cfg(target_os = "linux")]
-fn prewarm_model(app: &AppHandle) {
+pub(crate) fn prewarm_model(app: &AppHandle) {
     if let Some(model) = dictate_model(app) {
         tauri::async_runtime::spawn_blocking(move || {
             let words = crate::transcription_dictionary::saved_prompt_words();

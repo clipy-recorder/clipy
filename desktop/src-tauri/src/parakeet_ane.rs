@@ -153,6 +153,7 @@ type FreeFn = unsafe extern "C" fn(*mut c_char);
 type UnloadFn = unsafe extern "C" fn();
 type SupportsFn = unsafe extern "C" fn(i32) -> i32;
 type PrewarmFn = unsafe extern "C" fn(i32, *const c_char);
+type SetIdleUnloadFn = unsafe extern "C" fn(i64);
 
 struct Library {
     installed: InstalledFn,
@@ -171,6 +172,10 @@ struct Library {
     /// spotter and the boosting session without waiting. Without it the
     /// first transcription after an idle unload loads them itself.
     prewarm: Option<PrewarmFn>,
+    /// Optional (added to keep the model loaded for people who dictate):
+    /// how long the loaded models stay after their last use. Without it
+    /// they go after the library's own five minutes.
+    set_idle_unload: Option<SetIdleUnloadFn>,
 }
 
 // SAFETY: Category 8 — FFI contract. The fields are plain function pointers
@@ -276,6 +281,8 @@ fn load() -> Option<Library> {
                 .map(|pointer| std::mem::transmute::<*mut c_void, SupportsFn>(pointer)),
             prewarm: symbol(c"clipy_pk_prewarm")
                 .map(|pointer| std::mem::transmute::<*mut c_void, PrewarmFn>(pointer)),
+            set_idle_unload: symbol(c"clipy_pk_set_idle_unload")
+                .map(|pointer| std::mem::transmute::<*mut c_void, SetIdleUnloadFn>(pointer)),
         })
     }
 }
@@ -439,6 +446,9 @@ struct Reply {
     text: String,
     #[serde(default)]
     duration_ms: u64,
+    /// FluidAudio's own decode time, without loading the model.
+    #[serde(default)]
+    processing_ms: u64,
     /// How many spans vocabulary boosting replaced.
     #[serde(default)]
     boosted: usize,
@@ -482,6 +492,20 @@ pub(crate) fn prewarm(model: AneModel, terms: &[BoostTerm]) {
     unsafe { prewarm(model.code(), terms.as_ptr()) };
 }
 
+/// How long the loaded models stay after their last use; `None` keeps them
+/// until the app quits (critical memory pressure still drops them while
+/// nothing is transcribing). Does nothing when the library predates it.
+pub(crate) fn set_idle_unload(after: Option<std::time::Duration>) {
+    let Some(library) = library() else { return };
+    let Some(set_idle_unload) = library.set_idle_unload else { return };
+    let seconds = after.map_or(0, |after| {
+        i64::try_from(after.as_secs().max(1)).unwrap_or(i64::MAX)
+    });
+    // SAFETY: Category 8 — FFI contract. Takes a plain integer and returns
+    // at once.
+    unsafe { set_idle_unload(seconds) };
+}
+
 /// Transcribes 16 kHz mono samples. Blocking; `cancel` is polled about every
 /// 200 ms. `terms` are the dictionary's boosting terms, sent only for a
 /// model that boosts ([`AneModel::boosts_dictionary`]); the Swift side uses
@@ -500,6 +524,7 @@ pub(crate) fn transcribe(
         "[]".to_string()
     };
     let terms = CString::new(terms).map_err(|_| "Dictionary words contain a NUL character")?;
+    let started = std::time::Instant::now();
     // SAFETY: Category 8 — FFI contract. `pcm`, `terms` and `cancel` outlive
     // the call; the Swift side copies the samples and the terms before doing
     // any work.
@@ -519,6 +544,16 @@ pub(crate) fn transcribe(
     if let Some(error) = reply.error {
         return Err(error);
     }
+    // The wait minus the model's own decode is mostly the load: a few
+    // hundred ms when the model was loaded, seconds when it was not, and
+    // more when Core ML had to compile it again.
+    tracing::info!(
+        model = model.as_str(),
+        audio_ms = reply.duration_ms,
+        decode_ms = reply.processing_ms,
+        total_ms = started.elapsed().as_millis() as u64,
+        "Parakeet transcribed a take"
+    );
     if reply.boosted > 0 {
         // A count only, never the words.
         tracing::info!(
