@@ -294,6 +294,8 @@ function mergeTranscription(stored: StoredTranscription | undefined, env: NodeJS
     if (effectiveKind && !["openai", "groq", "openai-compatible"].includes(effectiveKind)) {
       throw new ConfigError(`CLIPY_TRANSCRIBE_BASE_URL only applies to OpenAI-compatible transcription, not ${effectiveKind}.`);
     }
+    // With no kind set anywhere the draft is the local default, whose model name means nothing to a server.
+    if (draft.kind === "local") draft = { kind: "local" };
     // A different endpoint never inherits the saved key. The model name is kept.
     const sameEndpoint = sameUrl(envBase, transcriptionBase(draft));
     if (!sameEndpoint) {
