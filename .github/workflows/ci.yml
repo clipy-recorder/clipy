@@ -14,7 +14,7 @@ permissions:
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -96,6 +96,8 @@ jobs:
 
   local-rust-checks:
     name: Local Rust checks (${{ matrix.crate }})
+    needs: changes
+    if: needs.changes.outputs.desktop == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     strategy:
@@ -114,6 +116,11 @@ jobs:
         with:
           toolchain: stable
           components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: desktop/src-tauri/crates/${{ matrix.crate }} -> target
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - run: cargo fmt --check
 
