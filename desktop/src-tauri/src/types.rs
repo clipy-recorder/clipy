@@ -14,6 +14,13 @@ use uuid::Uuid;
 /// endpoints (any opaque string is accepted server-side).
 pub type RecordingId = String;
 
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CountdownTickDto {
+    pub recording_id: RecordingId,
+    pub value: u32,
+}
+
 pub fn new_recording_id() -> RecordingId {
     Uuid::new_v4().to_string()
 }

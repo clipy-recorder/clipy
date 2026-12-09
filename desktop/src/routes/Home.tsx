@@ -683,6 +683,7 @@ export default function Home({ user, onCloud, initialLocal = false }: Props) {
   const openHomeLabel = LOCAL_EDITION ? t("home.openLocalProject") : t("home.openSite");
   const [busy, setBusy] = useState(false);
   const [state, setState] = useState<RecordingStateDto>(IDLE_STATE);
+  const countdownRecordingIdRef = useRef<string | null>(null);
   const [upload, setUpload] = useState<UploadProgressDto | null>(null);
   const [localJob, setLocalJob] = useState<LocalRecordingProgressDto | null>(null);
   const [toast, setToast] = useState<string | null>(null);
@@ -1386,6 +1387,7 @@ export default function Home({ user, onCloud, initialLocal = false }: Props) {
 
   const applyRecordingState = useCallback((next: RecordingStateDto) => {
     setState(next);
+    countdownRecordingIdRef.current = next.phase === "countdown" ? next.recording_id : null;
     if (next.phase === "idle") {
       // Keep a terminal failure visible after the recorder resets — clearing
       // it here erased the only trace of a dead upload before anyone saw it.
@@ -1920,7 +1922,9 @@ export default function Home({ user, onCloud, initialLocal = false }: Props) {
       offUpload = fn;
     });
 
-    onCountdownTick((value) => setCountdownTick(value)).then((fn) => {
+    onCountdownTick((value, recordingId) => {
+      if (recordingId === countdownRecordingIdRef.current) setCountdownTick(value);
+    }).then((fn) => {
       offCountdown = fn;
     });
 
@@ -2549,6 +2553,8 @@ export default function Home({ user, onCloud, initialLocal = false }: Props) {
         setWebcamOn(false);
         hideWebcamBubble().catch(() => {});
       }
+      const failure = describeStartError(err);
+      if (failure.code === "cancelled") return;
       if (isPermissionDeniedError(err) && !cameraOnly) {
         // Never fail silently here. The picker is swapped for the setup card,
         // which on its own reads like nothing happened; say which permission
@@ -2564,7 +2570,6 @@ export default function Home({ user, onCloud, initialLocal = false }: Props) {
       // A refusal the preflight missed (marker set mid-session, quota crossed
       // by this very recording, stale gate): swap the picker for the gate card
       // instead of printing the server's sentence as a red error line.
-      const failure = describeStartError(err);
       if (!LOCAL_EDITION && failure.code === "pro_required") {
         setGate({
           gate: failure.level ?? "soft",

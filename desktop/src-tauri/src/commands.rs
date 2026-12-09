@@ -4563,6 +4563,21 @@ impl StartRecordingError {
     }
 
     fn from_anyhow(err: &anyhow::Error) -> Self {
+        if err
+            .chain()
+            .any(|cause| {
+                cause
+                    .downcast_ref::<crate::recording::RecordingCountdownCancelled>()
+                    .is_some()
+            })
+        {
+            return Self {
+                message: "Recording countdown cancelled".to_string(),
+                code: Some("cancelled".to_string()),
+                level: None,
+                quota: None,
+            };
+        }
         match crate::api_error::refusal_of(err) {
             Some(refusal) => Self {
                 message: refusal.message.clone(),
