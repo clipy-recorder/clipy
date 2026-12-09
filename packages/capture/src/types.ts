@@ -84,7 +84,11 @@ export interface CaptureSession {
    * already paused does nothing.
    */
   pause(): Promise<void>;
-  /** Start a new segment after pause(). Does nothing if already recording. */
+  /**
+   * Start a new segment after pause(). Does nothing if already recording, and
+   * rejects when paused after the capture already ended by itself (call stop()
+   * to keep what was recorded).
+   */
   resume(): Promise<void>;
   stop(): Promise<CaptureResult>;
   abort(): Promise<void>;
