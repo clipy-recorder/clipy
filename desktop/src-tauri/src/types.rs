@@ -306,16 +306,16 @@ impl Default for VideoOptionsDto {
     }
 }
 
-/// How a "Specific window" source is recorded on macOS.
+/// How a "Specific window" source is recorded.
 ///
-/// `Window` records only the selected window's own pixels through
-/// ScreenCaptureKit's desktop-independent window filter: other windows that
-/// cover it never appear, and the picture follows the window when it moves.
+/// `Window` records only the selected window's own pixels: through
+/// ScreenCaptureKit's desktop-independent window filter on macOS, and as a
+/// Windows Graphics Capture window item on Windows. Other windows that cover
+/// it never appear, and the picture follows the window when it moves.
 /// Clipy's camera bubble and Flare are separate windows, so they cannot be in
 /// it. `Area` is the fixed display crop: the
 /// screen rectangle under the window at Start, which includes the camera and
-/// Flare and anything else that enters it. Windows ignores this and always
-/// records the area.
+/// Flare and anything else that enters it.
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum WindowCaptureModeDto {
@@ -325,9 +325,9 @@ pub enum WindowCaptureModeDto {
 }
 
 /// True when this recording captures one window's own pixels, so overlay
-/// windows (camera bubble, Flare) cannot be part of it. macOS only.
+/// windows (camera bubble, Flare) cannot be part of it. macOS and Windows.
 pub fn is_window_only_capture(source: Option<&CaptureSourceDto>, video: &VideoOptionsDto) -> bool {
-    cfg!(target_os = "macos")
+    cfg!(any(target_os = "macos", target_os = "windows"))
         && matches!(source, Some(CaptureSourceDto::Window { .. }))
         && video.window_capture == WindowCaptureModeDto::Window
 }
@@ -1040,10 +1040,11 @@ mod tests {
             ..VideoOptionsDto::default()
         };
 
-        // The Windows app records every window as a fixed area.
+        // macOS and Windows record only the window's pixels; a Linux window
+        // take follows its window through its own capture path.
         assert_eq!(
             is_window_only_capture(Some(&window), &window_mode),
-            cfg!(target_os = "macos")
+            cfg!(any(target_os = "macos", target_os = "windows"))
         );
         assert!(!is_window_only_capture(Some(&window), &area_mode));
         assert!(!is_window_only_capture(Some(&display), &window_mode));

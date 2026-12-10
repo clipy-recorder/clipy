@@ -143,16 +143,16 @@ struct FrameResizer {
 /// Where a scaled frame sits inside the encoder's frame. Every value is
 /// even, so the NV12 chroma plane lines up.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct FitRect {
-    x: u32,
-    y: u32,
-    width: u32,
-    height: u32,
+pub(crate) struct FitRect {
+    pub(crate) x: u32,
+    pub(crate) y: u32,
+    pub(crate) width: u32,
+    pub(crate) height: u32,
 }
 
 /// The largest rectangle with the source's aspect ratio that fits in the
 /// destination, centred.
-fn fit_rect(src_w: u32, src_h: u32, dst_w: u32, dst_h: u32) -> FitRect {
+pub(crate) fn fit_rect(src_w: u32, src_h: u32, dst_w: u32, dst_h: u32) -> FitRect {
     let even = |v: u64| ((v.min(u64::from(u32::MAX)) as u32) & !1).max(2);
     let (src_w, src_h) = (u64::from(src_w.max(1)), u64::from(src_h.max(1)));
     let (dw, dh) = (u64::from(dst_w), u64::from(dst_h));

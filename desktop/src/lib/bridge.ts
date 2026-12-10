@@ -233,7 +233,7 @@ export interface MicSignalCheckDto {
 export interface VideoOptionsDto {
   /** null = native source resolution (no scaling). */
   maxHeight: number | null;
-  /** How a "Specific window" source is recorded (macOS). */
+  /** How a "Specific window" source is recorded. */
   windowCapture: WindowCaptureModeDto;
 }
 
@@ -241,7 +241,7 @@ export interface VideoOptionsDto {
  * `window`: only the selected window's own pixels, even under other windows,
  * following it when it moves. No camera bubble or Flare.
  * `area`: the screen rectangle under the window at Start, with camera and
- * Flare, and anything else that enters it. Windows always records `area`.
+ * Flare, and anything else that enters it.
  */
 export type WindowCaptureModeDto = "window" | "area";
 
