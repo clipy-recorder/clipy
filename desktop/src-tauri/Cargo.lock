@@ -811,7 +811,7 @@ dependencies = [
 
 [[package]]
 name = "clipy-desktop"
-version = "1.1.102"
+version = "1.1.103"
 dependencies = [
  "anyhow",
  "ashpd",
