@@ -15,7 +15,9 @@
 //! - Dictate (Control by default): words only. Flare is off during a
 //!   dictation take, since holding Control is how it is started.
 //! - Hold a key to talk; letting go stops the take and pastes.
-//! - Double-tap it to talk hands-free; tap it once more to stop and paste.
+//! - Double-tap it to talk hands-free; press it once more to stop and paste
+//!   (any clean press for a dictation, under `SHOW_STOP_TAP_MAX_MS` for a
+//!   show take, where a longer press is Control held to point).
 //! - Esc throws the take away and pastes nothing. While a take lives (from
 //!   its start until it pastes or is thrown away) Esc is Clipy's alone: the
 //!   app in front never sees it, so cancelling a take cannot also interrupt
@@ -81,6 +83,12 @@ use tauri_plugin_store::StoreExt;
 pub(crate) const HOLD_START_MS: u64 = 300;
 /// A press shorter than this, with no other key, counts as a tap.
 pub(crate) const TAP_MAX_MS: u64 = 250;
+/// The longest press that ends a hands-free show take. A longer one is the
+/// user holding Control to point (Flare). Longer than `TAP_MAX_MS` because a
+/// deliberate "stop now" press often runs past 250 ms, and at 250 ms stop
+/// taps were missed. A dictation has no Flare, so any clean press of its key
+/// ends it, however long (`TalkTracker::for_kind`).
+pub(crate) const SHOW_STOP_TAP_MAX_MS: u64 = 400;
 /// The second press of a double tap must come within this of the first
 /// release.
 pub(crate) const DOUBLE_TAP_GAP_MS: u64 = 350;
@@ -89,8 +97,82 @@ pub(crate) const DOUBLE_TAP_GAP_MS: u64 = 350;
 const MIN_TAKE: Duration = Duration::from_millis(800);
 /// A take stops by itself after this, as if the key were let go. A
 /// dictation keeps at most this much audio in memory (`dictation.rs`).
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-const MAX_TAKE: Duration = Duration::from_secs(300);
+/// Ten minutes: at five, hands-free takes ended while
+/// the user was still talking, with no sign of why.
+pub(crate) const MAX_TAKE: Duration = Duration::from_secs(600);
+/// How long before `MAX_TAKE` a take warns that it is about to stop, so a
+/// take never ends without notice.
+pub(crate) const TAKE_WARNING: Duration = Duration::from_secs(30);
+
+/// What the time limit asks of a running take, `elapsed` into it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LimitStep {
+    /// Nothing yet.
+    None,
+    /// Say once that the take stops in `TAKE_WARNING`.
+    Warn,
+    /// Stop it now.
+    Stop,
+}
+
+/// The time limit's rule: warn once `TAKE_WARNING` before `MAX_TAKE`, stop
+/// at `MAX_TAKE`.
+pub(crate) fn limit_step(elapsed: Duration, warned: bool) -> LimitStep {
+    if elapsed >= MAX_TAKE {
+        LimitStep::Stop
+    } else if !warned && elapsed + TAKE_WARNING >= MAX_TAKE {
+        LimitStep::Warn
+    } else {
+        LimitStep::None
+    }
+}
+
+/// Why a take ended, for the `talk_take_ended` event and the log. The
+/// first reason recorded for a take wins.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum StopReason {
+    /// A hold-to-talk take: the key was let go.
+    KeyReleased,
+    /// A hands-free take: a tap of the key, or key + Space.
+    KeyTapped,
+    /// Esc threw the take away.
+    Escape,
+    /// Another key during a hold: it was a shortcut, thrown away.
+    Shortcut,
+    /// `MAX_TAKE`.
+    TimeLimit,
+    /// Stopped from the recording controls, or the recording ended
+    /// elsewhere.
+    RecordingControls,
+    /// A recording started during a dictation.
+    RecordingStarted,
+}
+
+impl StopReason {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::KeyReleased => "key_released",
+            Self::KeyTapped => "key_tapped",
+            Self::Escape => "escape",
+            Self::Shortcut => "shortcut",
+            Self::TimeLimit => "time_limit",
+            Self::RecordingControls => "recording_controls",
+            Self::RecordingStarted => "recording_started",
+        }
+    }
+
+    /// The reason for a key action, from the take's mode before the action
+    /// and whether Esc was down.
+    pub(crate) fn of_key(action: TalkAction, mode: Option<TalkMode>, escape: bool) -> Option<Self> {
+        match action {
+            TalkAction::Start(_) => None,
+            TalkAction::Stop if mode == Some(TalkMode::HandsFree) => Some(Self::KeyTapped),
+            TalkAction::Stop => Some(Self::KeyReleased),
+            TalkAction::Cancel if escape => Some(Self::Escape),
+            TalkAction::Cancel => Some(Self::Shortcut),
+        }
+    }
+}
 /// How long a take stopped from the recording controls has to be sealed or
 /// discarded before the paste gives up on it.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -248,6 +330,14 @@ pub(crate) struct TalkKeys {
     /// a talk key that takes Space ([`space_hands_free`]); for the others
     /// Space counts as `other_key`.
     pub space: bool,
+    /// A mouse button is down with the talk key: Option-click, Shift-click
+    /// and the like are shortcuts, so the press is chorded. Unlike
+    /// `other_key` it never throws away a hold that is already talking
+    /// (pointing with a click while holding the key is fine), it only stops
+    /// the press from starting a take or ending a hands-free one. Control
+    /// reports its clicks as `other_key` instead (Control-click is the
+    /// secondary click, never part of a take).
+    pub click: bool,
 }
 
 /// Whether talk key + Space starts and ends hands-free, as in Wispr Flow
@@ -274,9 +364,24 @@ pub(crate) enum TalkAction {
     Cancel,
 }
 
+/// A press during a hands-free take that did not end it, so a missed stop
+/// shows in the log instead of passing silently.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct IgnoredStop {
+    /// How long the key was down.
+    pub held_ms: u64,
+    /// Another key, a modifier or a mouse button was down with it.
+    pub chorded: bool,
+}
+
 /// Turns key readings into start, stop and cancel.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct TalkTracker {
+    /// Any clean press ends a hands-free take, however long it is held:
+    /// a dictation, where holding the key cannot mean pointing.
+    stop_on_any_press: bool,
+    /// The last press that did not end a hands-free take, until read.
+    ignored_stop: Option<IgnoredStop>,
     down_since: Option<u64>,
     /// Another key went down during this press: it is a shortcut.
     chorded: bool,
@@ -298,8 +403,23 @@ pub(crate) struct TalkTracker {
 }
 
 impl TalkTracker {
+    /// The tracker for one kind of take. A dictation turns Flare off, so a
+    /// long press of its key cannot be pointing and still ends a hands-free
+    /// dictation; a show take keeps `SHOW_STOP_TAP_MAX_MS`.
+    pub(crate) fn for_kind(kind: TalkKind) -> Self {
+        Self {
+            stop_on_any_press: kind == TalkKind::Dictate,
+            ..Self::default()
+        }
+    }
+
     pub(crate) fn active(&self) -> Option<TalkMode> {
         self.active
+    }
+
+    /// The last press that did not end a hands-free take, once.
+    pub(crate) fn take_ignored_stop(&mut self) -> Option<IgnoredStop> {
+        self.ignored_stop.take()
     }
 
     /// The take ended elsewhere (stopped from the controls, failed to
@@ -316,6 +436,7 @@ impl TalkTracker {
     pub(crate) fn hold_off(&mut self) {
         *self = Self {
             wait_release: true,
+            stop_on_any_press: self.stop_on_any_press,
             ..Self::default()
         };
     }
@@ -353,7 +474,7 @@ impl TalkTracker {
                 self.down_since = Some(now_ms);
                 // Space already down when the key goes down is typing (a
                 // space, then Shift), not the hands-free chord.
-                self.chorded = keys.other_key || keys.escape || keys.space;
+                self.chorded = keys.other_key || keys.escape || keys.space || keys.click;
                 // Hands-free stops on a clean tap, decided at release: a
                 // longer press is the user holding Control to point (Flare).
                 if self.active == Some(TalkMode::HandsFree) {
@@ -375,7 +496,7 @@ impl TalkTracker {
                 // Talk key + Space: hands-free, as in Wispr Flow. It starts
                 // one, keeps a hold going after the key is let go, or ends
                 // a hands-free take. The release of this press does nothing.
-                if space_pressed && !self.chorded && !keys.other_key && !keys.escape {
+                if space_pressed && !self.chorded && !keys.other_key && !keys.escape && !keys.click {
                     self.swallow = true;
                     return match self.active {
                         None => {
@@ -391,6 +512,9 @@ impl TalkTracker {
                             None
                         }
                     };
+                }
+                if keys.click {
+                    self.chorded = true;
                 }
                 if keys.other_key || keys.escape {
                     self.chorded = true;
@@ -434,10 +558,11 @@ impl TalkTracker {
                     return Some(TalkAction::Stop);
                 }
                 if self.active == Some(TalkMode::HandsFree) {
-                    if !chorded && held < TAP_MAX_MS {
+                    if !chorded && (self.stop_on_any_press || held < SHOW_STOP_TAP_MAX_MS) {
                         self.active = None;
                         return Some(TalkAction::Stop);
                     }
+                    self.ignored_stop = Some(IgnoredStop { held_ms: held, chorded });
                     return None;
                 }
                 if self.active.is_none() && !chorded && held < TAP_MAX_MS {
@@ -581,6 +706,44 @@ fn end_cue(stopped: bool, interrupted: bool, accidental: bool) -> Option<crate::
         Some(Cue::Stop)
     } else {
         Some(Cue::Cancel)
+    }
+}
+
+/// The longest a dictation's Stop cue waits for the microphone to close.
+/// The capture thread closes it within a few milliseconds of the release; the
+/// cap keeps a slow device from holding the sound back noticeably.
+#[cfg_attr(not(any(target_os = "macos", target_os = "windows", target_os = "linux")), allow(dead_code))]
+const STOP_CUE_WAIT: Duration = Duration::from_millis(150);
+
+/// Whether a take's end sound is held until its microphone has closed:
+/// only a dictation's Stop. The cues now play in-process, at once, and the
+/// dictation microphone listens until `finish_dictation` stops it, so the
+/// tap would otherwise land at the end of the audio the model hears. A
+/// Cancel throws the audio away, and a show take's microphone is the
+/// recording's (its Stop cue keeps playing at the release).
+///
+/// The Start cue is not gated: a gate on the microphone would also cut any
+/// word spoken over the chime, and losing words is worse than a soft tap the
+/// recognizers do not turn into text. The chime (0.34 s) also mostly plays
+/// while the microphone is still opening.
+#[cfg_attr(not(any(target_os = "macos", target_os = "windows", target_os = "linux")), allow(dead_code))]
+fn cue_waits_for_mic(dictation: bool, sound: Option<crate::sound_cue::Cue>) -> bool {
+    dictation && sound == Some(crate::sound_cue::Cue::Stop)
+}
+
+/// Waits until `closed` is true, checking every 5 ms, for at most `cap`.
+/// Returns whether it closed in time.
+#[cfg_attr(not(any(target_os = "macos", target_os = "windows", target_os = "linux")), allow(dead_code))]
+async fn wait_until_closed(closed: impl Fn() -> bool, cap: Duration) -> bool {
+    let started = std::time::Instant::now();
+    loop {
+        if closed() {
+            return true;
+        }
+        if started.elapsed() >= cap {
+            return false;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
     }
 }
 
@@ -847,7 +1010,13 @@ pub(crate) fn take_in_progress() -> bool {
 /// macOS, Windows and Linux.
 pub fn init(app: &AppHandle) {
     #[cfg(target_os = "macos")]
-    mac::init(app);
+    {
+        // So the first take's chime plays as fast as every later one.
+        if sounds_on(app) {
+            crate::sound_cue::preload();
+        }
+        mac::init(app);
+    }
     #[cfg(any(target_os = "windows", target_os = "linux"))]
     if supported_here() {
         win::init(app);
@@ -977,7 +1146,7 @@ async fn wait_for_words(dir: &Path, wait: Duration) -> Words {
         if started.elapsed() >= wait {
             return Words::NotReady;
         }
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        tokio::time::sleep(Duration::from_millis(20)).await;
     }
 }
 
@@ -1058,6 +1227,43 @@ fn notify(app: &AppHandle, body: &str) {
         .title(crate::i18n::t("notifications.talkTitle"))
         .body(body)
         .show();
+}
+
+/// Says the take stops by itself in `TAKE_WARNING`, so it never ends
+/// without notice.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn warn_ending(app: &AppHandle, kind: TalkKind) {
+    tracing::info!(?kind, "talk take stops in 30 seconds");
+    let key = match kind {
+        TalkKind::Show => "notifications.talkEndingSoon",
+        TalkKind::Dictate => "notifications.dictateEndingSoon",
+    };
+    notify(app, &crate::i18n::t(key));
+}
+
+/// The `talk_take_ended` event: which kind of take, why it ended, how long
+/// it ran, and how many presses of the talk key did not end it (a stop tap
+/// held too long or pressed with another key). Counts and slugs only, never
+/// words.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn take_ended(
+    kind: TalkKind,
+    reason: Option<StopReason>,
+    elapsed: Duration,
+    ignored_stops: u32,
+) -> crate::telemetry::Event {
+    let stage = match kind {
+        TalkKind::Show => "show",
+        TalkKind::Dictate => "dictate",
+    };
+    let reason = reason.map_or("other", StopReason::as_str);
+    let elapsed_ms = u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX);
+    tracing::info!(stage, reason, elapsed_ms, ignored_stops, "talk take ended");
+    crate::telemetry::Event::new(crate::telemetry::TALK_TAKE_ENDED)
+        .stage(stage)
+        .reason(reason)
+        .elapsed_ms(elapsed_ms)
+        .measure("ignored_stop_presses", Some(ignored_stops))
 }
 
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -1173,9 +1379,9 @@ pub(crate) fn win_read_keys(key: TalkKey, in_take: bool, down: impl Fn(u16) -> b
     if in_take && !matches!(key, TalkKey::Control | TalkKey::RightControl) {
         own.extend([vk::CONTROL, vk::LCONTROL, vk::RCONTROL]);
     }
-    let click = trigger
-        && matches!(key, TalkKey::Control | TalkKey::RightControl)
-        && vk::MOUSE.iter().any(|code| down(*code));
+    let mouse = trigger && vk::MOUSE.iter().any(|code| down(*code));
+    let ctrl = matches!(key, TalkKey::Control | TalkKey::RightControl);
+    let click = ctrl && mouse;
     let takes_space = space_hands_free(key);
     let other_key = click
         || vk::KEYS
@@ -1187,6 +1393,8 @@ pub(crate) fn win_read_keys(key: TalkKey, in_take: bool, down: impl Fn(u16) -> b
         other_key,
         escape: down(vk::ESCAPE),
         space: takes_space && down(vk::SPACE),
+        // Right Shift-click extends a selection: a shortcut, as on the Mac.
+        click: mouse && !ctrl,
     }
 }
 
@@ -1622,6 +1830,13 @@ mod mac {
         /// it (`esc_swallow.rs`). Removed with the session, after the paste
         /// or the discard, whichever way the take ends.
         esc: crate::esc_swallow::EscSwallow,
+        /// The "stops in 30 seconds" notice was shown.
+        warned: bool,
+        /// Why the take ended, first reason wins (`talk_take_ended`).
+        stop_reason: Option<super::StopReason>,
+        /// Presses of the talk key that did not end this hands-free take
+        /// (`talk_take_ended`).
+        ignored_stops: u32,
     }
 
     static SESSION: parking_lot::Mutex<Option<Session>> = parking_lot::Mutex::new(None);
@@ -1632,6 +1847,22 @@ mod mac {
 
     fn session_kind() -> Option<TalkKind> {
         SESSION.lock().as_ref().map(|s| s.kind)
+    }
+
+    /// A press that did not end the running hands-free take: logged and
+    /// counted for `talk_take_ended`, so a missed stop leaves a trace.
+    fn note_ignored_stop(kind: TalkKind, ignored: IgnoredStop) {
+        tracing::info!(?kind, held_ms = ignored.held_ms, chorded = ignored.chorded, "talk stop press ignored");
+        if let Some(session) = SESSION.lock().as_mut() {
+            session.ignored_stops = session.ignored_stops.saturating_add(1);
+        }
+    }
+
+    /// Records why the running take is ending; the first reason wins.
+    fn note_reason(reason: StopReason) {
+        if let Some(session) = SESSION.lock().as_mut() {
+            session.stop_reason.get_or_insert(reason);
+        }
     }
 
     /// Esc as the take's filter saw it: a press it swallowed may not show in
@@ -1696,13 +1927,15 @@ mod mac {
         if !trigger && !in_take {
             return TalkKeys::default();
         }
-        // Control-click is the Mac's secondary click: a mouse button down
-        // with Control makes the press a shortcut, not dictation.
+        // A mouse button down with the talk key is a modifier-click
+        // (Control-click is the Mac's secondary click, Option-click places
+        // the cursor or downloads a link), never the talk key on its own.
+        // For Control it makes the press a shortcut outright; for the other
+        // keys it only marks the press (`TalkKeys::click`), so an
+        // Option-click during a hands-free take does not end it.
         // kCGMouseButtonLeft = 0, Right = 1, Center = 2.
-        let chord = chord
-            || (key == TalkKey::Control
-                && trigger
-                && (0..3u32).any(|button| unsafe { CGEventSourceButtonState(0, button) }));
+        let mouse = trigger && (0..3u32).any(|button| unsafe { CGEventSourceButtonState(0, button) });
+        let chord = chord || (key == TalkKey::Control && mouse);
         // Virtual keycodes 54-63 are the modifiers (Command, Shift, Caps Lock,
         // Option, Control, Fn); which modifiers make a shortcut is the
         // talk key's own rule (`modifier_keys`).
@@ -1718,6 +1951,7 @@ mod mac {
             other_key,
             escape: down(KVK_ESCAPE),
             space: takes_space && down(KVK_SPACE),
+            click: mouse && key != TalkKey::Control,
         }
     }
 
@@ -1785,8 +2019,8 @@ mod mac {
     fn run(app: AppHandle) {
         let clock = Instant::now();
         // One tracker per kind of take: [show, dictate].
-        let mut trackers = [TalkTracker::default(), TalkTracker::default()];
         let kinds = [TalkKind::Show, TalkKind::Dictate];
+        let mut trackers = kinds.map(TalkTracker::for_kind);
         let mut keys = [TalkKey::Off, TalkKey::Off];
         let mut key_read_at: Option<Instant> = None;
         let mut spaces: [Option<crate::esc_swallow::EscSwallow>; 2] = [None, None];
@@ -1799,7 +2033,7 @@ mod mac {
             }
             let all_off = keys.iter().all(|k| *k == TalkKey::Off);
             if (all_off || CAPTURING.load(Ordering::SeqCst)) && SESSION.lock().is_none() {
-                trackers = [TalkTracker::default(), TalkTracker::default()];
+                trackers = kinds.map(TalkTracker::for_kind);
                 spaces = [None, None];
                 std::thread::sleep(POLL_OFF);
                 continue;
@@ -1820,10 +2054,22 @@ mod mac {
                 let in_take = session_kind() == Some(kind);
                 let now_ms = clock.elapsed().as_millis() as u64;
                 let mut read = read_keys(keys[i], in_take);
+                // Fetch ScreenCaptureKit's content list while the Show key
+                // is down, so the take that may follow starts warm.
+                if kind == TalkKind::Show && read.trigger && !in_take {
+                    crate::capture::macos::warm_shareable_content();
+                }
                 read.escape |= in_take && swallowed_escape();
                 // A Space the filter took may not show in the key state.
                 read.space |= space_hands_free(keys[i]) && spaces[i].as_ref().is_some_and(|f| f.pressed());
+                let mode = trackers[i].active();
                 let action = trackers[i].update(read, now_ms);
+                if let Some(ignored) = trackers[i].take_ignored_stop() {
+                    note_ignored_stop(kind, ignored);
+                }
+                if let Some(reason) = action.and_then(|a| super::StopReason::of_key(a, mode, read.escape)) {
+                    note_reason(reason);
+                }
                 keep_space_filter(
                     &mut spaces[i],
                     space_hands_free(keys[i]) && read.trigger && trackers[i].space_wanted(),
@@ -1869,9 +2115,10 @@ mod mac {
         let mut stop_now = false;
         let mut external_stop = false;
         let mut interrupted = false;
+        let mut warn = None;
         {
-            let guard = SESSION.lock();
-            match guard.as_ref() {
+            let mut guard = SESSION.lock();
+            match guard.as_mut() {
                 None => tracker.clear_active(),
                 Some(session) if session.phase == Phase::Recording => match session.kind {
                     TalkKind::Show => {
@@ -1882,8 +2129,15 @@ mod mac {
                             .is_some_and(|id| Some(id.as_str()) == ours);
                         if !still {
                             external_stop = true;
-                        } else if session.started.elapsed() >= MAX_TAKE {
-                            stop_now = true;
+                        } else {
+                            match limit_step(session.started.elapsed(), session.warned) {
+                                LimitStep::Stop => stop_now = true,
+                                LimitStep::Warn => {
+                                    session.warned = true;
+                                    warn = Some(session.kind);
+                                }
+                                LimitStep::None => {}
+                            }
                         }
                     }
                     TalkKind::Dictate => {
@@ -1892,21 +2146,34 @@ mod mac {
                         // nothing pasted rather than fight it.
                         if app.state::<RecordingController>().dto().phase != RecordingPhase::Idle {
                             interrupted = true;
-                        } else if session.started.elapsed() >= MAX_TAKE {
-                            stop_now = true;
+                        } else {
+                            match limit_step(session.started.elapsed(), session.warned) {
+                                LimitStep::Stop => stop_now = true,
+                                LimitStep::Warn => {
+                                    session.warned = true;
+                                    warn = Some(session.kind);
+                                }
+                                LimitStep::None => {}
+                            }
                         }
                     }
                 },
                 Some(_) => {}
             }
         }
+        if let Some(kind) = warn {
+            warn_ending(app, kind);
+        }
         if interrupted {
+            note_reason(StopReason::RecordingStarted);
             tracker.clear_active();
             end(app, End::Interrupted, false);
         } else if external_stop {
+            note_reason(StopReason::RecordingControls);
             tracker.clear_active();
             end(app, End::Stop, true);
         } else if stop_now {
+            note_reason(StopReason::TimeLimit);
             tracker.clear_active();
             end(app, End::Stop, false);
         }
@@ -1946,6 +2213,9 @@ mod mac {
                 started: Instant::now(),
                 pending: None,
                 esc: crate::esc_swallow::EscSwallow::start("talk take"),
+                warned: false,
+                stop_reason: None,
+                ignored_stops: 0,
             });
         }
         // First, before the microphone opens, so the key press is answered
@@ -2096,9 +2366,20 @@ mod mac {
         let stream = crate::cloud_stream::start(app);
         // The sound-alike word list loads while the user talks, not at the paste.
         std::thread::spawn(crate::transcription_dictionary::rules::warm_sound_alike);
+        // A downloaded model transcribes at each pause while the key is held,
+        // so the release only waits for the words after the last pause. Not
+        // while Clipy cloud streams: its words come first, and the model
+        // runs only as the fallback, after the release.
+        let model = crate::transcription_models::chosen_model(app).filter(|_| stream.is_none());
         let capture_app = app.clone();
         let opened = tauri::async_runtime::spawn_blocking(move || {
-            crate::dictation::start(&capture_app, device, stream)
+            let ahead = model.and_then(|model| {
+                let words = crate::transcription_dictionary::saved_prompt_words();
+                crate::dictation::ahead::Ahead::start(model, words)
+                    .map_err(|error| tracing::warn!("dictation transcriber did not start: {error}"))
+                    .ok()
+            });
+            crate::dictation::start(&capture_app, device, ahead, stream)
         })
         .await
         .map_err(|e| anyhow::anyhow!("dictation capture task: {e}"))
@@ -2193,6 +2474,7 @@ mod mac {
             Show(String, PathBuf),
             Dictate(crate::dictation::Capture, Option<String>),
         }
+        let ended;
         let (ending, target, released_in, started, end_sound) = {
             let mut guard = SESSION.lock();
             let Some(session) = guard.as_mut() else {
@@ -2202,6 +2484,12 @@ mod mac {
                 return;
             }
             session.phase = Phase::Finishing;
+            ended = Some(take_ended(
+                session.kind,
+                session.stop_reason,
+                session.started.elapsed(),
+                session.ignored_stops,
+            ));
             let end_sound = end_cue(
                 how == End::Stop,
                 how == End::Interrupted,
@@ -2228,12 +2516,21 @@ mod mac {
                 ),
                 None => {
                     drop(guard);
+                    if let Some(event) = ended {
+                        crate::telemetry::send(app, event);
+                    }
                     clear_session(app);
                     return;
                 }
             }
         };
-        if let Some(sound) = end_sound {
+        if let Some(event) = ended {
+            crate::telemetry::send(app, event);
+        }
+        // A dictation's Stop plays once its microphone has closed
+        // (`cue_waits_for_mic`).
+        let stop_cue = end_sound.filter(|_| cue_waits_for_mic(matches!(ending, Ending::Dictate(..)), end_sound));
+        if let Some(sound) = end_sound.filter(|_| stop_cue.is_none()) {
             cue(app, sound);
         }
         let app = app.clone();
@@ -2253,7 +2550,7 @@ mod mac {
                     .await
                 }
                 Ending::Dictate(capture, language) => {
-                    finish_dictation(&app, how, capture, language, target, released_in, started)
+                    finish_dictation(&app, how, capture, language, target, released_in, started, stop_cue)
                         .await
                 }
             }
@@ -2329,6 +2626,7 @@ mod mac {
         target: Option<PasteTarget>,
         released_in: Option<PasteTarget>,
         started: Instant,
+        stop_cue: Option<crate::sound_cue::Cue>,
     ) {
         use crate::dictation::{ModelHeard, LiveHeard, Outcome};
         let accidental = started.elapsed() < MIN_TAKE;
@@ -2343,9 +2641,14 @@ mod mac {
         }
         let released = Instant::now();
         crate::dictation::pill::working(app);
+        if let Some(sound) = stop_cue {
+            capture.release();
+            wait_until_closed(|| capture.mic_stopped(), STOP_CUE_WAIT).await;
+            cue(app, sound);
+        }
         // Stopping the capture finalizes its stream.
         let stream = capture.take_stream();
-        let pcm = tauri::async_runtime::spawn_blocking(move || capture.stop())
+        let (pcm, ahead) = tauri::async_runtime::spawn_blocking(move || capture.stop())
             .await
             .unwrap_or_default();
         crate::media_pause::resume_after_take();
@@ -2359,11 +2662,24 @@ mod mac {
         let live = tauri::async_runtime::spawn_blocking(crate::local::live_stt::finish_dictation);
         let model = crate::transcription_models::chosen_model(app).filter(|_| !pcm.is_empty());
         let model_run = model.map(|model| {
+            // Pieces the model already transcribed during the hold, when it
+            // ran with this same model.
+            let ahead = ahead.filter(|ahead| ahead.model() == model);
             tauri::async_runtime::spawn_blocking(move || {
                 let words = crate::transcription_dictionary::saved_prompt_words();
                 let never = std::sync::atomic::AtomicBool::new(false);
                 let started = Instant::now();
-                let result = crate::transcription_models::transcribe(model, &pcm, &never, &words);
+                let whole = |pcm: &[f32]| crate::transcription_models::transcribe(model, pcm, &never, &words);
+                // The pieces count only when every one came back whole; any
+                // gap, and the audio is transcribed again in one pass, as it
+                // was before pieces existed.
+                let result = match ahead {
+                    Some(ahead) => ahead.finish(&pcm).or_else(|error| {
+                        tracing::warn!("dictation pieces failed, transcribing it whole: {error}");
+                        whole(&pcm)
+                    }),
+                    None => whole(&pcm),
+                };
                 (result, started.elapsed())
             })
         });
@@ -2577,6 +2893,13 @@ mod win {
         /// it (`esc_swallow.rs`). Removed with the session, after the paste
         /// or the discard, whichever way the take ends.
         esc: crate::esc_swallow::EscSwallow,
+        /// The "stops in 30 seconds" notice was shown.
+        warned: bool,
+        /// Why the take ended, first reason wins (`talk_take_ended`).
+        stop_reason: Option<super::StopReason>,
+        /// Presses of the talk key that did not end this hands-free take
+        /// (`talk_take_ended`).
+        ignored_stops: u32,
     }
 
     static SESSION: parking_lot::Mutex<Option<Session>> = parking_lot::Mutex::new(None);
@@ -2587,6 +2910,22 @@ mod win {
 
     fn session_kind() -> Option<TalkKind> {
         SESSION.lock().as_ref().map(|s| s.kind)
+    }
+
+    /// A press that did not end the running hands-free take: logged and
+    /// counted for `talk_take_ended`, so a missed stop leaves a trace.
+    fn note_ignored_stop(kind: TalkKind, ignored: IgnoredStop) {
+        tracing::info!(?kind, held_ms = ignored.held_ms, chorded = ignored.chorded, "talk stop press ignored");
+        if let Some(session) = SESSION.lock().as_mut() {
+            session.ignored_stops = session.ignored_stops.saturating_add(1);
+        }
+    }
+
+    /// Records why the running take is ending; the first reason wins.
+    fn note_reason(reason: StopReason) {
+        if let Some(session) = SESSION.lock().as_mut() {
+            session.stop_reason.get_or_insert(reason);
+        }
     }
 
     /// Esc as the take's filter saw it: a press it swallowed may not show in
@@ -2682,8 +3021,8 @@ mod win {
     fn run(app: AppHandle) {
         let clock = Instant::now();
         // One tracker per kind of take: [show, dictate].
-        let mut trackers = [TalkTracker::default(), TalkTracker::default()];
         let kinds = [TalkKind::Show, TalkKind::Dictate];
+        let mut trackers = kinds.map(TalkTracker::for_kind);
         let mut keys = [TalkKey::Off, TalkKey::Off];
         let mut key_read_at: Option<Instant> = None;
         let mut spaces: [Option<crate::esc_swallow::EscSwallow>; 2] = [None, None];
@@ -2695,7 +3034,7 @@ mod win {
             }
             let all_off = keys.iter().all(|k| *k == TalkKey::Off);
             if (all_off || CAPTURING.load(Ordering::SeqCst)) && !session_active() {
-                trackers = [TalkTracker::default(), TalkTracker::default()];
+                trackers = kinds.map(TalkTracker::for_kind);
                 spaces = [None, None];
                 std::thread::sleep(POLL_OFF);
                 continue;
@@ -2728,7 +3067,14 @@ mod win {
                 // A swallowed Esc or Space never reaches `GetAsyncKeyState`.
                 read.escape |= in_take && swallowed_escape();
                 read.space |= space_hands_free(keys[i]) && spaces[i].as_ref().is_some_and(|f| f.pressed());
+                let mode = trackers[i].active();
                 let action = trackers[i].update(read, now_ms);
+                if let Some(ignored) = trackers[i].take_ignored_stop() {
+                    note_ignored_stop(kind, ignored);
+                }
+                if let Some(reason) = action.and_then(|a| super::StopReason::of_key(a, mode, read.escape)) {
+                    note_reason(reason);
+                }
                 keep_space_filter(
                     &mut spaces[i],
                     space_hands_free(keys[i]) && read.trigger && trackers[i].space_wanted(),
@@ -2779,9 +3125,10 @@ mod win {
         let mut stop_now = false;
         let mut external_stop = false;
         let mut interrupted = false;
+        let mut warn = None;
         {
-            let guard = SESSION.lock();
-            match guard.as_ref() {
+            let mut guard = SESSION.lock();
+            match guard.as_mut() {
                 None => tracker.clear_active(),
                 Some(session) if session.phase == Phase::Recording => match session.kind {
                     TalkKind::Show => {
@@ -2792,28 +3139,48 @@ mod win {
                             .is_some_and(|id| Some(id.as_str()) == ours);
                         if !still {
                             external_stop = true;
-                        } else if session.started.elapsed() >= MAX_TAKE {
-                            stop_now = true;
+                        } else {
+                            match limit_step(session.started.elapsed(), session.warned) {
+                                LimitStep::Stop => stop_now = true,
+                                LimitStep::Warn => {
+                                    session.warned = true;
+                                    warn = Some(session.kind);
+                                }
+                                LimitStep::None => {}
+                            }
                         }
                     }
                     TalkKind::Dictate => {
                         if app.state::<RecordingController>().dto().phase != RecordingPhase::Idle {
                             interrupted = true;
-                        } else if session.started.elapsed() >= MAX_TAKE {
-                            stop_now = true;
+                        } else {
+                            match limit_step(session.started.elapsed(), session.warned) {
+                                LimitStep::Stop => stop_now = true,
+                                LimitStep::Warn => {
+                                    session.warned = true;
+                                    warn = Some(session.kind);
+                                }
+                                LimitStep::None => {}
+                            }
                         }
                     }
                 },
                 Some(_) => {}
             }
         }
+        if let Some(kind) = warn {
+            warn_ending(app, kind);
+        }
         if interrupted {
+            note_reason(StopReason::RecordingStarted);
             tracker.clear_active();
             end(app, End::Interrupted, false);
         } else if external_stop {
+            note_reason(StopReason::RecordingControls);
             tracker.clear_active();
             end(app, End::Stop, true);
         } else if stop_now {
+            note_reason(StopReason::TimeLimit);
             tracker.clear_active();
             end(app, End::Stop, false);
         }
@@ -2861,6 +3228,9 @@ mod win {
                 started: Instant::now(),
                 pending: None,
                 esc: crate::esc_swallow::EscSwallow::start("talk take"),
+                warned: false,
+                stop_reason: None,
+                ignored_stops: 0,
             });
         }
         // Before the microphone opens: answers the key press at once and
@@ -3078,6 +3448,7 @@ mod win {
             Show(String, PathBuf),
             Dictate(crate::dictation::Capture),
         }
+        let ended;
         let (ending, model, target, released_in, started, end_sound) = {
             let mut guard = SESSION.lock();
             let Some(session) = guard.as_mut() else {
@@ -3087,6 +3458,12 @@ mod win {
                 return;
             }
             session.phase = Phase::Finishing;
+            ended = Some(take_ended(
+                session.kind,
+                session.stop_reason,
+                session.started.elapsed(),
+                session.ignored_stops,
+            ));
             let end_sound = end_cue(
                 how == End::Stop,
                 how == End::Interrupted,
@@ -3111,12 +3488,21 @@ mod win {
                 ),
                 None => {
                     drop(guard);
+                    if let Some(event) = ended {
+                        crate::telemetry::send(app, event);
+                    }
                     clear_session(app);
                     return;
                 }
             }
         };
-        if let Some(sound) = end_sound {
+        if let Some(event) = ended {
+            crate::telemetry::send(app, event);
+        }
+        // A dictation's Stop plays once its microphone has closed
+        // (`cue_waits_for_mic`).
+        let stop_cue = end_sound.filter(|_| cue_waits_for_mic(matches!(ending, Ending::Dictate(..)), end_sound));
+        if let Some(sound) = end_sound.filter(|_| stop_cue.is_none()) {
             cue(app, sound);
         }
         let app = app.clone();
@@ -3127,7 +3513,7 @@ mod win {
                         .await
                 }
                 Ending::Dictate(capture) => {
-                    finish_dictation(&app, how, capture, model, target, released_in, started).await
+                    finish_dictation(&app, how, capture, model, target, released_in, started, stop_cue).await
                 }
             }
             clear_session(&app);
@@ -3219,6 +3605,7 @@ mod win {
         target: Option<PasteTarget>,
         released_in: Option<PasteTarget>,
         started: Instant,
+        stop_cue: Option<crate::sound_cue::Cue>,
     ) {
         use crate::dictation::{ModelHeard, Outcome};
         let accidental = started.elapsed() < MIN_TAKE;
@@ -3232,6 +3619,11 @@ mod win {
         }
         let released = Instant::now();
         crate::dictation::pill::working(app);
+        if let Some(sound) = stop_cue {
+            capture.release();
+            wait_until_closed(|| capture.mic_stopped(), STOP_CUE_WAIT).await;
+            cue(app, sound);
+        }
         // Stopping the capture finalizes its stream.
         let mut capture = capture;
         let stream = capture.take_stream();
@@ -3413,6 +3805,151 @@ mod tests {
         );
     }
 
+    /// Double-taps into a hands-free take, then feeds one more press held
+    /// for `held` ms, and returns that press's action.
+    fn stop_press(tracker: &mut TalkTracker, press: TalkKeys, held: u64) -> Option<TalkAction> {
+        assert_eq!(tracker.update(keys(true), 0), None);
+        assert_eq!(tracker.update(keys(false), 100), None);
+        assert_eq!(
+            tracker.update(keys(true), 300),
+            Some(TalkAction::Start(TalkMode::HandsFree))
+        );
+        assert_eq!(tracker.update(keys(false), 400), None);
+        let mut actions: Vec<TalkAction> = Vec::new();
+        actions.extend(tracker.update(press, 5_000));
+        actions.extend(tracker.update(press, 5_000 + held / 2));
+        actions.extend(tracker.update(keys(false), 5_000 + held));
+        assert!(actions.len() <= 1, "{actions:?}");
+        actions.pop()
+    }
+
+    #[test]
+    fn a_dictation_stops_on_a_clean_press_of_any_length() {
+        // Flare is off during a dictation, so a long press cannot be pointing.
+        for held in [80, 249, 400, 900, 3_000] {
+            let mut tracker = TalkTracker::for_kind(TalkKind::Dictate);
+            assert_eq!(stop_press(&mut tracker, keys(true), held), Some(TalkAction::Stop), "{held} ms");
+            assert_eq!(tracker.active(), None);
+            assert_eq!(tracker.take_ignored_stop(), None);
+        }
+    }
+
+    #[test]
+    fn a_show_take_stops_on_a_press_under_400_ms_and_reports_a_longer_one() {
+        let mut tracker = TalkTracker::for_kind(TalkKind::Show);
+        assert_eq!(stop_press(&mut tracker, keys(true), 350), Some(TalkAction::Stop));
+        // Held longer: Control held to point (Flare), so the take goes on,
+        // and the ignored press is reported once.
+        let mut tracker = TalkTracker::for_kind(TalkKind::Show);
+        assert_eq!(stop_press(&mut tracker, keys(true), SHOW_STOP_TAP_MAX_MS), None);
+        assert_eq!(tracker.active(), Some(TalkMode::HandsFree));
+        assert_eq!(
+            tracker.take_ignored_stop(),
+            Some(IgnoredStop { held_ms: SHOW_STOP_TAP_MAX_MS, chorded: false })
+        );
+        assert_eq!(tracker.take_ignored_stop(), None);
+    }
+
+    #[test]
+    fn a_press_with_another_key_never_stops_and_is_reported() {
+        let chord = TalkKeys {
+            trigger: true,
+            other_key: true,
+            ..TalkKeys::default()
+        };
+        let mut tracker = TalkTracker::for_kind(TalkKind::Dictate);
+        assert_eq!(stop_press(&mut tracker, chord, 100), None);
+        assert_eq!(tracker.active(), Some(TalkMode::HandsFree));
+        assert_eq!(tracker.take_ignored_stop(), Some(IgnoredStop { held_ms: 100, chorded: true }));
+    }
+
+    #[test]
+    fn holding_off_keeps_the_kind_of_take() {
+        let mut tracker = TalkTracker::for_kind(TalkKind::Dictate);
+        tracker.hold_off();
+        // The key is let go once, then a long stop press still ends the take.
+        assert_eq!(tracker.update(keys(false), 0), None);
+        let actions: Vec<_> = [(true, 10), (false, 110), (true, 300), (false, 400), (true, 5_000), (false, 6_000)]
+            .into_iter()
+            .filter_map(|(down, at)| tracker.update(keys(down), at))
+            .collect();
+        assert_eq!(actions, vec![TalkAction::Start(TalkMode::HandsFree), TalkAction::Stop]);
+    }
+
+    #[test]
+    fn the_time_limit_warns_once_then_stops_at_ten_minutes() {
+        assert_eq!(MAX_TAKE, Duration::from_secs(600));
+        let secs = Duration::from_secs;
+        assert_eq!(limit_step(secs(300), false), LimitStep::None);
+        assert_eq!(limit_step(secs(569), false), LimitStep::None);
+        assert_eq!(limit_step(secs(570), false), LimitStep::Warn);
+        assert_eq!(limit_step(secs(575), true), LimitStep::None);
+        assert_eq!(limit_step(secs(600), true), LimitStep::Stop);
+        // A take that never got the warning (the loop was busy) still stops.
+        assert_eq!(limit_step(secs(601), false), LimitStep::Stop);
+    }
+
+    #[test]
+    fn each_key_action_names_why_the_take_ended() {
+        let hands_free = Some(TalkMode::HandsFree);
+        let hold = Some(TalkMode::Hold);
+        assert_eq!(StopReason::of_key(TalkAction::Stop, hands_free, false), Some(StopReason::KeyTapped));
+        assert_eq!(StopReason::of_key(TalkAction::Stop, hold, false), Some(StopReason::KeyReleased));
+        assert_eq!(StopReason::of_key(TalkAction::Cancel, hands_free, true), Some(StopReason::Escape));
+        assert_eq!(StopReason::of_key(TalkAction::Cancel, hold, false), Some(StopReason::Shortcut));
+        assert_eq!(StopReason::of_key(TalkAction::Start(TalkMode::Hold), None, false), None);
+        assert_eq!(StopReason::TimeLimit.as_str(), "time_limit");
+    }
+
+    #[test]
+    fn a_modifier_click_does_not_end_hands_free() {
+        let click = TalkKeys {
+            trigger: true,
+            click: true,
+            ..TalkKeys::default()
+        };
+        let mut tracker = TalkTracker::default();
+        let mut actions = Vec::new();
+        for (reading, at) in [
+            (keys(true), 0),
+            (keys(false), 100),
+            (keys(true), 300),
+            (keys(false), 400),
+            // Option-click during the hands-free take: a quick press with a
+            // mouse button down.
+            (keys(true), 5_000),
+            (click, 5_050),
+            (keys(false), 5_120),
+            // A clean tap still ends it.
+            (keys(true), 8_000),
+            (keys(false), 8_100),
+        ] {
+            actions.extend(tracker.update(reading, at));
+        }
+        assert_eq!(actions, vec![TalkAction::Start(TalkMode::HandsFree), TalkAction::Stop]);
+        assert_eq!(tracker.active(), None);
+    }
+
+    #[test]
+    fn a_click_while_holding_keeps_the_hold_and_never_starts_one() {
+        let click = TalkKeys {
+            trigger: true,
+            click: true,
+            ..TalkKeys::default()
+        };
+        // Clicking while a hold already talks does not throw it away.
+        let mut tracker = TalkTracker::default();
+        assert_eq!(tracker.update(keys(true), 0), None);
+        assert_eq!(tracker.update(keys(true), 400), Some(TalkAction::Start(TalkMode::Hold)));
+        assert_eq!(tracker.update(click, 900), None);
+        assert_eq!(tracker.update(keys(false), 1_500), Some(TalkAction::Stop));
+        // An Option-click held past the hold grace is a shortcut, not a take.
+        let mut tracker = TalkTracker::default();
+        assert_eq!(tracker.update(click, 0), None);
+        assert_eq!(tracker.update(keys(true), 600), None);
+        assert_eq!(tracker.update(keys(false), 700), None);
+    }
+
     #[test]
     fn a_slow_second_tap_is_not_a_double_tap() {
         assert!(run(&[
@@ -3433,6 +3970,7 @@ mod tests {
             other_key: true,
             escape: false,
             space: false,
+            click: false,
         };
         assert_eq!(tracker.update(chord, 50), None);
         assert_eq!(tracker.update(keys(true), 1_000), None);
@@ -3455,6 +3993,7 @@ mod tests {
             other_key: false,
             escape: true,
             space: false,
+            click: false,
         };
         assert_eq!(tracker.update(esc, 1_000), Some(TalkAction::Cancel));
         assert_eq!(tracker.update(keys(false), 1_100), None);
@@ -3469,6 +4008,7 @@ mod tests {
             other_key: false,
             escape: true,
             space: false,
+            click: false,
         };
         assert_eq!(tracker.update(trigger_with_esc, 0), None);
         assert_eq!(tracker.update(keys(true), HOLD_START_MS + 50), None);
@@ -3494,6 +4034,7 @@ mod tests {
                     other_key: false,
                     escape: true,
                     space: false,
+                    click: false,
                 },
                 150
             ),
@@ -3520,6 +4061,7 @@ mod tests {
             other_key: false,
             escape: true,
             space: false,
+            click: false,
         };
         assert_eq!(tracker.update(both, 1_000), Some(TalkAction::Cancel));
         assert_eq!(tracker.update(keys(true), 1_000 + HOLD_START_MS + 50), None);
@@ -3748,6 +4290,7 @@ mod tests {
                 other_key: false,
                 escape: false,
                 space: false,
+                click: false,
             }
         );
         // Left Ctrl is not Right Ctrl.
@@ -4150,6 +4693,34 @@ mod tests {
         assert_eq!(end_cue(true, false, true), Some(Cue::Cancel), "too short to keep");
         assert_eq!(end_cue(false, false, false), Some(Cue::Cancel), "Esc");
         assert_eq!(end_cue(false, true, false), None, "a recording took over");
+    }
+
+    #[test]
+    fn only_a_dictations_stop_cue_waits_for_the_microphone() {
+        use crate::sound_cue::Cue;
+        assert!(cue_waits_for_mic(true, Some(Cue::Stop)));
+        assert!(!cue_waits_for_mic(true, Some(Cue::Cancel)), "the audio is thrown away");
+        assert!(!cue_waits_for_mic(true, None));
+        assert!(!cue_waits_for_mic(false, Some(Cue::Stop)), "a show take's mic is the recording's");
+    }
+
+    #[test]
+    fn the_stop_cue_plays_as_soon_as_the_microphone_closes_or_at_the_cap() {
+        tauri::async_runtime::block_on(async {
+            let started = std::time::Instant::now();
+            assert!(wait_until_closed(|| true, STOP_CUE_WAIT).await);
+            assert!(started.elapsed() < Duration::from_millis(50), "no wait when already closed");
+
+            let opened = std::time::Instant::now();
+            let closes_at = Duration::from_millis(30);
+            assert!(wait_until_closed(|| opened.elapsed() >= closes_at, STOP_CUE_WAIT).await);
+            assert!(opened.elapsed() < STOP_CUE_WAIT);
+
+            let stuck = std::time::Instant::now();
+            assert!(!wait_until_closed(|| false, Duration::from_millis(40)).await);
+            let waited = stuck.elapsed();
+            assert!(waited >= Duration::from_millis(40) && waited < Duration::from_millis(500), "{waited:?}");
+        });
     }
 
     #[test]

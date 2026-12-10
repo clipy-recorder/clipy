@@ -52,6 +52,10 @@ pub struct ProviderError {
     pub provider: String,
     pub status: Option<u16>,
     pub detail: Option<String>,
+    /// The same request may well work if sent again: the provider was not
+    /// reached, did not answer in time, cut its answer off, or answered
+    /// 408, 429 or 5xx. Never set for a refusal (sign-in, key, size, quota).
+    pub transient: bool,
 }
 
 impl ProviderError {
@@ -60,7 +64,26 @@ impl ProviderError {
             provider: provider.to_string(),
             status,
             detail: detail.map(str::to_string),
+            transient: status.is_some_and(transient_status),
         }
+    }
+
+    /// Marks the error as worth sending again ([`ProviderError::transient`]).
+    pub fn transient_if(mut self, transient: bool) -> Self {
+        self.transient = transient;
+        self
+    }
+}
+
+/// An HTTP status that says "try again": timeout, rate limit, server error.
+pub fn transient_status(status: u16) -> bool {
+    status == 408 || status == 429 || (500..=599).contains(&status)
+}
+
+impl SttError {
+    /// A provider error the same request may get past if sent again.
+    pub fn is_transient(&self) -> bool {
+        matches!(self, SttError::Provider(e) if e.transient)
     }
 }
 

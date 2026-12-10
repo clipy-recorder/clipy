@@ -4,6 +4,7 @@ import {
   cancelTranscriptionModelDownload,
   deleteTranscriptionModel,
   downloadTranscriptionModel,
+  getClipyTranscription,
   getTranscriptionSettings,
   onModelAutoDownload,
   onTranscriptionModelProgress,
@@ -64,6 +65,15 @@ export function TranscriptionSettings({ heading, cloud = false }: { heading?: st
   const [error, setError] = useState<{ model?: string; message: string } | null>(null);
   const [confirming, setConfirming] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
+  // Windows and Linux: a PC too slow for a speech model, where Clipy cloud
+  // is recommended and a model is only its fallback.
+  const [slowPc, setSlowPc] = useState(false);
+  useEffect(() => {
+    if (!pcLayout) return;
+    getClipyTranscription()
+      .then((state) => setSlowPc(Boolean(state?.supported && state.recommended?.lowEnd)))
+      .catch(() => setSlowPc(false));
+  }, []);
 
   const refresh = useCallback(() => {
     getTranscriptionSettings()
@@ -241,7 +251,10 @@ export function TranscriptionSettings({ heading, cloud = false }: { heading?: st
           title={title(
             model.label,
             <>
-              {model.recommended && <Badge tone="flash">{t("recommended")}</Badge>}
+              {model.recommended && <Badge tone="flash">{slowPc ? t("recommendedFallback") : t("recommended")}</Badge>}
+              {model.multilingual && !model.recommended && (
+                <Badge tone="flash">{t("recommendedMultilingual")}</Badge>
+              )}
               {active && !pcLayout && <Badge tone="ok">{cloud ? t("fallback") : t("inUse")}</Badge>}
             </>,
           )}
@@ -277,6 +290,9 @@ export function TranscriptionSettings({ heading, cloud = false }: { heading?: st
       <p className="px-5 pb-1 text-[12px] leading-snug text-ink-secondary">
         {cloud && !pcLayout ? t("introCloud") : pcLayout ? t("introWindows", { device: deviceName }) : t("intro")}
       </p>
+      {slowPc && (
+        <p className="px-5 pb-1 text-[12px] font-medium leading-snug text-ink-text">{t("slowPc", { device: deviceName })}</p>
+      )}
       <SettingRow
         title={t("engine.title", { device: deviceName })}
         subtitle={

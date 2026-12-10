@@ -32,7 +32,7 @@ use crate::types::{EVENT_SHARE_LINK_READY, EVENT_STUDIO_RECORDING_UPDATED};
 // A 1080p H.264 desktop recording at the current 6 Mbps target plus audio
 // is roughly 3 GiB/hour. Requiring 5 GiB avoids immediate encoder/uploader
 // failures while still allowing short urgent recordings on tight disks.
-const MIN_RECORDING_FREE_BYTES: u64 = 5 * 1024 * 1024 * 1024;
+pub(crate) const MIN_RECORDING_FREE_BYTES: u64 = 5 * 1024 * 1024 * 1024;
 /// What `upload_from_disk` is sending: a stranded Instant take (deleted once
 /// the server has it) or a Local recording the user chose to share (kept).
 enum DiskUpload {
@@ -988,18 +988,33 @@ impl RecordingController {
 
         let recording_id = new_recording_id();
 
-        let mut dir = app.path().app_data_dir().context("resolve app data dir")?;
-        dir.push("recordings");
-        if mode == crate::types::RecordingMode::Local {
-            dir = crate::local::directory(app, &recording_id)?;
-        }
+        // Wherever the user saves recordings (Settings, Video & audio).
+        let root = crate::recordings_location::prepare_root(
+            app,
+            if mode == crate::types::RecordingMode::Local {
+                crate::recordings_location::LOCAL_FOLDER
+            } else {
+                crate::recordings_location::CLOUD_FOLDER
+            },
+        )?;
+        let dir = if mode == crate::types::RecordingMode::Local {
+            root.join(&recording_id)
+        } else {
+            root.clone()
+        };
         std::fs::create_dir_all(&dir).context("create recordings dir")?;
         // Screen and microphone recordings are this user's alone. Many
         // distributions make home folders traversable by other users, and
         // folders are created 0755, so other accounts could read the takes.
+        // In a folder the user chose, only Clipy's own folders are made
+        // private, never the chosen folder itself.
         #[cfg(target_os = "linux")]
-        if let Ok(app_data) = app.path().app_data_dir() {
-            restrict_recording_folders(&app_data, &dir);
+        {
+            let top = match app.path().app_data_dir() {
+                Ok(app_data) if dir.starts_with(&app_data) => app_data,
+                _ => root.clone(),
+            };
+            restrict_recording_folders(&top, &dir);
         }
         let file_path = if mode == crate::types::RecordingMode::Local {
             // The take's folder exists from here on. A start refused below
@@ -1299,6 +1314,11 @@ impl RecordingController {
         } else {
             0
         };
+        // The pump has drained the mixer, so the live transcript has every
+        // word it will get: let the processing worker finish it now, while
+        // the MP4 is probed and the first AREC written.
+        #[cfg(target_os = "macos")]
+        crate::local::live_stt::end_audio();
 
         // Zero bytes is the silent empty recording: capture opened without error, the UI showed a normal take,
         // and nothing came out. It produced no error and no event anywhere.
@@ -1330,7 +1350,14 @@ impl RecordingController {
         }
 
         let wall_duration_ms = stopped_at.duration_since(started_at).as_millis() as u64;
-        let duration_ms = probe_mp4_duration_ms(&file_path).unwrap_or(effective_elapsed_ms);
+        // Opening a long fragmented MP4 walks every fragment; keep that off
+        // the async runtime the rest of the app shares.
+        let probe_path = file_path.clone();
+        let duration_ms = tauri::async_runtime::spawn_blocking(move || probe_mp4_duration_ms(&probe_path))
+            .await
+            .ok()
+            .flatten()
+            .unwrap_or(effective_elapsed_ms);
         if duration_ms.abs_diff(wall_duration_ms) > 250 {
             tracing::info!(
                 wall_duration_ms,
@@ -4389,15 +4416,37 @@ fn ensure_recording_disk_space(dir: &std::path::Path) -> Result<()> {
     let available = fs2::available_space(dir)
         .with_context(|| format!("check free space in {}", dir.display()))?;
     if available < MIN_RECORDING_FREE_BYTES {
-        bail!(
-            "Not enough free disk space to start recording. Clipy needs at least {} free in {} for reliable capture, but only {} is available.",
-            format_bytes(MIN_RECORDING_FREE_BYTES),
-            dir.display(),
-            format_bytes(available)
-        );
+        return Err(DiskSpaceRefusal {
+            folder: dir.to_path_buf(),
+            available,
+        }
+        .into());
     }
     Ok(())
 }
+
+/// A take refused for lack of disk space. Typed so the recorder can offer
+/// another drive (`StartRecordingError::code` `disk_space`) instead of
+/// only the sentence.
+#[derive(Debug)]
+pub(crate) struct DiskSpaceRefusal {
+    pub folder: std::path::PathBuf,
+    pub available: u64,
+}
+
+impl std::fmt::Display for DiskSpaceRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "Not enough free disk space to start recording. Clipy needs at least {} free in {} for reliable capture, but only {} is available.",
+            format_bytes(MIN_RECORDING_FREE_BYTES),
+            self.folder.display(),
+            format_bytes(self.available)
+        )
+    }
+}
+
+impl std::error::Error for DiskSpaceRefusal {}
 
 fn format_bytes(bytes: u64) -> String {
     const GIB: f64 = 1024.0 * 1024.0 * 1024.0;
@@ -4575,7 +4624,64 @@ async fn start_capture<R: Runtime>(
         video.window_capture,
         video.follow_pointer,
     );
-    let (uploader_res, capture_res) = tokio::join!(uploader_fut, capture_fut);
+    // The popover's level monitor holds the same device; release it before the
+    // recording opens its own stream.
+    crate::mic_monitor::stop_and_wait().await;
+    // The microphone opens alongside ScreenCaptureKit instead of after it, so
+    // its open time no longer delays the take's start point (the first frame
+    // drained below): a show take keeps the words said right after the key
+    // press. Audio captured before that point is cut by the mic timeline, as
+    // it always was, so this changes no timing in the file.
+    let mic_fut = async {
+        if !audio.include_mic {
+            return Ok(None);
+        }
+        // Supervised: survives unplugging the active mic mid-recording and
+        // follows the OS default when no explicit device was picked
+        // (AirPods connected mid-take). Swap feedback goes to the recording
+        // HUD via EVENT_MIC_SWITCHED — always visible, no OS permission —
+        // with a native notification as best-effort backup (macOS may
+        // suppress those until authorization is granted).
+        let app_for_switch = app.clone();
+        let on_switch: crate::capture::audio::MicSupervisorCallback = Box::new(move |event| {
+            use tauri_plugin_notification::NotificationExt;
+            let device = event.device();
+            let paused = event.is_paused();
+            let notification = if paused {
+                crate::i18n::t_with("notifications.micPaused", &[("device", &device)])
+            } else {
+                crate::i18n::t_with("notifications.micSwitched", &[("device", &device)])
+            };
+            // `paused` travels as its own field so the HUD can hold the state
+            // for as long as it lasts instead of inferring it from the device
+            // string and dismissing it on a timer.
+            let _ = app_for_switch.emit(
+                crate::types::EVENT_MIC_SWITCHED,
+                serde_json::json!({ "device": device, "paused": paused }),
+            );
+            let _ = app_for_switch
+                .notification()
+                .builder()
+                .title(crate::edition::APP_NAME)
+                .body(notification)
+                .show();
+        });
+        let device = audio.mic_device_id.clone();
+        // `MicSupervisor::start` waits up to 5 s for the device to open; keep
+        // that wait off the async runtime.
+        tauri::async_runtime::spawn_blocking(move || MicSupervisor::start(device, on_switch))
+            .await
+            .map_err(|err| anyhow!("mic supervisor start task failed: {err}"))
+            .and_then(|started| started)
+            .map(Some)
+    };
+    let (uploader_res, capture_res, mic_res) = tokio::join!(uploader_fut, capture_fut, mic_fut);
+    // Whatever else failed, a microphone that did open is closed again.
+    let stop_mic = |mic_res: Result<Option<(MicSupervisor, _)>>| {
+        if let Ok(Some((mic, _))) = mic_res {
+            let _ = mic.stop();
+        }
+    };
     let uploader = match uploader_res {
         Ok(u) => u,
         Err(err) => {
@@ -4584,6 +4690,7 @@ async fn start_capture<R: Runtime>(
             if let Ok((screen, _)) = capture_res {
                 let _ = screen.stop().await;
             }
+            stop_mic(mic_res);
             return Err(err);
         }
     };
@@ -4600,6 +4707,7 @@ async fn start_capture<R: Runtime>(
                 let handle = (u.abort)();
                 let _ = handle.await;
             }
+            stop_mic(mic_res);
             return Err(CaptureFailure::tag(
                 "screen_capture_failed",
                 err.context("start screen capture"),
@@ -4643,64 +4751,29 @@ async fn start_capture<R: Runtime>(
         while rx.try_recv().is_ok() {}
     }
 
-    // The popover's level monitor holds the same device; release it before the
-    // recording opens its own stream.
-    crate::mic_monitor::stop_and_wait().await;
-
-    let (mic, mic_rx) = if audio.include_mic {
-        // Supervised: survives unplugging the active mic mid-recording and
-        // follows the OS default when no explicit device was picked
-        // (AirPods connected mid-take). Swap feedback goes to the recording
-        // HUD via EVENT_MIC_SWITCHED — always visible, no OS permission —
-        // with a native notification as best-effort backup (macOS may
-        // suppress those until authorization is granted).
-        let app_for_switch = app.clone();
-        let on_switch: crate::capture::audio::MicSupervisorCallback = Box::new(move |event| {
-            use tauri_plugin_notification::NotificationExt;
-            let device = event.device();
-            let paused = event.is_paused();
-            let notification = if paused {
-                crate::i18n::t_with("notifications.micPaused", &[("device", &device)])
-            } else {
-                crate::i18n::t_with("notifications.micSwitched", &[("device", &device)])
-            };
-            // `paused` travels as its own field so the HUD can hold the state
-            // for as long as it lasts instead of inferring it from the device
-            // string and dismissing it on a timer.
-            let _ = app_for_switch.emit(
-                crate::types::EVENT_MIC_SWITCHED,
-                serde_json::json!({ "device": device, "paused": paused }),
-            );
-            let _ = app_for_switch
-                .notification()
-                .builder()
-                .title(crate::edition::APP_NAME)
-                .body(notification)
-                .show();
-        });
-        match MicSupervisor::start(audio.mic_device_id.clone(), on_switch) {
-            Ok((m, rx)) => (Some(m), Some(rx)),
-            Err(err) => {
-                tracing::warn!("requested mic capture unavailable; refusing silent recording");
-                tracing::debug!(error = ?err, "requested mic capture failure details");
-                if let Some(u) = uploader {
-                    let handle = (u.abort)();
-                    let _ = handle.await;
-                }
-                let _ = screen.stop().await;
-                // Deliberately does NOT interpolate `err`: the cpal error text
-                // carries the device name, and this string is surfaced in the
-                // UI and captured by crash reporting. The detail is already on
-                // the debug log above, which stays local.
-                return Err(anyhow::Error::new(CaptureFailure::new(
-                    "mic_unavailable",
-                    MIC_CAPTURE_UNAVAILABLE,
-                )));
-            }
+    let (mic, mic_rx) = match mic_res {
+        Ok(Some((m, rx))) => (Some(m), Some(rx)),
+        Ok(None) => {
+            tracing::info!("mic capture disabled by user");
+            (None, None)
         }
-    } else {
-        tracing::info!("mic capture disabled by user");
-        (None, None)
+        Err(err) => {
+            tracing::warn!("requested mic capture unavailable; refusing silent recording");
+            tracing::debug!(error = ?err, "requested mic capture failure details");
+            if let Some(u) = uploader {
+                let handle = (u.abort)();
+                let _ = handle.await;
+            }
+            let _ = screen.stop().await;
+            // Deliberately does NOT interpolate `err`: the cpal error text
+            // carries the device name, and this string is surfaced in the
+            // UI and captured by crash reporting. The detail is already on
+            // the debug log above, which stays local.
+            return Err(anyhow::Error::new(CaptureFailure::new(
+                "mic_unavailable",
+                MIC_CAPTURE_UNAVAILABLE,
+            )));
+        }
     };
     let mut mic_rx = mic_rx;
 
@@ -6595,7 +6668,12 @@ impl LiveAudioMixer {
         mixed_stats: &mut AudioSignalStats,
         frame: ffmpeg::frame::Audio,
     ) -> Result<()> {
-        if crate::local::live_stt::is_active() {
+        // A Show take with a downloaded model also keeps a 16 kHz copy that
+        // the model transcribes ahead (`local::model_ahead`), so Stop does
+        // not wait for the model to read the sealed file again.
+        let live = crate::local::live_stt::is_active();
+        let ahead = crate::local::model_ahead::is_active();
+        if live || ahead {
             if let Some(pts) = frame.pts() {
                 let left = frame.plane::<f32>(0);
                 let right = frame.plane::<f32>(1);
@@ -6604,8 +6682,14 @@ impl LiveAudioMixer {
                     .zip(right)
                     .map(|(l, r)| (l + r) * 0.5)
                     .collect();
-                let recording_ms = pts.max(0) as u64 * 1000 / SAMPLE_RATE as u64;
-                crate::local::live_stt::push(&mono, SAMPLE_RATE as u32, 1, recording_ms);
+                let pts = pts.max(0) as u64;
+                if live {
+                    let recording_ms = pts * 1000 / SAMPLE_RATE as u64;
+                    crate::local::live_stt::push(&mono, SAMPLE_RATE as u32, 1, recording_ms);
+                }
+                if ahead {
+                    crate::local::model_ahead::push(&mono, SAMPLE_RATE as u32, pts);
+                }
             }
         }
         mixed_stats.observe_frame(&frame);
@@ -7716,6 +7800,9 @@ async fn start_capture<R: Runtime>(
 
     // Resource samples once a minute, as on macOS (Instant takes only).
     if let (Some(upload), crate::types::RecordingMode::Instant) = (uploader.as_ref(), mode) {
+        // Clipy's server transcribes this take: free a speech model held
+        // only as Clipy cloud's fallback (`model_keep_warm`).
+        crate::model_keep_warm::recording_started();
         crate::recording_health::spawn(
             app.clone(),
             recording_id.clone(),

@@ -16,6 +16,7 @@ compile_error!(
 );
 
 mod api_error;
+mod app_menu;
 // Local edition: small stand-ins in `edition_local/` that expose only what
 // shared code names (no account, no plan, no upload).
 #[path = "edition_local/auth.rs"]
@@ -104,6 +105,8 @@ mod webview_scale;
 #[path = "edition_local/upload.rs"]
 mod upload;
 mod recording_files;
+// Where recordings are saved (Settings, Video & audio, Save recordings to).
+mod recordings_location;
 mod local;
 // Meeting notes: the call's two tracks, who said what, and notes from the
 // user's own model provider.
@@ -132,10 +135,16 @@ mod cloud_stream;
 
 // Settings → Transcription: Apple Speech or a downloaded open-source model.
 mod transcription_models;
+// Where speech models download from (Clipy's CDN first) and which ones
+// Settings lists, read from Clipy at launch.
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+mod model_catalog;
 // Keeps that model loaded for someone who dictates, and loads it again
 // after launch and wake.
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 mod model_keep_warm;
+// Per-version changes to stored settings, applied once at launch.
+mod settings_migrations;
 // Which model is the default (by hardware on the Mac, by language on
 // Windows and Linux) and which others Settings lists; pure, std only.
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
@@ -577,6 +586,9 @@ pub fn run() {
             local::retry_local_recording,
             local::open_local_recording,
             local::open_local_recordings_folder,
+            recordings_location::get_recordings_location,
+            recordings_location::set_recordings_location,
+            recordings_location::open_recordings_location,
             local::viewer::read_local_recording,
             local::viewer::show_local_viewer,
             local::viewer::reveal_local_recording_file,
@@ -646,6 +658,8 @@ pub fn run() {
         ])
         .setup(|app| {
             edition::init_deep_link_scheme(&app.config().identifier);
+            // Before anything reads the settings.
+            settings_migrations::run(app.handle());
             let cfg = app.state::<config::Config>().inner().clone();
             let pending_path = app
                 .path()
@@ -683,6 +697,9 @@ pub fn run() {
             // RecordingController and LocalState are managed on the builder.
             // Recover interrupted agent notes before the launch-time Local
             // recording sweep marks interrupted processing as failed.
+            // A save location the user chose is outside the bundled asset
+            // scope; allow it (and earlier ones) for the webview.
+            recordings_location::allow_in_asset_scope(app.handle());
             agent_bridge::recover_local_mark_journals_on_launch(app.handle());
             // Agent bridge (UDS control surface for @clipy/cli). Spawned
             // after RecordingController + AuthState are managed — the
@@ -723,6 +740,12 @@ pub fn run() {
             // Before the tray: its first menu is built in the saved language.
             i18n::load_persisted(app.handle());
             tray::init(app.handle())?;
+            // After the tray: its menu handler dispatches the app menu's
+            // items too. A failure keeps Tauri's default menu.
+            #[cfg(target_os = "macos")]
+            if let Err(err) = app_menu::install(app.handle()) {
+                tracing::warn!("app menu setup failed: {err:#}");
+            }
             recording_controls::init(app.handle())?;
             window_picker::init(app.handle());
             commands::load_webcam_window_frames(app.handle());

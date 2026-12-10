@@ -41,6 +41,11 @@ pub enum LocalModelId {
     /// user's dictionary as a prompt. The Mac app's only; the TS package and
     /// the CLI do not know it, and its folder (`whisper-small`) is its own.
     WhisperSmall,
+    /// OpenAI Whisper large-v3-turbo, about 99 languages, ggml q5_0, run
+    /// through whisper.cpp like `whisper-small`. The more accurate Whisper,
+    /// for mixed-language speech (Hindi and English in one sentence). The
+    /// Mac app's only; its folder (`whisper-turbo`) is its own.
+    WhisperTurbo,
     /// NVIDIA Parakeet TDT 0.6B v2, English only, int8 transducer on the CPU.
     /// The Windows app's default (the Mac runs the same model on the Neural
     /// Engine instead). Takes the dictionary as hotwords like
@@ -50,11 +55,12 @@ pub enum LocalModelId {
 }
 
 impl LocalModelId {
-    pub const ALL: [LocalModelId; 5] = [
+    pub const ALL: [LocalModelId; 6] = [
         LocalModelId::EnglishFast,
         LocalModelId::EnglishWords,
         LocalModelId::Multilingual,
         LocalModelId::WhisperSmall,
+        LocalModelId::WhisperTurbo,
         LocalModelId::ParakeetEn,
     ];
 
@@ -67,6 +73,7 @@ impl LocalModelId {
             LocalModelId::EnglishWords => "english-words",
             LocalModelId::Multilingual => "multilingual",
             LocalModelId::WhisperSmall => "whisper-small",
+            LocalModelId::WhisperTurbo => "whisper-turbo",
             LocalModelId::ParakeetEn => "parakeet-en",
         }
     }
@@ -81,6 +88,7 @@ impl LocalModelId {
             LocalModelId::EnglishWords => &ENGLISH_WORDS,
             LocalModelId::Multilingual => &MULTILINGUAL,
             LocalModelId::WhisperSmall => &WHISPER_SMALL,
+            LocalModelId::WhisperTurbo => &WHISPER_TURBO,
             LocalModelId::ParakeetEn => &PARAKEET_EN,
         }
     }
@@ -94,8 +102,16 @@ impl LocalModelId {
             | LocalModelId::EnglishWords
             | LocalModelId::Multilingual
             | LocalModelId::ParakeetEn => cfg!(feature = "local"),
-            LocalModelId::WhisperSmall => cfg!(feature = "whisper"),
+            LocalModelId::WhisperSmall | LocalModelId::WhisperTurbo => cfg!(feature = "whisper"),
         }
+    }
+
+    /// Whether the model runs through whisper.cpp rather than sherpa-onnx.
+    pub fn is_whisper_cpp(self) -> bool {
+        matches!(
+            self,
+            LocalModelId::WhisperSmall | LocalModelId::WhisperTurbo
+        )
     }
 
     /// Whether the model reads the dictionary words passed to
@@ -109,7 +125,9 @@ impl LocalModelId {
     pub fn takes_words(self) -> bool {
         match self {
             LocalModelId::EnglishWords | LocalModelId::ParakeetEn => true,
-            LocalModelId::WhisperSmall => crate::whisper_engine::WHISPER_DICTIONARY_PROMPT,
+            LocalModelId::WhisperSmall | LocalModelId::WhisperTurbo => {
+                crate::whisper_engine::WHISPER_DICTIONARY_PROMPT
+            }
             LocalModelId::EnglishFast | LocalModelId::Multilingual => false,
         }
     }
@@ -279,6 +297,28 @@ static WHISPER_SMALL: LocalModel = LocalModel {
     }],
 };
 
+// Whisper large-v3-turbo, whisper.cpp's own ggml q5_0 conversion, pinned to
+// the same Hugging Face commit as Whisper small (checksum and size checked
+// against that commit's LFS listing, 2026-12-10). Offered for speech that
+// mixes languages: on FLEURS Hindi, English and Hindi-then-English clips
+// (2026-12-10 benchmark, `transcription_choice`), it kept both languages of a
+// mixed clip where streaming Nemotron dropped the second one.
+static WHISPER_TURBO: LocalModel = LocalModel {
+    id: "whisper-turbo",
+    label: "All languages, most accurate (Whisper large-v3-turbo)",
+    license: "MIT",
+    attribution: "OpenAI Whisper large-v3-turbo (https://github.com/openai/whisper), MIT, converted to ggml q5_0 by the whisper.cpp project (https://huggingface.co/ggerganov/whisper.cpp)",
+    version: "whisper-large-v3-turbo-q5_0-1",
+    size_bytes: 574_041_195,
+    files: &[ModelFile {
+        url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-large-v3-turbo-q5_0.bin",
+        sha256: "394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2",
+        path: "ggml-large-v3-turbo-q5_0.bin",
+        bytes: 574_041_195,
+        archive: None,
+    }],
+};
+
 // NVIDIA Parakeet TDT 0.6B v2 as the sherpa-onnx project's int8 transducer
 // export (482 MB download, 661 MB unpacked). The Windows app's default: on
 // the 2026-11-29 benchmark v2 had the lowest word error rate of every model
@@ -395,6 +435,49 @@ pub(crate) fn spec_status(spec: &LocalModel, root: Option<&Path>) -> ModelStatus
     }
 }
 
+/// Addresses to try before a file's own download address, by that address
+/// (Clipy's CDN copy of each model). Set by the app from Clipy's model
+/// catalog; empty unless it is set, so the CLI and Clipy Local download from
+/// the original hosts. Every address must serve the same bytes: the file is
+/// checked against its built-in checksum whichever address it came from.
+fn mirrors() -> &'static Mutex<HashMap<String, Vec<String>>> {
+    static MIRRORS: OnceLock<Mutex<HashMap<String, Vec<String>>>> = OnceLock::new();
+    MIRRORS.get_or_init(Default::default)
+}
+
+/// Replaces the addresses tried before each file's own (see `mirrors`).
+/// Only https addresses are kept.
+pub fn set_download_mirrors(map: HashMap<String, Vec<String>>) {
+    *mirrors().lock().unwrap_or_else(|p| p.into_inner()) = https_only(map);
+}
+
+fn https_only(map: HashMap<String, Vec<String>>) -> HashMap<String, Vec<String>> {
+    map.into_iter()
+        .map(|(origin, urls)| {
+            let urls = urls
+                .into_iter()
+                .filter(|u| u.starts_with("https://"))
+                .collect::<Vec<_>>();
+            (origin, urls)
+        })
+        .filter(|(_, urls)| !urls.is_empty())
+        .collect()
+}
+
+/// The addresses a file is fetched from, in order: its mirrors, then its own.
+fn download_candidates(origin: &str) -> Vec<String> {
+    let mut out: Vec<String> = mirrors()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .get(origin)
+        .cloned()
+        .unwrap_or_default();
+    out.retain(|u| u != origin);
+    out.dedup();
+    out.push(origin.to_string());
+    out
+}
+
 /// Download, verify and install a model under `root` (the default model dir
 /// when `None`). Returns its folder. Safe to call again: an installed model is
 /// returned as is. `progress` receives 0..=1.
@@ -445,19 +528,41 @@ pub(crate) fn download_spec(
         for f in spec.files {
             cancel.check()?;
             let dest = stage.join(f.path);
-            download_verified(
-                &client,
-                f.url,
-                &dest,
-                f.sha256,
-                spec.label,
-                f.bytes,
-                cancel,
-                &mut |n| {
-                    done += n;
-                    progress((done as f64 / total as f64 * share).min(share));
-                },
-            )?;
+            let mut failure = None;
+            for url in download_candidates(f.url) {
+                cancel.check()?;
+                let mut fetched = 0u64;
+                let result = download_verified(
+                    &client,
+                    &url,
+                    &dest,
+                    f.sha256,
+                    spec.label,
+                    f.bytes,
+                    cancel,
+                    &mut |n| {
+                        fetched += n;
+                        done += n;
+                        progress((done as f64 / total as f64 * share).min(share));
+                    },
+                );
+                match result {
+                    Ok(()) => {
+                        failure = None;
+                        break;
+                    }
+                    Err(SttError::Cancelled) => return Err(SttError::Cancelled),
+                    Err(e) => {
+                        // The next address starts the file again.
+                        done -= fetched;
+                        let _ = fs::remove_file(&dest);
+                        failure = Some(e);
+                    }
+                }
+            }
+            if let Some(e) = failure {
+                return Err(e);
+            }
             if let Some(members) = f.archive {
                 extract_archive_members(&dest, members, &stage, spec.label, cancel)?;
                 fs::remove_file(&dest)?;
@@ -980,6 +1085,96 @@ mod tests {
         remove_model(LocalModelId::EnglishFast, Some(root.path())).unwrap();
         assert!(!dir.exists(), "the model folder is gone");
         assert!(!model_status(LocalModelId::EnglishFast, Some(root.path())).installed);
+    }
+
+    /// Adds mirrors for one address without touching other tests' entries
+    /// (the test server is plain http, which `set_download_mirrors` drops).
+    fn add_mirror(origin: &str, urls: Vec<String>) {
+        mirrors().lock().unwrap().insert(origin.to_string(), urls);
+    }
+
+    #[test]
+    fn a_mirror_is_tried_before_the_original_address() {
+        let body = b"mirrored weights".repeat(500);
+        let server = TestServer::start({
+            let body = body.clone();
+            move |_req| Reply::bytes(200, body.clone())
+        });
+        let origin = server.url("/origin/w");
+        add_mirror(&origin, vec![server.url("/cdn/w")]);
+        let spec = plain_spec(origin, &body, body.len() as u64, None);
+        let root = tempfile::tempdir().unwrap();
+        let dir = download_spec(spec, Some(root.path()), &mut |_| {}, &CancelToken::new()).unwrap();
+        assert_eq!(fs::read(dir.join("weights.bin")).unwrap(), body);
+        let paths: Vec<String> = server.requests().iter().map(|r| r.url.clone()).collect();
+        assert_eq!(paths, vec!["/cdn/w".to_string()]);
+    }
+
+    #[test]
+    fn a_failing_or_wrong_mirror_falls_back_to_the_original_address() {
+        let body = b"real weights".repeat(500);
+        let server = TestServer::start({
+            let body = body.clone();
+            move |req| match req.url.as_str() {
+                "/cdn-missing/w" => Reply::bytes(404, b"no".to_vec()),
+                "/cdn-wrong/w" => Reply::bytes(200, vec![7u8; body.len()]),
+                _ => Reply::bytes(200, body.clone()),
+            }
+        });
+        let origin = server.url("/origin/w2");
+        add_mirror(
+            &origin,
+            vec![server.url("/cdn-missing/w"), server.url("/cdn-wrong/w")],
+        );
+        let spec = plain_spec(origin, &body, body.len() as u64, None);
+        let root = tempfile::tempdir().unwrap();
+        let mut last = 0.0;
+        let dir = download_spec(
+            spec,
+            Some(root.path()),
+            &mut |p| last = p,
+            &CancelToken::new(),
+        )
+        .unwrap();
+        assert_eq!(fs::read(dir.join("weights.bin")).unwrap(), body);
+        assert_eq!(last, 1.0);
+        let paths: Vec<String> = server.requests().iter().map(|r| r.url.clone()).collect();
+        assert_eq!(paths, vec!["/cdn-missing/w", "/cdn-wrong/w", "/origin/w2"]);
+    }
+
+    #[test]
+    fn only_https_mirrors_are_kept() {
+        let origin = "https://example.invalid/only-https/model.bin";
+        let mut map = HashMap::new();
+        map.insert(
+            origin.to_string(),
+            vec![
+                "http://cdn.invalid/model.bin".to_string(),
+                "https://cdn.invalid/model.bin".to_string(),
+                origin.to_string(),
+            ],
+        );
+        let kept = https_only(map);
+        assert_eq!(
+            kept[origin],
+            vec![
+                "https://cdn.invalid/model.bin".to_string(),
+                origin.to_string()
+            ]
+        );
+        add_mirror(origin, kept[origin].clone());
+        // The original address is tried once, last.
+        assert_eq!(
+            download_candidates(origin),
+            vec![
+                "https://cdn.invalid/model.bin".to_string(),
+                origin.to_string()
+            ]
+        );
+        assert_eq!(
+            download_candidates("https://example.invalid/other"),
+            vec!["https://example.invalid/other".to_string()]
+        );
     }
 
     #[test]

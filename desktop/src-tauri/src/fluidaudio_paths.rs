@@ -28,8 +28,14 @@ pub const TDT_ULTRA: &str = "parakeet-ultra";
 /// FluidAudio's `Repo.parakeetCtc110m`.
 pub const CTC_110M: &str = "parakeet-ctc-110m-coreml";
 
+/// Nemotron 3.5 ASR Streaming Multilingual 0.6B, FluidAudio's
+/// `Repo.nemotronMultilingual`. Clipy downloads only its
+/// `multilingual/2240ms` variant, but FluidAudio keeps every variant under
+/// this one folder, like the TDT folders above.
+pub const NEMOTRON_MULTILINGUAL: &str = "nemotron-multilingual";
+
 /// The only folder names Remove model may ever delete.
-const ALLOWED: [&str; 4] = [TDT_V2, TDT_V3, TDT_ULTRA, CTC_110M];
+const ALLOWED: [&str; 5] = [TDT_V2, TDT_V3, TDT_ULTRA, CTC_110M, NEMOTRON_MULTILINGUAL];
 
 /// The English model's folders: its TDT folder and the keyword spotter only
 /// it uses.
@@ -38,6 +44,8 @@ pub const ENGLISH: &[&str] = &[TDT_V2, CTC_110M];
 pub const MULTILINGUAL: &[&str] = &[TDT_V3];
 /// Parakeet Ultra's folder.
 pub const ULTRA: &[&str] = &[TDT_ULTRA];
+/// Nemotron Multilingual's folder.
+pub const NEMOTRON: &[&str] = &[NEMOTRON_MULTILINGUAL];
 
 /// FluidAudio's models folder under the user's Application Support folder.
 pub fn models_dir(application_support: &Path) -> PathBuf {
@@ -154,7 +162,8 @@ mod tests {
         assert_eq!(ENGLISH, [TDT_V2, CTC_110M]);
         assert_eq!(MULTILINGUAL, [TDT_V3]);
         assert_eq!(ULTRA, [TDT_ULTRA]);
-        for folders in [ENGLISH, MULTILINGUAL, ULTRA] {
+        assert_eq!(NEMOTRON, [NEMOTRON_MULTILINGUAL]);
+        for folders in [ENGLISH, MULTILINGUAL, ULTRA, NEMOTRON] {
             for folder in folders {
                 assert!(ALLOWED.contains(folder));
             }

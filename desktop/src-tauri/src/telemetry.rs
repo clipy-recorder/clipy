@@ -31,6 +31,10 @@ pub const LOCAL_TAKE_UPLOADED: &str = "local_take_uploaded";
 pub const LOCAL_TAKE_UPLOAD_FAILED: &str = "local_take_upload_failed";
 /// Periodic resource sample during a take (`recording_health.rs`).
 pub const RECORDING_HEALTH: &str = "recording_health";
+/// A Talk to your agent take ended: Show or Dictate (`stage`), why
+/// (`reason_code`: key_released, key_tapped, escape, shortcut, time_limit,
+/// recording_controls, recording_started) and how long it ran.
+pub const TALK_TAKE_ENDED: &str = "talk_take_ended";
 
 // Auto-update lifecycle. Without these, an install that had an update
 // waiting for a restart looked the same as one whose check or download was

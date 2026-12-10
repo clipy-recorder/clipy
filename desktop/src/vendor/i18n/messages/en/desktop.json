@@ -26,6 +26,24 @@
       "signedInAs": "Signed in as {email}",
       "signOut": "Sign Out"
     },
+    "appMenu": {
+      "checkForUpdates": "Check for Updates…",
+      "checking": "Checking for Updates…",
+      "downloading": "Downloading Update…",
+      "downloadingPercent": "Downloading Update… {percent}%",
+      "restartToUpdate": "Restart to Update to {version}…",
+      "upToDateTitle": "You're up to date",
+      "upToDateBody": "{app} {version} is the newest version.",
+      "readyTitle": "{app} {version} is ready to install",
+      "readyBody": "Restart {app} to finish updating.",
+      "restartNow": "Restart Now",
+      "later": "Later",
+      "availableTitle": "{app} {version} is available",
+      "availableDuringRecordingBody": "It downloads once your recording is finished.",
+      "checkFailedTitle": "Couldn't check for updates",
+      "checkFailedBody": "Check your internet connection and try again.\n\n{error}",
+      "restartFailedTitle": "Couldn't restart to update"
+    },
     "tooltip": {
       "starting": "Clipy, starting…",
       "recording": "Clipy, recording {elapsed}",
@@ -50,6 +68,8 @@
       "talkTitle": "Talk to your agent",
       "talkStartFailed": "Clipy could not start recording: {reason}",
       "talkStopFailed": "Clipy could not finish this recording. It is kept in Local recordings.",
+      "talkEndingSoon": "Still recording. This take stops by itself in 30 seconds. Tap your talk key to finish it now.",
+      "dictateEndingSoon": "Still listening. This dictation stops by itself in 30 seconds. Tap your dictate key to finish it now.",
       "talkNoWords": "No speech was heard, so nothing was pasted. The recording is kept in Local recordings.",
       "talkCopiedOnly": "Copied. Press ⌘V to paste. Turn on Clipy in System Settings, Privacy & Security, Accessibility to paste automatically.",
       "dictateNoWords": "No speech was heard, so nothing was pasted.",
@@ -512,12 +532,14 @@
       "intro": "Clipy downloads its recommended open-source model by itself, and you can pick another model or Apple's built-in speech recognition instead. With either one your audio never leaves this Mac.",
       "introCloud": "With the cloud chosen above, the model marked Fallback transcribes whenever the cloud can't be reached.",
       "recommended": "Recommended",
+      "recommendedMultilingual": "Recommended for multiple languages",
       "inUse": "In use",
       "fallback": "Fallback",
       "otherModels": "Other models",
       "scope": {
         "english": "English only",
         "languages25": "25 languages",
+        "languages40": "About 40 languages, including Hindi",
         "languages99": "About 99 languages"
       },
       "apple": {
@@ -598,7 +620,9 @@
         },
         "introWindows": "The recommended English model listens for these words while you talk, and every local transcript spells them exactly as you typed them. When you are signed in, the list is saved with your Clipy account, so it follows you to your other computers and the Clipy keyboard on iPhone and Android."
       },
-      "introWindows": "Clipy transcribes your Local recordings after you stop: the audio is sent to Clipy, which transcribes it with Deepgram. To keep recordings on this {device}, pick a speech model below and choose On this {device} under Transcribe with. Dictation runs on this {device} with the open-source model Clipy downloads by itself, unless Transcribe with is the cloud."
+      "introWindows": "Clipy transcribes your Local recordings after you stop: the audio is sent to Clipy, which transcribes it with Deepgram. To keep recordings on this {device}, pick a speech model below and choose On this {device} under Transcribe with. Dictation runs on this {device} with the open-source model Clipy downloads by itself, unless Transcribe with is the cloud.",
+      "slowPc": "Clipy cloud is recommended on this {device}: a speech model runs slowly here and holds memory while you work. A model you download is used only when Clipy cloud can't be reached.",
+      "recommendedFallback": "Best fallback"
     },
     "meetings": {
       "title": "Meeting notes",
@@ -655,7 +679,8 @@
       "reasonFast": "Recommended because Clipy cloud streams your words while you talk, so a dictation pastes right after you let go. The speech model below stays as the fallback.",
       "save": "Save",
       "saving": "Saving…",
-      "saved": "Saved."
+      "saved": "Saved.",
+      "notRecommended": "Not recommended on this {device}"
     }
   },
   "ui": {
@@ -1592,6 +1617,7 @@
       "accessibility": "Accessibility",
       "media": "Camera and mic",
       "session": "Screen sharing",
+      "recordings": "Recordings",
       "transcription": "Transcription",
       "dictation": "Dictation",
       "menuBar": "Menu bar",
@@ -1701,6 +1727,7 @@
       "starting": "Starting the download…",
       "downloading": "Downloading, {percent}%",
       "meanwhile": "Until it finishes, recordings and dictation keep using Apple's built-in speech recognition.",
+      "meanwhileCloud": "Until it finishes, Clipy cloud transcribes your recordings and dictation, so the audio goes to Clipy. Then Clipy switches to this model on your Mac by itself. To keep your audio on this Mac from the start, choose Apple's built-in instead.",
       "ready": "Ready. Transcription uses {model}.",
       "downloaded": "Downloaded. Choose it in Settings, Transcription, whenever you like.",
       "waitingBusy": "Starts again when the recording ends.",
@@ -1795,6 +1822,11 @@
         "after": " by Friday.",
         "suggestion": "Added to your dictionary"
       }
+    },
+    "recordings": {
+      "title": "Where should Clipy save recordings?",
+      "body": "Recordings are saved on this {device} while you record. Pick the drive with the most room; a recording needs {needs} free to start.",
+      "note": "You can change this any time in Settings, Video & audio."
     }
   },
   "clipboard": {
@@ -2011,5 +2043,37 @@
     "hint": "Adds this recording to your Clipy library and copies a share link. The copy on this {device} stays.",
     "title": "Share a link",
     "body": "Adds this recording to your Clipy library with a share link. Anyone with the link can watch, no signup needed. Clipy transcribes it, writes a summary and picks the key moments. The video and its click and pointer data go to Clipy; the copy on this {device} stays as it is."
+  },
+  "recordingsLocation": {
+    "title": "Save recordings to",
+    "subtitle": "New recordings go here. Recordings you already made stay where they are and keep showing in your library.",
+    "loading": "Loading…",
+    "folder": "Chosen folder",
+    "defaultTag": "Default",
+    "change": "Change",
+    "changeLabel": "Change where recordings are saved",
+    "driveFree": "{name}, {free} free",
+    "driveLow": "{name}, {free} free, low on space",
+    "driveChosen": "{name}, {free} free (in use)",
+    "chooseFolder": "Choose a folder…",
+    "useDefault": "Use Clipy's own folder",
+    "reveal": "Show in {app}",
+    "freeOf": "{free} free of {total}",
+    "free": "{free} free",
+    "lowHint": "A recording needs {needs} free to start.",
+    "recommended": "Recommended",
+    "lowTag": "Low on space",
+    "folderLine": "Folder:",
+    "folderChosen": "Your folder:",
+    "chooseAnother": "Choose another folder…",
+    "fullTitle": "Not enough space to record here.",
+    "fullTitleOn": "Not enough space on {name} to record.",
+    "fullBody": "Only {free} is free there, and a recording needs {needs}.",
+    "betterHas": "{name} has {free} free.",
+    "saveTo": "Save to {name} instead",
+    "dismiss": "Not now",
+    "movedTitle": "Recordings now save here:",
+    "movedBody": "{path}. Press Start again to record.",
+    "ok": "OK"
   }
 }

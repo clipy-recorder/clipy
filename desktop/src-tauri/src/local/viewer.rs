@@ -179,10 +179,14 @@ fn open_window<R: Runtime>(app: &AppHandle<R>, id: &str, automatic: bool) -> Res
 /// recording folder, or the folder. Anything outside the recordings root is
 /// refused, so an arbitrary dropped file can never open a window.
 pub fn show_path<R: Runtime>(app: &AppHandle<R>, path: &Path) -> Result<()> {
-    let root = super::root(app)?.canonicalize().context("recordings folder")?;
     let path = path.canonicalize().context("recording path")?;
     let dir = if path.is_dir() { path.clone() } else { path.parent().context("recording folder")?.to_path_buf() };
-    if dir.parent() != Some(root.as_path()) {
+    // Any folder recordings were saved to, not only the current one.
+    let in_a_root = crate::recordings_location::local_roots(app)
+        .into_iter()
+        .filter_map(|root| root.canonicalize().ok())
+        .any(|root| dir.parent() == Some(root.as_path()));
+    if !in_a_root {
         bail!("Not a Clipy recording: {}", path.display());
     }
     let id = dir

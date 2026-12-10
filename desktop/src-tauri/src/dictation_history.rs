@@ -241,7 +241,7 @@ pub(crate) fn record(app: &AppHandle, text: &str, kind: DictationKind) {
         persist(app);
     }
     #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
-    crate::model_keep_warm::dictated();
+    crate::model_keep_warm::dictated(app);
 }
 
 /// Async so the list is cloned off the main thread.

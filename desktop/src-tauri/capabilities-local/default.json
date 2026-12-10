@@ -37,6 +37,7 @@
     "deep-link:default",
     "dialog:allow-ask",
     "dialog:allow-save",
+    "dialog:allow-open",
     "store:default",
     "clipboard-manager:allow-write-text",
     "clipboard-manager:allow-read-text",

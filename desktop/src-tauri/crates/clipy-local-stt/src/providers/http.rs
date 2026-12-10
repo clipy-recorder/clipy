@@ -51,14 +51,17 @@ fn send_cancellable(provider: &str, req: RequestBuilder, cancel: &CancelToken) -
             Ok(Ok(res)) => return Ok(res),
             Ok(Err(e)) => {
                 cancel.check()?;
+                let redirect = e.is_redirect() || e.status().is_some_and(|s| s.is_redirection());
                 let detail = if e.is_timeout() {
                     "the provider did not answer in time"
-                } else if e.is_redirect() || e.status().is_some_and(|s| s.is_redirection()) {
+                } else if redirect {
                     "the provider answered with a redirect"
                 } else {
                     "the provider could not be reached"
                 };
-                return Err(ProviderError::new(provider, None, Some(detail)).into());
+                return Err(ProviderError::new(provider, None, Some(detail))
+                    .transient_if(!redirect)
+                    .into());
             }
             Err(RecvTimeoutError::Timeout) => continue,
             Err(RecvTimeoutError::Disconnected) => {
@@ -67,6 +70,7 @@ fn send_cancellable(provider: &str, req: RequestBuilder, cancel: &CancelToken) -
                     None,
                     Some("the provider could not be reached"),
                 )
+                .transient_if(true)
                 .into())
             }
         }
@@ -122,6 +126,7 @@ pub(crate) fn request_json_retrying_clipy(
         None,
         Some(&clipy_error_detail(status, message.as_deref())),
     )
+    .transient_if(crate::error::transient_status(status))
     .into())
 }
 
@@ -287,9 +292,9 @@ fn read_json(
             Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
             Err(_) => {
                 cancel.check()?;
-                return Err(
-                    ProviderError::new(provider, None, Some("the answer was cut off")).into(),
-                );
+                return Err(ProviderError::new(provider, None, Some("the answer was cut off"))
+                    .transient_if(true)
+                    .into());
             }
         };
         if body.len() as u64 + n as u64 > max_bytes {

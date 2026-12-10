@@ -1831,11 +1831,13 @@ pub(crate) async fn paste_text_reporting(
         return report;
     }
     report.can_paste = true;
+    let mut activated = false;
     if let Some(target) = target {
         if !platform::is_frontmost(target) {
             if !platform::activate(target) {
                 return report;
             }
+            activated = true;
             // Activation is asynchronous; a keystroke sent before the other
             // app is frontmost lands nowhere.
             for _ in 0..50 {
@@ -1849,8 +1851,13 @@ pub(crate) async fn paste_text_reporting(
             }
         }
     }
-    // A beat for the app to make its text field key again.
-    tokio::time::sleep(Duration::from_millis(60)).await;
+    // A beat for an app that was just brought forward (or an unknown one)
+    // to make its text field key again. A known target that stayed in front
+    // (a dictation into the field being typed in) needs none, and every
+    // paste used to wait for it.
+    if activated || target.is_none() {
+        tokio::time::sleep(Duration::from_millis(60)).await;
+    }
     report.keystroke_sent = platform::post_paste();
     report
 }

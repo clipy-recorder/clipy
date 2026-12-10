@@ -54,12 +54,14 @@ pub fn chunking_for(model: LocalModelId) -> ChunkPlanOptions {
             overlap_sec: 2.5,
             min_sec: 15.0,
         },
-        LocalModelId::Multilingual | LocalModelId::WhisperSmall => ChunkPlanOptions {
-            target_sec: 24.0,
-            max_sec: 28.0,
-            overlap_sec: 0.0,
-            min_sec: 5.0,
-        },
+        LocalModelId::Multilingual | LocalModelId::WhisperSmall | LocalModelId::WhisperTurbo => {
+            ChunkPlanOptions {
+                target_sec: 24.0,
+                max_sec: 28.0,
+                overlap_sec: 0.0,
+                min_sec: 5.0,
+            }
+        }
     }
 }
 
@@ -124,6 +126,14 @@ pub fn set_idle_unload(after: Option<Duration>) {
     warm::set_idle(after);
 }
 
+/// Frees the loaded decoder now if no transcription is using it, whatever
+/// the idle unload says. Returns whether one was freed. The app calls it
+/// when a recording starts, so a model kept loaded for dictation does not
+/// sit in memory next to the capture and encoder.
+pub fn unload_idle() -> bool {
+    warm::unload_idle()
+}
+
 fn engine_for(
     model: LocalModelId,
     model_dir: Option<&Path>,
@@ -140,7 +150,9 @@ fn engine_for(
     }
     if !model.engine_available() {
         return Err(SttError::Engine(match model {
-            LocalModelId::WhisperSmall => "This build of Clipy has no Whisper engine.".into(),
+            LocalModelId::WhisperSmall | LocalModelId::WhisperTurbo => {
+                "This build of Clipy has no Whisper engine.".into()
+            }
             _ => "This build of Clipy has no local speech engine.".into(),
         }));
     }
@@ -158,13 +170,13 @@ fn engine_for(
         dir: dir.clone(),
         words: words.clone(),
     };
-    let factory: Factory = if model == LocalModelId::WhisperSmall {
+    let factory: Factory = if model.is_whisper_cpp() {
         // whisper.cpp is the heavier model and runs one piece at a time, so it
         // gets most of the cores (all but a quarter, at most 8). On a Mac with
         // Metal the GPU does most of the work and these threads mostly wait.
         let threads = (cores - cores / 4).clamp(1, 8) as i32;
         Arc::new(move || {
-            WhisperCpp::new(&dir, &words, threads)
+            WhisperCpp::new(model, &dir, &words, threads)
                 .map(|w| Box::new(WhisperDecoder(w)) as Box<dyn Decoder>)
         })
     } else {
@@ -261,6 +273,15 @@ mod warm {
                     }
                 });
         });
+    }
+
+    pub(super) fn unload_idle() -> bool {
+        let mut slot = slot();
+        if slot.as_ref().is_some_and(|s| s.users == 0) {
+            *slot = None;
+            return true;
+        }
+        false
     }
 
     pub(super) fn prewarm(key: Key, factory: Factory) {
@@ -418,6 +439,24 @@ mod warm {
             drop(reused);
             *slot() = None;
             assert!(registered_stop.load(Ordering::SeqCst));
+        }
+
+        #[test]
+        fn unload_idle_frees_only_a_slot_nobody_is_using() {
+            let _serial = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            *slot() = None;
+            assert!(!unload_idle(), "nothing loaded");
+            prewarm(key("A"), factory());
+            let stop = slot().as_ref().unwrap().idle.as_ref().unwrap().stop.clone();
+            assert!(unload_idle());
+            assert!(slot().is_none());
+            assert!(stop.load(Ordering::SeqCst), "the freed worker stops");
+            // A transcription running now keeps its model.
+            let running = Lease::acquire(&key("A"));
+            assert!(!unload_idle());
+            assert_eq!(slot().as_ref().unwrap().users, 1);
+            drop(running);
+            *slot() = None;
         }
 
         #[test]
@@ -755,7 +794,7 @@ fn transcribe_pieces_with(
         LocalModelId::EnglishFast | LocalModelId::EnglishWords | LocalModelId::ParakeetEn => {
             Some("en".to_string())
         }
-        LocalModelId::Multilingual | LocalModelId::WhisperSmall => {
+        LocalModelId::Multilingual | LocalModelId::WhisperSmall | LocalModelId::WhisperTurbo => {
             let mut v: Vec<(String, usize)> = langs.into_iter().collect();
             v.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
             v.into_iter().next().map(|(l, _)| l)

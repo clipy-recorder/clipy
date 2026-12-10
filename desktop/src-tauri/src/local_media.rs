@@ -11,8 +11,10 @@
 //! - every path starts with a random 256-bit token made at start, so another
 //!   local user who finds the port cannot guess a URL;
 //! - it answers GET and HEAD for media files (MP4, M4A, JPEG) inside
-//!   `local-recordings` (the asset scope), resolved with symlinks followed,
-//!   and nothing else: no transcripts, no metadata;
+//!   a `local-recordings` folder (the current save location's and earlier
+//!   ones, `recordings_location.rs`), resolved with symlinks followed, and
+//!   nothing else: no transcripts, no metadata. The path names the folder
+//!   by its index (`/<token>/<index>/<take>/<file>`);
 //! - it only answers requests whose `Host` is its own loopback address, so a
 //!   web page that rebinds a domain name to 127.0.0.1 gets nothing;
 //! - it holds at most [`MAX_CONNECTIONS`] connections and drops one that has
@@ -23,7 +25,7 @@
 use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Context, Result};
-use tauri::{AppHandle, Manager, Runtime};
+use tauri::AppHandle;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncSeekExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 
@@ -39,45 +41,66 @@ const WRITE_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(1
 struct Server {
     port: u16,
     token: String,
-    root: PathBuf,
+    /// Every `local-recordings` folder a URL was made for, canonical. Only
+    /// ever appended to, so an index in a URL already handed out keeps
+    /// naming the same folder.
+    roots: Roots,
 }
+
+type Roots = std::sync::Arc<std::sync::RwLock<Vec<PathBuf>>>;
 
 static SERVER: tokio::sync::OnceCell<Server> = tokio::sync::OnceCell::const_new();
 
 /// The loopback URL a `<video>` plays `path` from. `path` must be a file in
-/// `local-recordings`.
+/// a `local-recordings` folder.
 #[tauri::command]
 pub async fn local_media_url(app: AppHandle, path: String) -> Result<String, String> {
     let server = SERVER
-        .get_or_try_init(|| start(&app))
+        .get_or_try_init(start)
         .await
         .map_err(|err| format!("{err:#}"))?;
     let file = std::fs::canonicalize(&path).map_err(|err| format!("{path}: {err}"))?;
-    let relative = file
-        .strip_prefix(&server.root)
-        .map_err(|_| "Only recordings in the local library can be played.".to_string())?;
+    let known: Vec<PathBuf> = crate::recordings_location::local_roots(&app)
+        .into_iter()
+        .filter_map(|root| std::fs::canonicalize(root).ok())
+        .collect();
+    let (index, relative) = {
+        let mut roots = server.roots.write().map_err(|_| "media server".to_string())?;
+        for root in known {
+            if !roots.contains(&root) {
+                roots.push(root);
+            }
+        }
+        roots
+            .iter()
+            .enumerate()
+            .find_map(|(index, root)| {
+                file.strip_prefix(root)
+                    .ok()
+                    .map(|relative| (index, relative.to_path_buf()))
+            })
+            .ok_or_else(|| "Only recordings in the local library can be played.".to_string())?
+    };
     Ok(format!(
-        "http://127.0.0.1:{}/{}/{}",
+        "http://127.0.0.1:{}/{}/{}/{}",
         server.port,
         server.token,
-        encode_path(relative)
+        index,
+        encode_path(&relative)
     ))
 }
 
-async fn start<R: Runtime>(app: &AppHandle<R>) -> Result<Server> {
-    let root = app
-        .path()
-        .app_data_dir()
-        .context("resolve the app data folder")?
-        .join("local-recordings");
-    std::fs::create_dir_all(&root).context("create local-recordings")?;
-    let root = std::fs::canonicalize(&root).context("resolve local-recordings")?;
+async fn start() -> Result<Server> {
+    // Folders are added by `local_media_url` as recordings are asked for, so
+    // the server starts even when the current save folder is on a drive that
+    // is not connected, and recordings elsewhere still play.
+    let roots: Roots = std::sync::Arc::new(std::sync::RwLock::new(Vec::new()));
     let listener = TcpListener::bind(("127.0.0.1", 0))
         .await
         .context("listen on loopback for the media player")?;
     let port = listener.local_addr()?.port();
     let token = random_token();
-    let accept_root = root.clone();
+    let accept_roots = roots.clone();
     let accept_token = token.clone();
     let slots = std::sync::Arc::new(tokio::sync::Semaphore::new(MAX_CONNECTIONS));
     tauri::async_runtime::spawn(async move {
@@ -100,18 +123,18 @@ async fn start<R: Runtime>(app: &AppHandle<R>) -> Result<Server> {
                     continue;
                 }
             };
-            let root = accept_root.clone();
+            let roots = accept_roots.clone();
             let token = accept_token.clone();
             tauri::async_runtime::spawn(async move {
                 let _permit = permit;
-                if let Err(err) = serve(stream, &root, &token, port).await {
+                if let Err(err) = serve(stream, &roots, &token, port).await {
                     tracing::debug!("media request: {err:#}");
                 }
             });
         }
     });
     tracing::info!(port, "serving recordings to the media player on loopback");
-    Ok(Server { port, token, root })
+    Ok(Server { port, token, roots })
 }
 
 fn random_token() -> String {
@@ -122,7 +145,7 @@ fn random_token() -> String {
 }
 
 /// One request per connection: the player opens a new one for every range.
-async fn serve(stream: TcpStream, root: &Path, token: &str, port: u16) -> Result<()> {
+async fn serve(stream: TcpStream, roots: &Roots, token: &str, port: u16) -> Result<()> {
     let (read, mut write) = stream.into_split();
     let mut reader = BufReader::new(read).take(16 * 1024);
     let head = tokio::time::timeout(HEADER_TIMEOUT, async {
@@ -191,7 +214,7 @@ async fn serve(stream: TcpStream, root: &Path, token: &str, port: u16) -> Result
     if method != "GET" && method != "HEAD" {
         return respond_status(&mut write, "405 Method Not Allowed").await;
     }
-    let Some(file) = resolve(root, token, target) else {
+    let Some(file) = resolve_in(roots, token, target) else {
         return respond_status(&mut write, "404 Not Found").await;
     };
     let mut handle = tokio::fs::File::open(&file).await?;
@@ -267,6 +290,18 @@ fn same_token(given: &str, token: &str) -> bool {
 
 /// The file `target` names, when it carries the token and resolves, symlinks
 /// followed, to a media file inside `root`.
+/// `/<token>/<index>/<path>`: the folder at `index`, then [`resolve`].
+fn resolve_in(roots: &Roots, token: &str, target: &str) -> Option<PathBuf> {
+    let path = target.split(['?', '#']).next()?;
+    let (given, rest) = path.strip_prefix('/')?.split_once('/')?;
+    let (index, rest) = rest.split_once('/')?;
+    if index.is_empty() || !index.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let root = roots.read().ok()?.get(index.parse::<usize>().ok()?)?.clone();
+    resolve(&root, token, &format!("/{given}/{rest}"))
+}
+
 fn resolve(root: &Path, token: &str, target: &str) -> Option<PathBuf> {
     let path = target.split(['?', '#']).next()?;
     let (given, rest) = path.strip_prefix('/')?.split_once('/')?;
@@ -417,7 +452,7 @@ mod tests {
         std::fs::write(root.join("take/recording.mp4"), b"0123456789").unwrap();
         let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
         let port = listener.local_addr().unwrap().port();
-        let serve_root = root.clone();
+        let serve_root: Roots = std::sync::Arc::new(std::sync::RwLock::new(vec![root.clone()]));
         tokio::spawn(async move {
             loop {
                 let (stream, _) = listener.accept().await.unwrap();
@@ -428,7 +463,7 @@ mod tests {
 
         let ok = request(
             port,
-            format!("GET /tok/take/recording.mp4 HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nRange: bytes=2-4\r\n\r\n"),
+            format!("GET /tok/0/take/recording.mp4 HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nRange: bytes=2-4\r\n\r\n"),
         )
         .await;
         assert!(ok.starts_with("HTTP/1.1 206"), "{ok}");
@@ -437,7 +472,7 @@ mod tests {
 
         let rebound = request(
             port,
-            "GET /tok/take/recording.mp4 HTTP/1.1\r\nHost: evil.example\r\n\r\n".to_string(),
+            "GET /tok/0/take/recording.mp4 HTTP/1.1\r\nHost: evil.example\r\n\r\n".to_string(),
         )
         .await;
         assert!(rebound.starts_with("HTTP/1.1 421"), "{rebound}");
@@ -451,7 +486,7 @@ mod tests {
 
         let two_hosts = request(
             port,
-            format!("GET /tok/take/recording.mp4 HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nHost: evil.example\r\n\r\n"),
+            format!("GET /tok/0/take/recording.mp4 HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nHost: evil.example\r\n\r\n"),
         )
         .await;
         assert!(two_hosts.starts_with("HTTP/1.1 400"), "{two_hosts}");
@@ -459,7 +494,7 @@ mod tests {
         let huge = request(
             port,
             format!(
-                "GET /tok/take/recording.mp4 HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nX-Pad: {}\r\n\r\n",
+                "GET /tok/0/take/recording.mp4 HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nX-Pad: {}\r\n\r\n",
                 "a".repeat(20_000)
             ),
         )
@@ -476,6 +511,35 @@ mod tests {
         assert!(!host_is_loopback(Some("evil.example:4242"), 4242));
         assert!(!host_is_loopback(Some("127.0.0.1.evil.example:4242"), 4242));
         assert!(!host_is_loopback(None, 4242));
+    }
+
+    #[test]
+    fn a_url_names_its_folder_by_index() {
+        let base = std::env::temp_dir().join(format!("clipy-media-{}", random_token()));
+        let first = base.join("a").join("local-recordings");
+        let second = base.join("b").join("local-recordings");
+        for root in [&first, &second] {
+            std::fs::create_dir_all(root.join("take")).unwrap();
+            std::fs::write(root.join("take/recording.mp4"), b"mp4").unwrap();
+        }
+        let first = std::fs::canonicalize(first).unwrap();
+        let second = std::fs::canonicalize(second).unwrap();
+        let roots: Roots =
+            std::sync::Arc::new(std::sync::RwLock::new(vec![first.clone(), second.clone()]));
+        assert_eq!(
+            resolve_in(&roots, "tok", "/tok/0/take/recording.mp4"),
+            Some(first.join("take/recording.mp4"))
+        );
+        assert_eq!(
+            resolve_in(&roots, "tok", "/tok/1/take/recording.mp4"),
+            Some(second.join("take/recording.mp4"))
+        );
+        assert_eq!(resolve_in(&roots, "tok", "/tok/2/take/recording.mp4"), None);
+        assert_eq!(resolve_in(&roots, "tok", "/tok/+1/take/recording.mp4"), None);
+        assert_eq!(resolve_in(&roots, "tok", "/tok/take/recording.mp4"), None);
+        assert_eq!(resolve_in(&roots, "tok", "/bad/0/take/recording.mp4"), None);
+        assert_eq!(resolve_in(&roots, "tok", "/tok/0/../1/take/recording.mp4"), None);
+        std::fs::remove_dir_all(base).ok();
     }
 
     #[test]

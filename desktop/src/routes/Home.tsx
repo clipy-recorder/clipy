@@ -133,6 +133,7 @@ import { UpgradeBanner, upgradeUrl } from "../components/UpgradePrompt";
 import { nativeCameraId, type CameraDevice } from "../lib/windowsCamera";
 import { WhatsNewCard } from "../components/WhatsNewCard";
 import { ModelDownloadNotice } from "../components/ModelDownloadNotice";
+import { DiskSpaceNotice } from "../components/RecordingsLocation";
 import { MeetingOfferBanner } from "../components/MeetingOfferBanner";
 import { captureScreenshot, getRecorderShortcuts, onScreenshotFinished, onScreenshotShortcut, revealScreenshot, SCREENSHOT_EDITOR_BUSY, offerOnboardingWindow, showNotesWindow, showOnboardingWindow, showScreenshotPanel, showLocalLibrary, showSettingsWindow, updateScreenshotEditor, type ScreenshotDto, type ScreenshotModeDto } from "../lib/bridge";
 import { hotkeyKeycaps } from "../lib/hotkey";
@@ -675,6 +676,8 @@ export default function Home({ user, onCloud, initialLocal = false }: Props) {
   const [localJob, setLocalJob] = useState<LocalRecordingProgressDto | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // A take refused for lack of space: offer another drive or folder.
+  const [diskSpaceNotice, setDiskSpaceNotice] = useState(false);
   const macRecordsScreen = useMacAppRecordsScreen();
   const [sources, setSources] = useState<CaptureSourcesDto | null>(null);
   const [sourcesError, setSourcesError] = useState<string | null>(null);
@@ -2570,12 +2573,17 @@ export default function Home({ user, onCloud, initialLocal = false }: Props) {
           .catch(() => {});
         return;
       }
+      if (failure.code === "disk_space") {
+        setDiskSpaceNotice(true);
+        return;
+      }
       showToast(failure.message, 7000);
     }
   };
 
   const handleConfirmAndStart = async () => {
     setError(null);
+    setDiskSpaceNotice(false);
     setMicCheckError(null);
     if (!cameraOnlyRef.current && !sourceMatchesTab(pendingSelection, sourceTabRef.current)) {
       setError(t("home.errors.chooseSource"));
@@ -3231,6 +3239,12 @@ export default function Home({ user, onCloud, initialLocal = false }: Props) {
             Start button stays exactly where it was. */}
         {phase === "idle" && captureSetupComplete && !gated && !startingRecording && activePanel === null && (
           <WhatsNewCard onError={setError} onLayoutChange={scheduleFit} />
+        )}
+
+        {/* Not enough space where recordings are saved: another drive
+            with room, or any folder (Settings, Video & audio). */}
+        {phase === "idle" && diskSpaceNotice && (
+          <DiskSpaceNotice onDismiss={() => setDiskSpaceNotice(false)} onLayoutChange={scheduleFit} />
         )}
 
         {/* The default transcription model downloading by itself:

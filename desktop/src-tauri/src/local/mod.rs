@@ -10,6 +10,12 @@ mod edition;
 /// macOS live transcription: microphone PCM straight from the capture pump.
 #[cfg(target_os = "macos")]
 pub mod live_stt;
+/// A Show take's downloaded model, run on the take's audio while it records
+/// (macOS). Built on every desktop platform so its logic is checked and
+/// tested everywhere.
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) mod model_ahead;
 /// FFmpeg reads. On macOS only `extract_pcm` is used, for a downloaded
 /// transcription model.
 #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos", test))]
@@ -521,13 +527,11 @@ mod linux_priority {
     }
 }
 
-pub(super) fn root<R: Runtime>(app: &AppHandle<R>) -> Result<PathBuf> {
-    Ok(app.path().app_data_dir()?.join("local-recordings"))
-}
-
+/// A take's folder, in whichever recordings folder holds it: moving the
+/// save location leaves earlier takes where they were.
 pub fn directory<R: Runtime>(app: &AppHandle<R>, id: &str) -> Result<PathBuf> {
     uuid::Uuid::parse_str(id).context("Invalid local recording id")?;
-    Ok(root(app)?.join(id))
+    crate::recordings_location::find_local(app, id)
 }
 
 fn write_json(path: &Path, value: &impl Serialize) -> Result<()> {
@@ -884,12 +888,26 @@ pub async fn preflight<R: Runtime>(app: &AppHandle<R>) -> Result<()> {
         return Ok(());
     }
     let _ = app;
+    // Once Apple Speech has passed this check (on-device support for the
+    // system language and permission granted), later takes skip it: it goes
+    // through the speech and privacy daemons on every take, before the
+    // recording controls can show. If the permission is revoked later, Apple
+    // Speech refuses that take's transcription and the take offers Retry as
+    // for any other transcription failure.
+    if SPEECH_CHECKED.load(Ordering::Relaxed) {
+        return Ok(());
+    }
     tauri::async_runtime::spawn_blocking(|| -> Result<()> {
         native(json!({"op":"check", "authorize":true}))?;
         Ok(())
     })
-    .await?
+    .await??;
+    SPEECH_CHECKED.store(true, Ordering::Relaxed);
+    Ok(())
 }
+
+/// Set once Apple Speech's check has passed in this run of the app.
+static SPEECH_CHECKED: AtomicBool = AtomicBool::new(false);
 
 /// Starts the local processing job for `dir`. `new_take` is true for a take
 /// that is being recorded now and false for a retry; only a new take reads
@@ -926,6 +944,16 @@ pub fn start<R: Runtime>(app: &AppHandle<R>, dir: PathBuf, new_take: bool) -> Re
         if let Err(error) = live_stt::begin() {
             tracing::warn!("live transcription unavailable, using the recording file: {error:#}");
         }
+        // A Show take (the talk key's session is open while it starts) with a
+        // downloaded model: the model works through the take while it
+        // records, so Stop does not wait for it to read the whole file.
+        // Ordinary recordings keep transcribing after Stop, so a long take
+        // never runs the model alongside its capture.
+        if new_take && crate::talk::take_in_progress() {
+            if let Some(model) = crate::transcription_models::chosen_model(app) {
+                model_ahead::begin(model, crate::transcription_dictionary::prompt_words(&dir));
+            }
+        }
     }
     let app = app.clone();
     let handle = tauri::async_runtime::handle();
@@ -946,7 +974,10 @@ pub fn start<R: Runtime>(app: &AppHandle<R>, dir: PathBuf, new_take: bool) -> Re
             // capture pump feeding the next take into this one's recognizer.
             // A no-op when the session already finished cleanly.
             #[cfg(target_os = "macos")]
-            live_stt::abort();
+            {
+                live_stt::abort();
+                model_ahead::abort();
+            }
             // The take's names from the screen are only ever in memory, and
             // only until its processing ends.
             crate::transcription_dictionary::end_take(&dir);
@@ -1001,7 +1032,10 @@ pub fn start<R: Runtime>(app: &AppHandle<R>, dir: PathBuf, new_take: bool) -> Re
         // cloud ones included — would feed its mixed audio into a recognizer
         // nothing owns.
         #[cfg(target_os = "macos")]
-        live_stt::abort();
+        {
+            live_stt::abort();
+            model_ahead::abort();
+        }
         crate::transcription_dictionary::end_take(&take_dir);
         app.state::<LocalState>()
             .busy
@@ -1333,6 +1367,14 @@ fn process<R: Runtime>(
     handle: &tauri::async_runtime::RuntimeHandle,
 ) -> Result<()> {
     native(json!({"op":"background"}))?;
+    // A take whose drive was unplugged: creating its subfolders would put
+    // them on the system drive under the missing drive's mount point.
+    if !dir.is_dir() {
+        bail!(
+            "Clipy can't reach this recording's folder, {}. Connect its drive and try again.",
+            dir.display()
+        );
+    }
     std::fs::create_dir_all(dir.join("audio"))?;
     std::fs::create_dir_all(dir.join("frames"))?;
     let transcript_path = dir.join("transcript.json");
@@ -1470,6 +1512,18 @@ fn process<R: Runtime>(
         merge_narration(&mut transcript, &notes, duration);
         write_json(&transcript_path, &transcript)?;
     }
+    if cancel.load(Ordering::SeqCst) {
+        bail!("Local processing cancelled");
+    }
+    // The transcript is final here, so say so before reading the sidecar and
+    // writing the AREC: a talk take pastes as soon as the stage leaves
+    // "transcribing", and those two steps are not part of its words.
+    status(
+        app,
+        dir,
+        "selecting",
+        "Selecting moments from text and interactions only",
+    )?;
     let interactions = read_interactions(dir)?;
     // Keep a useful local document even if the server is offline or sign-in expires.
     write_arec(
@@ -1483,12 +1537,6 @@ fn process<R: Runtime>(
     if cancel.load(Ordering::SeqCst) {
         bail!("Local processing cancelled");
     }
-    status(
-        app,
-        dir,
-        "selecting",
-        "Selecting moments from text and interactions only",
-    )?;
     let planned = local_edition_moments(app, dir, &transcript, &interactions, duration);
     let selection = handle.block_on(async {
         tokio::select! {
@@ -1581,12 +1629,19 @@ fn transcribe_on_device<R: Runtime>(
     // file twice.
     if live_stt::is_active() {
         let mut announced = 0;
-        while !dir.join("metadata.json").exists() {
+        // The recorder says when the pump has stopped (`end_audio`), which is
+        // before the file is sealed: the live transcript can be finished then
+        // while the stop path probes the MP4 and writes the first AREC.
+        // Checked every 25 ms so Stop is noticed at once; the progress, which
+        // takes the lock the capture pump pushes through, only every 250 ms.
+        let mut tick: u32 = 0;
+        while !live_stt::audio_ended() && !dir.join("metadata.json").exists() {
             if cancel.load(Ordering::SeqCst) {
                 live_stt::abort();
                 bail!("Local processing cancelled. Saved files remain on this {DEVICE}.");
             }
-            let fed = live_stt::progress_ms() / 1000;
+            tick = tick.wrapping_add(1);
+            let fed = if tick % 10 == 0 { live_stt::progress_ms() / 1000 } else { 0 };
             if fed >= announced + 5 {
                 announced = fed;
                 status(
@@ -1596,7 +1651,7 @@ fn transcribe_on_device<R: Runtime>(
                     &format!("Transcribing live on this {DEVICE}; {fed} seconds done"),
                 )?;
             }
-            std::thread::sleep(Duration::from_millis(250));
+            std::thread::sleep(Duration::from_millis(25));
         }
         native(json!({"op":"foreground"}))?;
         if cancel.load(Ordering::SeqCst) {
@@ -1604,12 +1659,27 @@ fn transcribe_on_device<R: Runtime>(
             bail!("Local processing cancelled. Saved files remain on this {DEVICE}.");
         }
         status(app, dir, "transcribing", "Finishing the live transcript")?;
-        if let Some(result) = live_stt::finish() {
+        let finished = live_stt::finish();
+        // Everything after this reads the sealed take, and the stop path is
+        // still writing it when the audio ended early.
+        while !dir.join("metadata.json").exists() {
+            if cancel.load(Ordering::SeqCst) {
+                bail!("Local processing cancelled. Saved files remain on this {DEVICE}.");
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        if let Some(result) = finished {
             if result.usable {
-                let duration_ms = (native(json!({"op":"duration", "video":video}))?["seconds"]
-                    .as_f64()
-                    .unwrap_or(0.0)
-                    * 1000.0) as u64;
+                // The stop path already measured the take; asking
+                // AVFoundation for the precise length again opens the whole
+                // file for nothing.
+                let duration_ms = match metadata_duration_ms(dir) {
+                    Some(ms) => ms,
+                    None => (native(json!({"op":"duration", "video":video}))?["seconds"]
+                        .as_f64()
+                        .unwrap_or(0.0)
+                        * 1000.0) as u64,
+                };
                 transcript.segments.extend(result.segments);
                 transcript.gaps.extend(result.gaps);
                 if transcript.segments.is_empty() {
@@ -1641,6 +1711,16 @@ fn transcribe_on_device<R: Runtime>(
         }
     }
     transcribe_from_file(app, dir, cancel, video, transcript, transcript_path)
+}
+
+/// The take's length as the stop path recorded it in `metadata.json`, or
+/// `None` when it is missing or zero.
+#[cfg(target_os = "macos")]
+fn metadata_duration_ms(dir: &Path) -> Option<u64> {
+    let bytes = std::fs::read(dir.join("metadata.json")).ok()?;
+    serde_json::from_slice::<Value>(&bytes).ok()?["duration_ms"]
+        .as_u64()
+        .filter(|ms| *ms > 0)
 }
 
 /// Saves a talk take's complete live words for the paste, through the same
@@ -1708,11 +1788,23 @@ pub(crate) fn transcribe_dictation_in_cloud<R: Runtime>(
     pcm: &[f32],
     cancel: &clipy_local_stt::CancelToken,
 ) -> Option<anyhow::Result<clipy_local_stt::Transcript>> {
-    let own_key::OwnKey::Ready { config, .. } = own_key::chosen(app) else {
+    let own_key::OwnKey::Ready { config, recipient } = own_key::chosen(app) else {
         return None;
     };
     let config = own_key::with_keyterms(config, crate::transcription_dictionary::saved_prompt_words());
-    Some(clipy_local_stt::transcribe_with_provider(pcm, &config, cancel).map_err(anyhow::Error::from))
+    // One quick second try with Clipy cloud after a dropped connection, a
+    // timeout or a server error: someone is waiting for the paste.
+    let waits: &[std::time::Duration] = if own_key::is_clipy(&recipient) {
+        &[std::time::Duration::from_secs(1)]
+    } else {
+        &[]
+    };
+    Some(
+        clipy_local_stt::transcribe_with_provider_retrying(pcm, &config, cancel, waits, |attempt, error| {
+            tracing::warn!(attempt, "cloud dictation failed, trying again: {error}");
+        })
+        .map_err(anyhow::Error::from),
+    )
 }
 
 #[cfg(target_os = "linux")]
@@ -1749,12 +1841,31 @@ pub(crate) fn talk_live_words(dir: &Path) -> Option<String> {
 
 /// The locale Apple Speech transcribes in on this Mac (`en_US`), or `None`
 /// when on-device recognition is unavailable for it.
+///
+/// Remembered for ten minutes: it is read several times per take (a
+/// dictation's start, the cloud stream, the paste's live words, the final
+/// transcript), and each read is a call into Speech. A change of system
+/// language reaches takes within that time. A failed read is not remembered.
 #[cfg(target_os = "macos")]
 pub(crate) fn apple_speech_locale() -> Option<String> {
-    native(json!({"op":"check"}))
+    static CACHE: std::sync::Mutex<Option<(std::time::Instant, String)>> =
+        std::sync::Mutex::new(None);
+    const KEEP: Duration = Duration::from_secs(600);
+    if let Ok(cache) = CACHE.lock() {
+        if let Some((at, locale)) = cache.as_ref() {
+            if at.elapsed() < KEEP {
+                return Some(locale.clone());
+            }
+        }
+    }
+    let locale = native(json!({"op":"check"}))
         .ok()
         .and_then(|check| check["locale"].as_str().map(str::to_string))
-        .filter(|locale| !locale.is_empty())
+        .filter(|locale| !locale.is_empty())?;
+    if let Ok(mut cache) = CACHE.lock() {
+        *cache = Some((std::time::Instant::now(), locale.clone()));
+    }
+    Some(locale)
 }
 
 /// The Mac's first preferred language (`en-US`), or `None` when it cannot be
@@ -2009,6 +2120,47 @@ fn transcribe_with_model<R: Runtime>(
         .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
         .and_then(|m| m["duration_ms"].as_u64())
         .unwrap_or(0);
+    // A Show take whose audio the model already worked through while it
+    // recorded: only the words after the last pause are left. Anything short
+    // of a complete result reads the file below, as before.
+    if let Some((pcm, ahead)) = model_ahead::finish(model) {
+        let pcm_ms = pcm.len() as u64 * 1000 / u64::from(crate::dictation::PCM_RATE);
+        if model_ahead_covers(pcm_ms, metadata_duration_ms) {
+            let started = std::time::Instant::now();
+            match ahead.finish_or_stop(&pcm, cancel) {
+                Ok(output) => {
+                    if resolve_model_result(
+                        model,
+                        transcript,
+                        Ok(output),
+                        apple_failed,
+                        cancel.load(Ordering::SeqCst),
+                        pcm_ms.max(metadata_duration_ms),
+                    )? {
+                        tracing::info!(
+                            model = model.as_str(),
+                            audio_seconds = pcm.len() as f64 / 16_000.0,
+                            took_ms = started.elapsed().as_millis() as u64,
+                            "model transcript, made while recording, replaced Apple Speech"
+                        );
+                        write_json(transcript_path, transcript)?;
+                    }
+                    return Ok(());
+                }
+                Err(_) if cancel.load(Ordering::SeqCst) => {
+                    bail!("Local processing cancelled. Saved files remain on this {DEVICE}.")
+                }
+                Err(error) => {
+                    tracing::info!(
+                        model = model.as_str(),
+                        "show take pieces incomplete, transcribing the file: {error}"
+                    );
+                }
+            }
+        } else {
+            tracing::info!(pcm_ms, metadata_duration_ms, "show take copy is short, transcribing the file");
+        }
+    }
     let pcm = match media::extract_pcm(video, &dir.join("cancelled")) {
         Ok(Some(pcm)) => pcm,
         Ok(None) => {
@@ -2053,6 +2205,14 @@ fn transcribe_with_model<R: Runtime>(
         write_json(transcript_path, transcript)?;
     }
     Ok(())
+}
+
+/// Whether the audio copied while a take recorded covers the take: within
+/// half a second of the length the stop path measured. A take whose length
+/// is unknown (0) is trusted to the copy.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn model_ahead_covers(copy_ms: u64, take_ms: u64) -> bool {
+    copy_ms > 0 && copy_ms + 500 >= take_ms
 }
 
 /// The model's segments, plus Apple's wherever the model reports a gap (a
@@ -3186,8 +3346,29 @@ fn trash_folder(dir: &Path) -> Result<()> {
 fn sweep<R: Runtime>(app: &AppHandle<R>) -> Result<LocalListing> {
     let busy = app.state::<LocalState>().busy.load(Ordering::SeqCst);
     let retention_days = retention_days(app);
-    let recordings =
-        scan_local_recordings(&root(app)?, busy, now_ms()?, retention_days, &trash_folder)?;
+    let now = now_ms()?;
+    let mut recordings = Vec::new();
+    // Every folder takes were saved to, the current one first. A folder that
+    // cannot be read (a drive that is unplugged or broken) leaves the rest
+    // listed; only when none can be read is it an error.
+    let mut first_error = None;
+    let mut read_any = false;
+    for root in crate::recordings_location::local_roots(app) {
+        match scan_local_recordings(&root, busy, now, retention_days, &trash_folder) {
+            Ok(rows) => {
+                read_any = true;
+                recordings.extend(rows);
+            }
+            Err(error) => {
+                tracing::warn!("skipped a recordings folder: {error:#}");
+                first_error.get_or_insert(error);
+            }
+        }
+    }
+    if let (false, Some(error)) = (read_any, first_error) {
+        return Err(error);
+    }
+    recordings.sort_by_key(|row| std::cmp::Reverse(row.updated_at_ms));
     Ok(LocalListing {
         retention_days,
         recordings,
@@ -3353,9 +3534,15 @@ pub fn open_local_recordings_folder(app: AppHandle) -> Result<(), String> {
 }
 
 pub(crate) fn open_recordings_folder<R: Runtime>(app: &AppHandle<R>) -> Result<()> {
-    let dir = root(app)?;
-    std::fs::create_dir_all(&dir).context("Could not create the local recordings folder")?;
+    // The same guard a new take uses: a chosen folder on a drive that is not
+    // connected is reported, never recreated on the system drive.
+    let dir = crate::recordings_location::prepare_root(app, crate::recordings_location::LOCAL_FOLDER)?;
     open_recording_directory(&dir)
+}
+
+/// Opens a folder in the file manager.
+pub(crate) fn open_folder(dir: &Path) -> Result<()> {
+    open_recording_directory(dir)
 }
 
 fn open_recording_directory(dir: &Path) -> Result<()> {
@@ -5201,6 +5388,21 @@ mod tests {
             "Local native artifact: {}",
             dir.join("recording.arec").display()
         );
+    }
+}
+
+#[cfg(test)]
+mod model_ahead_covers_tests {
+    use super::model_ahead_covers;
+
+    #[test]
+    fn the_copy_must_reach_within_half_a_second_of_the_take() {
+        assert!(model_ahead_covers(10_000, 10_000));
+        assert!(model_ahead_covers(9_600, 10_000));
+        assert!(model_ahead_covers(12_000, 10_000));
+        assert!(!model_ahead_covers(9_400, 10_000));
+        assert!(!model_ahead_covers(0, 10_000));
+        assert!(model_ahead_covers(5_000, 0), "an unknown length trusts the copy");
     }
 }
 

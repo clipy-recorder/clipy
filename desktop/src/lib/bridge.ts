@@ -1690,12 +1690,18 @@ export interface TranscriptionModelDto {
    * Windows the model for the PC's language.
    */
   recommended: boolean;
+  /**
+   * Marked "Recommended for multiple languages": the model to pick for
+   * speech in more than one language (Nemotron, else Whisper turbo). Absent
+   * from older builds.
+   */
+  multilingual?: boolean;
   /** Hears the dictionary while it transcribes (vocabulary boosting or hotwords). */
   hearsDictionary: boolean;
   /** Installed, but the dictionary helper is missing: its size, offered as a second download. */
   extraBytes?: number;
   /** What it transcribes, for its one-line description. Absent from older builds. */
-  scope?: "english" | "languages25" | "languages99";
+  scope?: "english" | "languages25" | "languages40" | "languages99";
   /** Space its files take on this Mac, when installed. */
   diskBytes?: number;
   /** Installed and this build can delete it (Remove model). */
@@ -2719,4 +2725,47 @@ export function onMeetingVoicesProgress(
     "meeting-voices-progress",
     (event) => handler(event.payload),
   );
+}
+
+// --- Where recordings are saved (`recordings_location.rs`) ---------------
+
+/** A drive offered for recordings. */
+export interface RecordingsVolumeDto {
+  /** "Local Disk (C:)", "Data (D:)", "Macintosh HD". */
+  name: string;
+  /** The drive or mount point. */
+  mount: string;
+  /** The folder picking this drive saves to; null for the drive that holds
+   *  Clipy's own folder (picking it goes back to the default). */
+  folder: string | null;
+  freeBytes: number;
+  totalBytes: number;
+  /** New recordings go to this drive now. */
+  current: boolean;
+  /** Holds Clipy's own folder. */
+  holdsDefault: boolean;
+}
+
+export interface RecordingsLocationDto {
+  /** The folder new recordings go to. */
+  path: string;
+  /** Clipy's own folder, not one the user chose. */
+  isDefault: boolean;
+  freeBytes: number | null;
+  /** What a recording needs free to start. */
+  needsBytes: number;
+  volumes: RecordingsVolumeDto[];
+}
+
+export function getRecordingsLocation(): Promise<RecordingsLocationDto> {
+  return invoke<RecordingsLocationDto>("get_recordings_location");
+}
+
+/** `null` goes back to Clipy's own folder. */
+export function setRecordingsLocation(path: string | null): Promise<RecordingsLocationDto> {
+  return invoke<RecordingsLocationDto>("set_recordings_location", { path });
+}
+
+export function openRecordingsLocation(): Promise<void> {
+  return invoke<void>("open_recordings_location");
 }

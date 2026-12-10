@@ -48,15 +48,16 @@ mod whisper_engine;
 mod test_server;
 
 pub use audio::{read_wav, read_wav_bytes, wav_from_pcm, SAMPLE_RATE};
-pub use error::{Result, SttError};
+pub use error::{transient_status, ProviderError, Result, SttError};
 pub use local::{
-    prewarm_local, set_idle_unload, transcribe_local, transcribe_local_with_words,
+    prewarm_local, set_idle_unload, transcribe_local, transcribe_local_with_words, unload_idle,
     LOCAL_ENGINE_AVAILABLE, WHISPER_ENGINE_AVAILABLE,
 };
 pub use models::{
-    default_model_dir, download_model, model_status, remove_model, LocalModelId, ModelStatus,
+    default_model_dir, download_model, model_status, remove_model, set_download_mirrors, LocalModelId,
+    ModelStatus,
 };
-pub use providers::{transcribe_with_provider, ProviderConfig};
+pub use providers::{transcribe_with_provider, transcribe_with_provider_retrying, ProviderConfig};
 pub use speakers::{diarize, download_voices, remove_voices, voices_status, Turn};
 
 /// One spoken stretch, in milliseconds from the start of the recording.

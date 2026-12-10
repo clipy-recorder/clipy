@@ -163,8 +163,8 @@ mod real {
                     cfg.model_config.whisper.task = cstr("transcribe", &mut keep)?;
                     cfg.model_config.whisper.tail_paddings = -1;
                 }
-                LocalModelId::WhisperSmall => {
-                    return Err("whisper-small runs through whisper.cpp, not sherpa-onnx".into());
+                LocalModelId::WhisperSmall | LocalModelId::WhisperTurbo => {
+                    return Err("Whisper runs through whisper.cpp, not sherpa-onnx".into());
                 }
             }
             // SAFETY: cfg and the strings it points at (`keep`) outlive the call.

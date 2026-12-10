@@ -36,7 +36,7 @@
 //! never end a dictation, and the mixer can never feed a recording's audio
 //! into a dictation.
 
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::mpsc::{sync_channel, Receiver, SyncSender, TrySendError};
 use std::sync::{Mutex, OnceLock};
 use std::thread::JoinHandle;
@@ -260,6 +260,13 @@ static SESSION: OnceLock<Mutex<Option<Session>>> = OnceLock::new();
 /// (cloud recording, no live session) costs an atomic load and nothing else.
 static ACTIVE: AtomicU8 = AtomicU8::new(NOBODY);
 
+/// Set by the recorder once its capture pump has stopped, so no more audio
+/// will reach the recording's session. The processing worker then finishes
+/// the live transcript at once instead of waiting for the file to be sealed
+/// (`metadata.json`), which comes later: the stop path still probes the MP4
+/// and writes the first AREC.
+static AUDIO_ENDED: AtomicBool = AtomicBool::new(false);
+
 fn slot() -> &'static Mutex<Option<Session>> {
     SESSION.get_or_init(|| Mutex::new(None))
 }
@@ -357,6 +364,21 @@ pub fn dictation_active() -> bool {
     ACTIVE.load(Ordering::Relaxed) == DICTATION
 }
 
+/// Tells the recording's session that its audio has ended: the capture pump
+/// has stopped and nothing more will be pushed. Does nothing during a
+/// dictation. The session is finished by the processing worker, which reads
+/// this through `audio_ended`.
+pub fn end_audio() {
+    if ACTIVE.load(Ordering::Relaxed) == RECORDING {
+        AUDIO_ENDED.store(true, Ordering::Relaxed);
+    }
+}
+
+/// True once the recorder said the recording's audio has ended.
+pub fn audio_ended() -> bool {
+    AUDIO_ENDED.load(Ordering::Relaxed)
+}
+
 /// Milliseconds of microphone audio handed to the recognizer so far, for the
 /// progress the Local panel shows while the take is still running.
 pub fn progress_ms() -> u64 {
@@ -412,6 +434,9 @@ fn begin_as(owner: Owner) -> Result<()> {
         done,
         join: Some(join),
     });
+    if owner == Owner::Recording {
+        AUDIO_ENDED.store(false, Ordering::Relaxed);
+    }
     ACTIVE.store(owner.code(), Ordering::Relaxed);
     Ok(())
 }

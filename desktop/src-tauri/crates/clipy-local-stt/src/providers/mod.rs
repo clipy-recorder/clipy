@@ -129,7 +129,46 @@ impl std::fmt::Debug for ProviderConfig {
     }
 }
 
-/// Transcribe 16 kHz mono samples with `config`. `None` returns one gap over
+/// [`transcribe_with_provider`], sent again after each wait in `waits` while
+/// the failure is transient ([`SttError::is_transient`]): the provider was
+/// not reached, timed out, cut its answer off, or answered 408, 429 or 5xx.
+/// A refusal (sign-in, key, size, quota) is returned at once. `on_retry` is
+/// told the attempt about to start (2 for the first retry) and the error
+/// that caused it. A cancel ends a wait.
+pub fn transcribe_with_provider_retrying(
+    pcm: &[f32],
+    config: &ProviderConfig,
+    cancel: &CancelToken,
+    waits: &[std::time::Duration],
+    mut on_retry: impl FnMut(usize, &SttError),
+) -> Result<Transcript> {
+    retrying(cancel, waits, &mut on_retry, || transcribe_with_provider(pcm, config, cancel))
+}
+
+fn retrying<T>(
+    cancel: &CancelToken,
+    waits: &[std::time::Duration],
+    on_retry: &mut impl FnMut(usize, &SttError),
+    mut attempt: impl FnMut() -> Result<T>,
+) -> Result<T> {
+    let mut waits = waits.iter();
+    let mut number = 1;
+    loop {
+        match attempt() {
+            Err(error) if error.is_transient() => {
+                let Some(wait) = waits.next() else {
+                    return Err(error);
+                };
+                number += 1;
+                on_retry(number, &error);
+                http::sleep(*wait, cancel)?;
+            }
+            other => return other,
+        }
+    }
+}
+
+
 /// the whole recording; `Local` uses the default model folder (call
 /// [`transcribe_local`] directly for another folder or for progress).
 pub fn transcribe_with_provider(
@@ -380,3 +419,68 @@ pub(crate) fn engine_name(provider: &str, model: Option<&str>) -> String {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod retry_tests {
+    use std::time::Duration;
+
+    use super::*;
+
+    fn transient() -> SttError {
+        ProviderError::new("Clipy", Some(503), None).into()
+    }
+
+    #[test]
+    fn a_transient_failure_is_sent_again_until_the_waits_run_out() {
+        let cancel = CancelToken::new();
+        let waits = [Duration::ZERO, Duration::ZERO];
+        let mut calls = 0;
+        let mut retries = Vec::new();
+        let result: Result<()> = retrying(&cancel, &waits, &mut |n, _| retries.push(n), || {
+            calls += 1;
+            Err(transient())
+        });
+        assert!(result.unwrap_err().is_transient());
+        assert_eq!(calls, 3);
+        assert_eq!(retries, vec![2, 3]);
+    }
+
+    #[test]
+    fn a_retry_that_works_returns_its_answer() {
+        let cancel = CancelToken::new();
+        let mut calls = 0;
+        let result = retrying(&cancel, &[Duration::ZERO; 3], &mut |_, _| {}, || {
+            calls += 1;
+            if calls < 2 { Err(transient()) } else { Ok(calls) }
+        });
+        assert_eq!(result.unwrap(), 2);
+    }
+
+    #[test]
+    fn a_refusal_is_never_sent_again() {
+        let cancel = CancelToken::new();
+        for error in [
+            ProviderError::new("Clipy", Some(401), None),
+            ProviderError::new("Clipy", Some(413), None),
+            ProviderError::new("Clipy", None, Some("your monthly minutes are used up")),
+        ] {
+            let mut calls = 0;
+            let result: Result<()> = retrying(&cancel, &[Duration::ZERO; 3], &mut |_, _| {}, || {
+                calls += 1;
+                Err(error.clone().into())
+            });
+            assert!(result.is_err());
+            assert_eq!(calls, 1);
+        }
+    }
+
+    #[test]
+    fn only_timeouts_rate_limits_and_server_errors_are_transient() {
+        for status in [408, 429, 500, 502, 503, 504] {
+            assert!(ProviderError::new("x", Some(status), None).transient, "{status}");
+        }
+        for status in [400, 401, 403, 404, 413, 422] {
+            assert!(!ProviderError::new("x", Some(status), None).transient, "{status}");
+        }
+    }
+}

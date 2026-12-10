@@ -268,9 +268,14 @@ mod real {
     }
 
     impl WhisperCpp {
-        pub fn new(dir: &Path, words: &[String], threads: i32) -> Result<Self, String> {
+        pub fn new(
+            model: LocalModelId,
+            dir: &Path,
+            words: &[String],
+            threads: i32,
+        ) -> Result<Self, String> {
             silence_logs();
-            let path = model_file_paths(LocalModelId::WhisperSmall, dir)
+            let path = model_file_paths(model, dir)
                 .into_iter()
                 .next()
                 .map(|(_, p)| p)
@@ -428,7 +433,12 @@ pub(crate) struct WhisperCpp;
 
 #[cfg(not(feature = "whisper"))]
 impl WhisperCpp {
-    pub fn new(_dir: &std::path::Path, _words: &[String], _threads: i32) -> Result<Self, String> {
+    pub fn new(
+        _model: crate::models::LocalModelId,
+        _dir: &std::path::Path,
+        _words: &[String],
+        _threads: i32,
+    ) -> Result<Self, String> {
         Err("this build has no Whisper engine".into())
     }
     pub fn set_stop(&mut self, _stop: std::sync::Arc<std::sync::atomic::AtomicBool>) {}

@@ -184,6 +184,17 @@ impl Stream {
     }
 }
 
+/// The HTTP client every streamed take shares. Each request sets its own
+/// timeout. A client that failed to build is tried again next time.
+fn shared_client() -> Result<reqwest::Client> {
+    static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+    if let Some(client) = CLIENT.get() {
+        return Ok(client.clone());
+    }
+    let client = reqwest::Client::builder().build()?;
+    Ok(CLIENT.get_or_init(|| client).clone())
+}
+
 async fn run(
     bearer: String,
     base_url: String,
@@ -193,10 +204,9 @@ async fn run(
     allowed: tokio::sync::oneshot::Receiver<()>,
     mut audio: mpsc::UnboundedReceiver<Vec<f32>>,
 ) -> Result<Heard> {
-    let http = reqwest::Client::builder()
-        .timeout(CONNECT_TIMEOUT)
-        .build()
-        .context("streaming client")?;
+    // One client for every take, so the token request reuses the connection
+    // the last take opened instead of a new TLS handshake on the key press.
+    let http = shared_client().context("streaming client")?;
     // Reports what reached Deepgram when this task ends in any way,
     // including an abort (Esc, a slow answer dropped by `heard`).
     let usage = UsageReport {
@@ -211,6 +221,7 @@ async fn run(
     let token_started = Instant::now();
     let grant: Value = http
         .post(format!("{}/api/stt/v1/token", base_url.trim_end_matches('/')))
+        .timeout(CONNECT_TIMEOUT)
         .bearer_auth(&bearer)
         // The server picks Deepgram's language from these and adds the
         // account's dictionary; an older server ignores the body.
@@ -336,6 +347,7 @@ fn report_usage(http: reqwest::Client, base_url: String, bearer: String, seconds
     tauri::async_runtime::spawn(async move {
         let sent = http
             .post(format!("{}/api/stt/v1/usage", base_url.trim_end_matches('/')))
+            .timeout(CONNECT_TIMEOUT)
             .bearer_auth(&bearer)
             .json(&json!({ "seconds": seconds, "take": take }))
             .send()

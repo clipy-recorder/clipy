@@ -26,6 +26,24 @@
       "signedInAs": "{email} के रूप में साइन इन",
       "signOut": "साइन आउट करें"
     },
+    "appMenu": {
+      "checkForUpdates": "अपडेट देखें…",
+      "checking": "अपडेट देखे जा रहे हैं…",
+      "downloading": "अपडेट डाउनलोड हो रहा है…",
+      "downloadingPercent": "अपडेट डाउनलोड हो रहा है… {percent}%",
+      "restartToUpdate": "{version} पर अपडेट करने के लिए रीस्टार्ट करें…",
+      "upToDateTitle": "आपके पास सबसे नया वर्शन है",
+      "upToDateBody": "{app} {version} सबसे नया वर्शन है।",
+      "readyTitle": "{app} {version} इंस्टॉल के लिए तैयार है",
+      "readyBody": "अपडेट पूरा करने के लिए {app} रीस्टार्ट करें।",
+      "restartNow": "अभी रीस्टार्ट करें",
+      "later": "बाद में",
+      "availableTitle": "{app} {version} उपलब्ध है",
+      "availableDuringRecordingBody": "आपकी रिकॉर्डिंग खत्म होने पर यह डाउनलोड होगा।",
+      "checkFailedTitle": "अपडेट नहीं देखे जा सके",
+      "checkFailedBody": "अपना इंटरनेट कनेक्शन देखें और फिर से कोशिश करें।\n\n{error}",
+      "restartFailedTitle": "अपडेट के लिए रीस्टार्ट नहीं हो सका"
+    },
     "tooltip": {
       "starting": "Clipy, शुरू हो रहा है…",
       "recording": "Clipy, रिकॉर्ड हो रहा है {elapsed}",
@@ -50,6 +68,8 @@
       "talkTitle": "अपने एजेंट से बात करें",
       "talkStartFailed": "Clipy रिकॉर्डिंग शुरू नहीं कर सका: {reason}",
       "talkStopFailed": "Clipy यह रिकॉर्डिंग पूरी नहीं कर सका। यह लोकल रिकॉर्डिंग में रखी है।",
+      "talkEndingSoon": "अभी भी रिकॉर्ड हो रहा है। यह टेक 30 सेकंड में अपने आप रुक जाएगा। अभी खत्म करने के लिए अपनी टॉक की टैप करें।",
+      "dictateEndingSoon": "अभी भी सुन रहा है। यह डिक्टेशन 30 सेकंड में अपने आप रुक जाएगा। अभी खत्म करने के लिए अपनी डिक्टेट की टैप करें।",
       "talkNoWords": "कोई आवाज़ नहीं सुनाई दी, इसलिए कुछ भी पेस्ट नहीं हुआ। रिकॉर्डिंग लोकल रिकॉर्डिंग में रखी है।",
       "talkCopiedOnly": "कॉपी हो गया। पेस्ट करने के लिए ⌘V दबाएं। अपने आप पेस्ट करने के लिए System Settings, Privacy & Security, Accessibility में Clipy चालू करें।",
       "dictateNoWords": "कोई आवाज़ नहीं सुनाई दी, इसलिए कुछ भी पेस्ट नहीं हुआ।",

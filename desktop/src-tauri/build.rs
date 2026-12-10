@@ -20,6 +20,13 @@ fn main() {
             .compile("clipy_clipboard");
         println!("cargo:rustc-link-lib=framework=AppKit");
         println!("cargo:rustc-link-lib=framework=Carbon");
+        // Talk and dictation cues played in-process (sound_cue.rs).
+        println!("cargo:rerun-if-changed=src/sound_cue_mac.m");
+        cc::Build::new()
+            .file("src/sound_cue_mac.m")
+            .flag("-fobjc-arc")
+            .flag("-mmacosx-version-min=12.3")
+            .compile("clipy_sound_cue");
         println!("cargo:rerun-if-changed=src/camera_effects.m");
         cc::Build::new()
             .file("src/camera_effects.m")

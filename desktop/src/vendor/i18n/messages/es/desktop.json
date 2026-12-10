@@ -26,6 +26,24 @@
       "signedInAs": "Sesión iniciada como {email}",
       "signOut": "Cerrar sesión"
     },
+    "appMenu": {
+      "checkForUpdates": "Buscar actualizaciones…",
+      "checking": "Buscando actualizaciones…",
+      "downloading": "Descargando actualización…",
+      "downloadingPercent": "Descargando actualización… {percent}%",
+      "restartToUpdate": "Reiniciar para actualizar a {version}…",
+      "upToDateTitle": "Tienes la versión más reciente",
+      "upToDateBody": "{app} {version} es la versión más reciente.",
+      "readyTitle": "{app} {version} está listo para instalarse",
+      "readyBody": "Reinicia {app} para terminar la actualización.",
+      "restartNow": "Reiniciar ahora",
+      "later": "Más tarde",
+      "availableTitle": "{app} {version} está disponible",
+      "availableDuringRecordingBody": "Se descargará cuando termine tu grabación.",
+      "checkFailedTitle": "No se pudieron buscar actualizaciones",
+      "checkFailedBody": "Revisa tu conexión a internet e inténtalo de nuevo.\n\n{error}",
+      "restartFailedTitle": "No se pudo reiniciar para actualizar"
+    },
     "tooltip": {
       "starting": "Clipy, iniciando…",
       "recording": "Clipy, grabando {elapsed}",
@@ -50,6 +68,8 @@
       "talkTitle": "Habla con tu agente",
       "talkStartFailed": "Clipy no pudo empezar a grabar: {reason}",
       "talkStopFailed": "Clipy no pudo terminar esta grabación. Se guarda en Grabaciones locales.",
+      "talkEndingSoon": "Sigue grabando. Esta toma se detiene sola en 30 segundos. Toca tu tecla de hablar para terminarla ahora.",
+      "dictateEndingSoon": "Sigue escuchando. Este dictado se detiene solo en 30 segundos. Toca tu tecla de dictado para terminarlo ahora.",
       "talkNoWords": "No se oyó ninguna voz, así que no se pegó nada. La grabación se guarda en Grabaciones locales.",
       "talkCopiedOnly": "Copiado. Pulsa ⌘V para pegar. Activa Clipy en Ajustes del Sistema, Privacidad y seguridad, Accesibilidad para pegar automáticamente.",
       "dictateNoWords": "No se oyó ninguna voz, así que no se pegó nada.",

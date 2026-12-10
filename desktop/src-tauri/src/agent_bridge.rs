@@ -259,8 +259,16 @@ fn append_mark_journal(path: &Path, mark: &Mark) -> std::io::Result<()> {
 /// interrupted processing as failed. Hosted recordings have no matching
 /// `local-recordings/<uuid>` folder and are deliberately left alone.
 fn recover_local_mark_journals_in(data_dir: &Path) -> anyhow::Result<usize> {
-    let local_root = data_dir.join("local-recordings");
-    if !local_root.is_dir() {
+    recover_local_mark_journals_with_roots(data_dir, &[data_dir.join("local-recordings")])
+}
+
+/// `local_roots`: every folder Local takes were saved to
+/// (`recordings_location.rs`); the journals stay in the app data folder.
+fn recover_local_mark_journals_with_roots(
+    data_dir: &Path,
+    local_roots: &[std::path::PathBuf],
+) -> anyhow::Result<usize> {
+    if !local_roots.iter().any(|root| root.is_dir()) {
         return Ok(0);
     }
     let mut recovered = 0;
@@ -284,13 +292,13 @@ fn recover_local_mark_journals_in(data_dir: &Path) -> anyhow::Result<usize> {
         if uuid.to_string() != id {
             continue;
         }
-        let take_dir = local_root.join(id);
-        if !std::fs::symlink_metadata(&take_dir).is_ok_and(|metadata| metadata.is_dir())
-            || !std::fs::symlink_metadata(take_dir.join("status.json"))
-                .is_ok_and(|metadata| metadata.is_file())
-        {
+        let Some(take_dir) = local_roots.iter().map(|root| root.join(id)).find(|take_dir| {
+            std::fs::symlink_metadata(take_dir).is_ok_and(|metadata| metadata.is_dir())
+                && std::fs::symlink_metadata(take_dir.join("status.json"))
+                    .is_ok_and(|metadata| metadata.is_file())
+        }) else {
             continue;
-        }
+        };
         match crate::local::recover_agent_mark_journal(&take_dir, &entry.path()) {
             Ok(count) => recovered += count,
             Err(error) => tracing::warn!(recording_id = id, "agent mark journal recovery skipped: {error:#}"),
@@ -309,7 +317,12 @@ pub fn recover_local_mark_journals_on_launch<R: tauri::Runtime>(app: &AppHandle<
         .path()
         .app_data_dir()
         .map_err(anyhow::Error::from)
-        .and_then(|data_dir| recover_local_mark_journals_in(&data_dir))
+        .and_then(|data_dir| {
+            recover_local_mark_journals_with_roots(
+                &data_dir,
+                &crate::recordings_location::local_roots(app),
+            )
+        })
     {
         Ok(count) if count > 0 => tracing::info!(count, "recovered agent narration marks from interrupted Local takes"),
         Ok(_) => {}

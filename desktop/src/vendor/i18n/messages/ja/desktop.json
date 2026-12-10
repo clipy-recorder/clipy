@@ -26,6 +26,24 @@
       "signedInAs": "{email} でサインイン中",
       "signOut": "サインアウト"
     },
+    "appMenu": {
+      "checkForUpdates": "アップデートを確認…",
+      "checking": "アップデートを確認中…",
+      "downloading": "アップデートをダウンロード中…",
+      "downloadingPercent": "アップデートをダウンロード中… {percent}%",
+      "restartToUpdate": "再起動して {version} にアップデート…",
+      "upToDateTitle": "最新の状態です",
+      "upToDateBody": "{app} {version} は最新バージョンです。",
+      "readyTitle": "{app} {version} をインストールできます",
+      "readyBody": "{app} を再起動するとアップデートが完了します。",
+      "restartNow": "今すぐ再起動",
+      "later": "あとで",
+      "availableTitle": "{app} {version} が利用可能です",
+      "availableDuringRecordingBody": "録画が終わるとダウンロードが始まります。",
+      "checkFailedTitle": "アップデートを確認できませんでした",
+      "checkFailedBody": "インターネット接続を確認して、もう一度お試しください。\n\n{error}",
+      "restartFailedTitle": "再起動してアップデートできませんでした"
+    },
     "tooltip": {
       "starting": "Clipy、開始中…",
       "recording": "Clipy、録画中 {elapsed}",
@@ -50,6 +68,8 @@
       "talkTitle": "エージェントに話しかける",
       "talkStartFailed": "Clipy は録画を開始できませんでした: {reason}",
       "talkStopFailed": "Clipy はこの録画を完了できませんでした。ローカル録画に保存されています。",
+      "talkEndingSoon": "録画を続けています。このテイクは 30 秒後に自動で停止します。今すぐ終えるにはトークキーをタップしてください。",
+      "dictateEndingSoon": "聞き取りを続けています。この音声入力は 30 秒後に自動で停止します。今すぐ終えるには音声入力キーをタップしてください。",
       "talkNoWords": "音声が聞き取れなかったため、何も貼り付けませんでした。録画はローカル録画に保存されています。",
       "talkCopiedOnly": "コピーしました。⌘V で貼り付けてください。システム設定のプライバシーとセキュリティ、アクセシビリティで Clipy をオンにすると自動で貼り付けます。",
       "dictateNoWords": "音声が聞き取れなかったため、何も貼り付けませんでした。",

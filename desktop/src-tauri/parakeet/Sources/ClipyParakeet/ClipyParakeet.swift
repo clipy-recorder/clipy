@@ -55,7 +55,14 @@
 // Model codes: 2 = Parakeet TDT 0.6B v2 (English), 3 = v3 (25 European
 // languages), 4 = Parakeet Ultra (Moondream's post-training of v3, same
 // architecture, contract and 25 languages; FluidAudio's `.ultra`, Core ML
-// build by FluidInference, CC-BY-4.0). Ultra's download is pinned to one
+// build by FluidInference, CC-BY-4.0), 5 = NVIDIA Nemotron 3.5 ASR Streaming
+// Multilingual 0.6B (about 40 languages, Hindi, Japanese, Chinese and Arabic
+// included, with the language detected by the model; FluidAudio's
+// `StreamingNemotronMultilingualAsrManager`, the full-vocabulary 2240 ms
+// build with `encoder_v2`, Core ML build by FluidInference, NVIDIA Open
+// Model License). Nemotron is not one of FluidAudio's `AsrModelVersion`s,
+// so it has its own download, install check and loaded models
+// (`nemotron*` below); it streams the samples through in 2.24 s chunks. Ultra's download is pinned to one
 // Hugging Face commit (`pinnedRevisions`), so a later push to that repo
 // cannot change what this build loads, and after a fresh download its
 // weight files are checked against the SHA-256 that commit lists
@@ -171,6 +178,66 @@ private let defaultIdleUnloadSeconds: UInt64 = 300
 /// below never overflow.
 private let maxIdleUnloadSeconds: UInt64 = 7 * 24 * 60 * 60
 
+/// Model code 5, Nemotron Multilingual (see the header).
+private let nemotronCode: Int32 = 5
+/// The chunk tier: FluidAudio's recommended one and its most accurate on
+/// FLEURS (8.30% average WER against 8.33% at 1120 ms), with `encoder_v2`
+/// so M2 and M3 Neural Engines compile it (FluidAudio issues #1116, #1141).
+private let nemotronChunkMs = 2240
+/// "auto" picks the full-vocabulary build that covers every language, and
+/// the model's own language detection (`default_prompt_id`).
+private let nemotronLanguage = "auto"
+/// Download sizes in MB: the variant folder without its single encoder
+/// (decoder, joint, fused decoder-joint, preprocessor, tokenizer, metadata)
+/// and `encoder_v2.mlmodelc` (Hugging Face listing at the pinned commit).
+private let nemotronVariantMegabytes = 99.0
+private let nemotronEncoderMegabytes = 565.0
+
+/// Where FluidAudio keeps the variant: `Models/nemotron-multilingual/
+/// multilingual/2240ms` (`StreamingNemotronMultilingualAsrManager.downloadVariant`).
+private func nemotronDirectory() -> URL {
+    MLModelConfigurationUtils.defaultModelsDirectory(for: .nemotronMultilingual)
+        .appendingPathComponent(
+            "\(StreamingNemotronMultilingualAsrManager.languageDirectory(for: nemotronLanguage))/\(nemotronChunkMs)ms",
+            isDirectory: true)
+}
+
+/// A compiled model folder is complete: its root `coremldata.bin` is there.
+private func compiledModelPresent(_ directory: URL, _ name: String) -> Bool {
+    FileManager.default.fileExists(
+        atPath: directory.appendingPathComponent(name).appendingPathComponent("coremldata.bin").path)
+}
+
+/// Whether `directory` holds an interrupted download's `*.partial` file.
+private func holdsPartialDownload(_ directory: URL) -> Bool {
+    guard let items = FileManager.default.enumerator(at: directory, includingPropertiesForKeys: nil) else {
+        return false
+    }
+    for case let item as URL in items where item.pathExtension == "partial" {
+        return true
+    }
+    return false
+}
+
+/// Nemotron's files are complete and loadable: metadata and tokenizer, the
+/// `encoder_v2` encoder (an older copy with only the single encoder counts
+/// as missing, so the download adds `encoder_v2` and an M2 or M3 never
+/// falls back to the CPU), a decode path (the fused decoder-joint or the
+/// decoder and joint pair), and no half-downloaded file. Mirrors what
+/// `loadModels(from:)` reads; never downloads.
+private func nemotronInstalled() -> Bool {
+    let directory = nemotronDirectory()
+    let files = FileManager.default
+    guard files.fileExists(atPath: directory.appendingPathComponent(ModelNames.NemotronMultilingualStreaming.metadata).path),
+          files.fileExists(atPath: directory.appendingPathComponent(ModelNames.NemotronMultilingualStreaming.tokenizer).path),
+          compiledModelPresent(directory, ModelNames.NemotronMultilingualStreaming.encoderV2File)
+    else { return false }
+    let decodes = compiledModelPresent(directory, "decoder_joint.mlmodelc")
+        || (compiledModelPresent(directory, ModelNames.NemotronMultilingualStreaming.decoderFile)
+            && compiledModelPresent(directory, ModelNames.NemotronMultilingualStreaming.jointFile))
+    return decodes && !holdsPartialDownload(directory)
+}
+
 private func modelVersion(for code: Int32) -> AsrModelVersion? {
     switch code {
     case 2: return .v2
@@ -186,7 +253,10 @@ private func modelVersion(for code: Int32) -> AsrModelVersion? {
 /// Ultra is new, so it starts pinned. Checked 2026-11-30: the commit of
 /// FluidInference/parakeet-ultra-coreml with the int8 encoder (595 MB).
 private let pinnedRevisions: [String: String] = [
-    "FluidInference/parakeet-ultra-coreml": "95eaa59a39d4394f047a4dc5cce480388a60d1b6"
+    "FluidInference/parakeet-ultra-coreml": "95eaa59a39d4394f047a4dc5cce480388a60d1b6",
+    // Checked 2026-12-10: the commit with `encoder-v2/2240ms`.
+    "FluidInference/Nemotron-3.5-ASR-Streaming-Multilingual-0.6b-CoreML":
+        "a70b9d1c33594f1f4cf3f4eca9b4a0a8f44a9f59",
 ]
 
 /// SHA-256 of the weight files of a pinned model, by model code, from the
@@ -206,22 +276,46 @@ private let pinnedWeights: [Int32: (folder: String, files: [String: String])] = 
             "Preprocessor.mlmodelc/weights/weight.bin":
                 "129b76e3aeafa8afa3ea76d995b964b145fe83700d579f6ff42c4c38fa0968ea",
         ]
-    )
+    ),
+    5: (
+        // The variant folder (`nemotronDirectory`), not the repo folder:
+        // only the 2240 ms variant is Clipy's download.
+        folder: "\(nemotronChunkMs)ms",
+        files: [
+            "encoder_v2.mlmodelc/weights/weight.bin":
+                "2e00be98049a22e095452c020f183d2b23728e145cc814ba031436931b4f2e8f",
+            "decoder.mlmodelc/weights/weight.bin":
+                "dcdeccd4ccf46e2675224f9f030d46c1a89e2bda4abb316e901e1a21f1597f8f",
+            "joint.mlmodelc/weights/weight.bin":
+                "c0ef0a3a6598f962d2aad598dc6850e4428874033419817121e11f1fff4a9cfe",
+            "decoder_joint.mlmodelc/weights/weight.bin":
+                "01f21eb747fbc53bd0ed7efebea1bf0aa655ebf2816f21d0bb6554c9b7fcfc0b",
+        ]
+    ),
 ]
 
 /// Checks a freshly downloaded pinned model's weights against
 /// `pinnedWeights`. On a mismatch or a missing file it deletes that model's
 /// own folder (only when the folder has the expected name) and throws, so
 /// nothing unverified is ever loaded. Models without pins pass.
-private func verifyPinned(_ code: Int32, in directory: URL) throws {
+///
+/// `only` limits the check to the files this download fetched, and `part`
+/// names the one subfolder to delete instead of the whole model folder:
+/// Nemotron can fetch `encoder_v2` into a variant another app downloaded,
+/// and that app's files are not ours to judge or delete.
+private func verifyPinned(
+    _ code: Int32, in directory: URL, only: String? = nil, part: String? = nil
+) throws {
     guard let pins = pinnedWeights[code] else { return }
     func fail() -> Failure {
         if directory.lastPathComponent == pins.folder {
-            try? FileManager.default.removeItem(at: directory)
+            let target = part.map { directory.appendingPathComponent($0) } ?? directory
+            try? FileManager.default.removeItem(at: target)
         }
         return Failure(message: "The downloaded model did not match its checksum and was removed. Try again.")
     }
-    for (path, expected) in pins.files.sorted(by: { $0.key < $1.key }) {
+    let checked = pins.files.filter { only == nil || $0.key.hasPrefix(only!) }
+    for (path, expected) in checked.sorted(by: { $0.key < $1.key }) {
         try Task.checkCancellation()
         guard let handle = try? FileHandle(forReadingFrom: directory.appendingPathComponent(path)) else {
             throw fail()
@@ -430,6 +524,12 @@ private actor EngineCache {
     /// without these a transcription arriving during a prewarm would start a
     /// second load of the same files.
     private var loading: (version: AsrModelVersion, task: Task<AsrManager, Error>)?
+    /// Nemotron's compiled models, loaded once. Each transcription makes its
+    /// own manager from them (`loadFromShared`), because a manager holds one
+    /// stream's audio and decoder state: a dictation and a recording never
+    /// share one.
+    private var nemotron: SharedNemotronMultilingualModels?
+    private var nemotronLoading: Task<SharedNemotronMultilingualModels, Error>?
     private var building: (key: String, task: Task<VocabularyBoostingSession, Error>)?
     /// Bumped by every unload. A load that finishes after an unload is
     /// returned to its caller but not kept, so Remove model or the idle
@@ -458,7 +558,7 @@ private actor EngineCache {
     /// Critical memory pressure: drops what is loaded unless a load or a
     /// transcription is running. The next dictation loads it again.
     func releaseForMemoryPressure() async {
-        guard busy == 0, loading == nil, building == nil else { return }
+        guard busy == 0, loading == nil, building == nil, nemotronLoading == nil else { return }
         await unload(ifStill: generation)
     }
 
@@ -530,6 +630,29 @@ private actor EngineCache {
         return loaded
     }
 
+    /// Nemotron's compiled models, loading them on first use. A load in
+    /// flight is shared, like `loadedManager`.
+    func nemotronModels() async throws -> SharedNemotronMultilingualModels {
+        generation += 1
+        if let nemotron { return nemotron }
+        if let nemotronLoading { return try await nemotronLoading.value }
+        guard nemotronInstalled() else {
+            throw Failure(message: "The Nemotron model is not downloaded. Download it in Settings → Transcription.")
+        }
+        let startedEpoch = epoch
+        let directory = nemotronDirectory()
+        let task = Task { () throws -> SharedNemotronMultilingualModels in
+            try await StreamingNemotronMultilingualAsrManager.preloadShared(from: directory)
+        }
+        nemotronLoading = task
+        defer { if nemotronLoading == task { nemotronLoading = nil } }
+        let loaded = try await task.value
+        if epoch == startedEpoch, nemotron == nil {
+            nemotron = loaded
+        }
+        return loaded
+    }
+
     func scheduleUnload() {
         guard let seconds = idleUnloadSeconds else { return }
         let scheduled = generation
@@ -548,6 +671,8 @@ private actor EngineCache {
         session = nil
         sessionKey = ""
         spotter = nil
+        nemotronLoading = nil
+        nemotron = nil
         if let current { await current.cleanup() }
         current = nil
         loadedVersion = nil
@@ -560,6 +685,7 @@ private actor EngineCache {
         session = nil
         sessionKey = ""
         spotter = nil
+        nemotron = nil
         guard let current else { return }
         await current.cleanup()
         self.current = nil
@@ -582,16 +708,18 @@ public func clipy_pk_free(_ value: UnsafeMutablePointer<CChar>?) {
 @_cdecl("clipy_pk_installed")
 public func clipy_pk_installed(_ code: Int32) -> Int32 {
     _ = pinRevisions
+    if code == nemotronCode { return nemotronInstalled() ? 1 : 0 }
     guard let version = modelVersion(for: code) else { return 0 }
     let directory = AsrModels.defaultCacheDirectory(for: version)
     return AsrModels.modelsExist(at: directory, version: version) ? 1 : 0
 }
 
-/// 1 when this library knows model `code` (2, 3 and, since Ultra, 4).
-/// Optional: Rust treats a library without it as knowing 2 and 3 only.
+/// 1 when this library knows model `code` (2, 3 and, since Ultra, 4; since
+/// Nemotron, 5). Optional: Rust treats a library without it as knowing 2
+/// and 3 only.
 @_cdecl("clipy_pk_supports")
 public func clipy_pk_supports(_ code: Int32) -> Int32 {
-    modelVersion(for: code) == nil ? 0 : 1
+    code == nemotronCode || modelVersion(for: code) != nil ? 1 : 0
 }
 
 /// 1 when the keyword spotter for vocabulary boosting is complete on disk.
@@ -615,8 +743,71 @@ public func clipy_pk_download(
     _ cancelled: CancelledCallback?
 ) -> UnsafeMutablePointer<CChar>? {
     _ = pinRevisions
-    guard let version = modelVersion(for: code) else { return copyOut("Unknown Parakeet model.") }
     let callbacks = Callbacks(context: context, progress: progress, cancelled: cancelled)
+    return fromRegistries(callbacks, complete: {
+        code == nemotronCode || !boostsDictionary(code) || boostFilesPresent()
+    }) {
+        code == nemotronCode ? downloadNemotron(callbacks) : downloadParakeet(code, callbacks)
+    }
+}
+
+/// Where downloads go first: Clipy's CDN copy of the Hugging Face
+/// repositories (`clipy_pk_set_registry`), or nil for Hugging Face itself.
+private final class RegistryChoice: @unchecked Sendable {
+    private let lock = NSLock()
+    private var url: String?
+
+    func set(_ value: String?) {
+        lock.lock(); url = value; lock.unlock()
+    }
+
+    func get() -> String? {
+        lock.lock(); defer { lock.unlock() }
+        return url
+    }
+}
+
+private let mirrorRegistry = RegistryChoice()
+private let huggingFace = "https://huggingface.co"
+
+/// Sets the host downloads try first (laid out like Hugging Face, as Clipy's
+/// CDN copy is); NULL or anything but https goes back to Hugging Face only.
+/// Optional: Rust skips it on a library without it.
+@_cdecl("clipy_pk_set_registry")
+public func clipy_pk_set_registry(_ url: UnsafePointer<CChar>?) {
+    let text = url.map { String(cString: $0) }
+    mirrorRegistry.set(text.flatMap { $0.hasPrefix("https://") ? $0 : nil })
+}
+
+/// Runs `attempt` against the mirror, then against Hugging Face when the
+/// mirror failed or left the download incomplete (`complete`: the English
+/// model's spotter, whose failure `attempt` does not report). Files already
+/// on disk are skipped, so the second attempt fetches only what is missing.
+/// Every file is still checked the same way whichever host it came from.
+private func fromRegistries(
+    _ callbacks: Callbacks,
+    complete: () -> Bool,
+    _ attempt: () -> UnsafeMutablePointer<CChar>?
+) -> UnsafeMutablePointer<CChar>? {
+    guard let mirror = mirrorRegistry.get() else {
+        ModelRegistry.baseURL = huggingFace
+        return attempt()
+    }
+    ModelRegistry.baseURL = mirror
+    let first = attempt()
+    if let error = first {
+        if String(cString: error) == "cancelled" || callbacks.isCancelled { return first }
+        free(error)
+    } else if complete() {
+        return nil
+    }
+    if callbacks.isCancelled { return copyOut("cancelled") }
+    ModelRegistry.baseURL = huggingFace
+    return attempt()
+}
+
+private func downloadParakeet(_ code: Int32, _ callbacks: Callbacks) -> UnsafeMutablePointer<CChar>? {
+    guard let version = modelVersion(for: code) else { return copyOut("Unknown Parakeet model.") }
     // One `loadModels` call per model file (`AsrModels.download`).
     let smoother = ProgressSmoother(downloadCeiling: 0.5, compileSteps: version.hasFusedEncoder ? 3 : 4)
     let spotterSmoother = ProgressSmoother(downloadCeiling: 0.25, compileSteps: nil)
@@ -668,6 +859,90 @@ public func clipy_pk_download(
     switch result {
     case .success: return nil
     case .failure(let error): return copyOut(describe(error))
+    }
+}
+
+/// Downloads Nemotron's 2240 ms variant and `encoder_v2`, checks the
+/// weights against the pinned commit, then loads it once so Core ML
+/// compiles it for the Neural Engine now rather than on the first take.
+///
+/// Progress: `downloadVariant` reports the variant folder (~99 MB) over
+/// 0...0.5 and `encoder_v2` (~565 MB) over 0.5...1 when it fetches both,
+/// and either one alone over 0...1. Those halves are weighed by size here,
+/// so the bar follows the bytes, which fill 90% of it; the compile fills
+/// the rest.
+private func downloadNemotron(_ callbacks: Callbacks) -> UnsafeMutablePointer<CChar>? {
+    let directory = nemotronDirectory()
+    let files = FileManager.default
+    let variantPresent = files.fileExists(
+        atPath: directory.appendingPathComponent(ModelNames.NemotronMultilingualStreaming.metadata).path)
+    let encoderPresent = compiledModelPresent(directory, ModelNames.NemotronMultilingualStreaming.encoderV2File)
+    let wasInstalled = nemotronInstalled()
+    let total = nemotronVariantMegabytes + nemotronEncoderMegabytes
+    let variantShare = nemotronVariantMegabytes / total
+    let reported = ProgressFloor()
+    let background = qos_class_self().rawValue <= QOS_CLASS_UTILITY.rawValue
+    let result: Result<Void, Error> = runBlocking(callbacks, priority: background ? .utility : nil) { waiter in
+        let send = { (fraction: Double) in
+            let value = reported.raise(to: min(fraction, 0.99))
+            waiter.ifOpen { callbacks.progress?(callbacks.context, value) }
+        }
+        let downloaded = try await StreamingNemotronMultilingualAsrManager.downloadVariant(
+            languageCode: nemotronLanguage,
+            chunkMs: nemotronChunkMs,
+            progressHandler: { report in
+                let raw = min(max(report.fractionCompleted, 0), 1)
+                let bytes: Double
+                switch (variantPresent, encoderPresent) {
+                case (false, false):
+                    bytes = raw <= 0.5
+                        ? variantShare * (raw / 0.5)
+                        : variantShare + (1 - variantShare) * ((raw - 0.5) / 0.5)
+                case (true, false):
+                    bytes = variantShare + (1 - variantShare) * raw
+                case (false, true):
+                    bytes = variantShare * raw
+                case (true, true):
+                    bytes = 1
+                }
+                send(0.9 * bytes)
+            }
+        )
+        guard nemotronInstalled() else {
+            throw Failure(message: "The Nemotron download finished incomplete. Try again.")
+        }
+        // Only what this call downloaded: files already on disk may be
+        // another FluidAudio app's, which are not ours to judge or delete.
+        if !wasInstalled {
+            if !variantPresent {
+                try verifyPinned(nemotronCode, in: downloaded)
+            } else if !encoderPresent {
+                let encoder = ModelNames.NemotronMultilingualStreaming.encoderV2File
+                try verifyPinned(nemotronCode, in: downloaded, only: encoder, part: encoder)
+            }
+        }
+        try Task.checkCancellation()
+        send(0.9)
+        // Compiles for the Neural Engine and keeps the models loaded for the
+        // first take, unloaded later like any other.
+        _ = try await EngineCache.shared.nemotronModels()
+        await EngineCache.shared.scheduleUnload()
+    }
+    switch result {
+    case .success: return nil
+    case .failure(let error): return copyOut(describe(error))
+    }
+}
+
+/// The highest progress sent so far, so the bar never moves backwards.
+private final class ProgressFloor: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = 0.0
+
+    func raise(to fraction: Double) -> Double {
+        lock.lock(); defer { lock.unlock() }
+        value = max(value, fraction)
+        return value
     }
 }
 
@@ -728,6 +1003,13 @@ private final class MemoryPressureWatch: @unchecked Sendable {
 /// those loads. Optional for Rust: an older library without it still works.
 @_cdecl("clipy_pk_prewarm")
 public func clipy_pk_prewarm(_ code: Int32, _ termsJson: UnsafePointer<CChar>?) {
+    if code == nemotronCode {
+        Task.detached(priority: .userInitiated) {
+            _ = try? await EngineCache.shared.nemotronModels()
+            await EngineCache.shared.scheduleUnload()
+        }
+        return
+    }
     guard let version = modelVersion(for: code) else { return }
     // Copied before returning to the caller.
     let boost: (terms: [CustomVocabularyTerm], key: String) =
@@ -754,6 +1036,11 @@ public func clipy_pk_transcribe(
     _ context: UnsafeMutableRawPointer?,
     _ cancelled: CancelledCallback?
 ) -> UnsafeMutablePointer<CChar>? {
+    if code == nemotronCode {
+        guard let samples, count > 0 else { return jsonOut(["error": "No audio to transcribe."]) }
+        let audio = Array(UnsafeBufferPointer(start: samples, count: count))
+        return transcribeNemotron(audio, Callbacks(context: context, progress: nil, cancelled: cancelled))
+    }
     guard let version = modelVersion(for: code) else { return jsonOut(["error": "Unknown Parakeet model."]) }
     guard let samples, count > 0 else { return jsonOut(["error": "No audio to transcribe."]) }
     guard count >= ASRConstants.minimumRequiredSamples(forSampleRate: ASRConstants.sampleRate) else {
@@ -805,6 +1092,131 @@ public func clipy_pk_transcribe(
             "processingMs": max(0, Int((transcription.processingTime * 1000).rounded())),
             "boosted": boosted,
         ]
+    }
+    switch result {
+    case .success(let object): return jsonOut(object)
+    case .failure(let error): return jsonOut(["error": describe(error)])
+    }
+}
+
+/// Trailing silence fed before `finish()`, so the last word is decoded with
+/// some audio after it, as it would be if the speaker had kept quiet.
+private let nemotronTailSeconds = 1.0
+
+/// Where Nemotron's input is cut so each piece detects its language afresh.
+/// In one stream the model keeps the language it detected first: on
+/// FLEURS Hindi clips followed by English ones (2026-12-10), it dropped most
+/// of the English (36% word error rate). Cut at pauses it kept both (12%).
+/// A pause is at least `quietMs` of 30 ms frames 40 dB under the loud ones;
+/// pieces are at least `minSeconds` (a cut sooner waits for the next pause)
+/// and at most `maxSeconds` (cut hard). Returns sample ranges, in order,
+/// covering the audio.
+func nemotronPieces(
+    _ audio: [Float], sampleRate: Int = 16_000, quietMs: Int = 300, minSeconds: Double = 2,
+    maxSeconds: Double = 30
+) -> [Range<Int>] {
+    let frame = sampleRate * 30 / 1000
+    let frames = audio.count / frame
+    guard frames > 0 else { return audio.isEmpty ? [] : [0..<audio.count] }
+    var levels = [Float](repeating: 0, count: frames)
+    for index in 0..<frames {
+        var sum: Float = 0
+        for sample in audio[(index * frame)..<((index + 1) * frame)] { sum += sample * sample }
+        levels[index] = (sum / Float(frame)).squareRoot()
+    }
+    let loud = levels.sorted()[min(frames - 1, frames * 95 / 100)]
+    let quietLevel = loud * 0.01
+    let need = max(1, quietMs / 30)
+    var cuts = [0]
+    var runStart: Int? = nil
+    for index in 0...frames {
+        let quiet = index < frames && levels[index] < quietLevel
+        if quiet {
+            if runStart == nil { runStart = index }
+        } else if let start = runStart {
+            if index - start >= need {
+                let middle = (start + index) / 2 * frame
+                if Double(middle - cuts[cuts.count - 1]) / Double(sampleRate) >= minSeconds {
+                    cuts.append(middle)
+                }
+            }
+            runStart = nil
+        }
+    }
+    if cuts[cuts.count - 1] != audio.count { cuts.append(audio.count) }
+    let longest = Int(maxSeconds * Double(sampleRate))
+    var pieces: [Range<Int>] = []
+    for index in 0..<(cuts.count - 1) {
+        var from = cuts[index]
+        let to = cuts[index + 1]
+        while to - from > longest {
+            pieces.append(from..<(from + longest))
+            from += longest
+        }
+        if to > from { pieces.append(from..<to) }
+    }
+    return pieces
+}
+
+/// Transcribes with Nemotron Multilingual: one manager on the shared models,
+/// the language left to the model ("auto"), the audio cut at pauses
+/// (`nemotronPieces`) and each piece decoded from a reset state, so a
+/// speaker who switches language is followed. Same reply as Parakeet's,
+/// plus `language`, the model's tag (`hi-IN`, `en-US`) for most of the
+/// speech, when it emitted one.
+private func transcribeNemotron(_ audio: [Float], _ callbacks: Callbacks) -> UnsafeMutablePointer<CChar>? {
+    let result: Result<[String: Any], Error> = runBlocking(callbacks) { _ in
+        await EngineCache.shared.enter()
+        defer { Task { await EngineCache.shared.leave() } }
+        let shared = try await EngineCache.shared.nemotronModels()
+        defer { Task { await EngineCache.shared.scheduleUnload() } }
+        try Task.checkCancellation()
+        let started = Date()
+        let rate = Double(ASRConstants.sampleRate)
+        let manager = StreamingNemotronMultilingualAsrManager(configuration: shared.mlConfiguration)
+        try await manager.loadFromShared(shared)
+        let tail = [Float](repeating: 0, count: Int(rate * nemotronTailSeconds))
+        var words: [[String: Any]] = []
+        var texts: [String] = []
+        var spoken: [String: Double] = [:]
+        for (index, piece) in nemotronPieces(audio).enumerated() {
+            try Task.checkCancellation()
+            if index > 0 { await manager.reset() }
+            await manager.setLanguage(nemotronLanguage)
+            _ = try await manager.process(samples: Array(audio[piece]))
+            _ = try await manager.process(samples: tail)
+            let (text, timings) = try await manager.finishWithTokenTimings()
+            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
+            texts.append(trimmed)
+            let offset = Double(piece.lowerBound) / rate
+            let end = Double(piece.upperBound) / rate
+            if let language = await manager.lastDecodeStats().detectedLanguage, !language.isEmpty {
+                spoken[language, default: 0] += end - offset
+            }
+            for word in buildWordTimings(from: timings) {
+                // The tail is silence; nothing is timed past the piece.
+                let wordEnd = min(offset + word.endTime, end)
+                let wordStart = min(offset + word.startTime, wordEnd)
+                words.append([
+                    "t": word.word,
+                    "s": max(0, Int((wordStart * 1000).rounded())),
+                    "e": max(0, Int((wordEnd * 1000).rounded())),
+                ])
+            }
+        }
+        await manager.cleanup()
+        var reply: [String: Any] = [
+            "words": words,
+            "text": texts.joined(separator: " "),
+            "durationMs": max(0, Int((Double(audio.count) / rate * 1000).rounded())),
+            "processingMs": max(0, Int((Date().timeIntervalSince(started) * 1000).rounded())),
+            "boosted": 0,
+        ]
+        if let language = spoken.max(by: { $0.value < $1.value })?.key {
+            reply["language"] = language
+        }
+        return reply
     }
     switch result {
     case .success(let object): return jsonOut(object)

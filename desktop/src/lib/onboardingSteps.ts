@@ -7,6 +7,7 @@ export type StepId =
   | "accessibility"
   | "media"
   | "session"
+  | "recordings"
   | "transcription"
   | "dictation"
   | "find"
@@ -31,6 +32,11 @@ export type StepId =
  * desktop shows its own "share your screen" dialog when a take starts. Talk
  * is opt in on Linux (Settings), so there is no Dictation step either.
  *
+ * Every platform and edition gets "recordings" after the device steps:
+ * which drive recordings are saved to (a full system drive used to stop
+ * every take with no way out). With one drive it still shows, with
+ * "Choose another folder".
+ *
  * A webview we do not ship on gets the Windows steps: nothing there asks for
  * macOS grants it could never give.
  */
@@ -39,13 +45,13 @@ export function onboardingSteps(platform: HostPlatform, localEdition: boolean): 
   switch (platform) {
     case "macos":
       return localEdition
-        ? ["welcome", "screen", "accessibility", "media", "find", "done"]
-        : ["welcome", "signin", "screen", "accessibility", "media", "transcription", "dictation", "find", "done"];
+        ? ["welcome", "screen", "accessibility", "media", "recordings", "find", "done"]
+        : ["welcome", "signin", "screen", "accessibility", "media", "recordings", "transcription", "dictation", "find", "done"];
     case "linux":
-      return ["welcome", ...signIn, "session", "find", "done"];
+      return ["welcome", ...signIn, "session", "recordings", "find", "done"];
     default:
       return localEdition
-        ? ["welcome", "media", "find", "done"]
-        : ["welcome", "signin", "media", "dictation", "find", "done"];
+        ? ["welcome", "media", "recordings", "find", "done"]
+        : ["welcome", "signin", "media", "recordings", "dictation", "find", "done"];
   }
 }

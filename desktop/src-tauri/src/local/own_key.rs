@@ -187,6 +187,14 @@ const SIGNED_OUT_GAP: &str = "0 ms: Sign in to Clipy to use Clipy transcription.
 /// recipient; if it fails nothing is sent.
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 #[allow(clippy::too_many_arguments)]
+/// How long a recording waits before asking Clipy cloud again after a
+/// transient failure: three more tries over about 20 s.
+const CLIPY_RETRY_WAITS: [std::time::Duration; 3] = [
+    std::time::Duration::from_secs(2),
+    std::time::Duration::from_secs(5),
+    std::time::Duration::from_secs(15),
+];
+
 pub(crate) fn transcribe<R: Runtime>(
     app: &AppHandle<R>,
     dir: &std::path::Path,
@@ -286,7 +294,18 @@ pub(crate) fn transcribe<R: Runtime>(
                 std::thread::sleep(Duration::from_millis(200));
             }
         });
-        let result = clipy_local_stt::transcribe_with_provider(&pcm, &config, &token);
+        // Clipy cloud is asked again after a dropped connection, a timeout
+        // or a server error, before the take fails with Retry.
+        let waits: &[Duration] = if is_clipy(&recipient) { &CLIPY_RETRY_WAITS } else { &[] };
+        let result = clipy_local_stt::transcribe_with_provider_retrying(&pcm, &config, &token, waits, |attempt, error| {
+            tracing::warn!(attempt, "cloud transcription failed, trying again: {error}");
+            let _ = status(
+                app,
+                dir,
+                "transcribing",
+                &format!("Clipy did not answer, trying again ({attempt} of {})", waits.len() + 1),
+            );
+        });
         finished.store(true, Ordering::SeqCst);
         result
     });

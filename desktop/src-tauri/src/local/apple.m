@@ -103,7 +103,9 @@ static NSDictionary *Run(NSDictionary *input, NSError **error) {
         if (!recognizer.supportsOnDeviceRecognition) {
             *error = LocalError(@"Apple on-device transcription is unavailable for this Mac or system language. No audio will be sent to Apple. Enable Dictation for your language in System Settings and try again."); return nil;
         }
-        if ([input[@"authorize"] boolValue]) {
+        // Ask only when the user has not answered yet: asking again once it is
+        // granted is a round trip to the privacy daemon on every take start.
+        if ([input[@"authorize"] boolValue] && [SFSpeechRecognizer authorizationStatus] == SFSpeechRecognizerAuthorizationStatusNotDetermined) {
             dispatch_semaphore_t done = dispatch_semaphore_create(0);
             [SFSpeechRecognizer requestAuthorization:^(SFSpeechRecognizerAuthorizationStatus status) { (void)status; dispatch_semaphore_signal(done); }];
             if (dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 120 * NSEC_PER_SEC))) {

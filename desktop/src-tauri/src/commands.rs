@@ -1378,12 +1378,14 @@ fn recoverable_recording_path(
     recording_id: &str,
 ) -> Result<std::path::PathBuf, String> {
     validate_recording_id(recording_id)?;
-    let mut dir = app
-        .path()
-        .app_data_dir()
-        .map_err(|err| format!("resolve app data dir: {err}"))?;
-    dir.push("recordings");
-    Ok(dir.join(format!("{recording_id}.mp4")))
+    let name = format!("{recording_id}.mp4");
+    let roots = crate::recordings_location::cloud_roots(app);
+    roots
+        .iter()
+        .map(|dir| dir.join(&name))
+        .find(|path| path.is_file())
+        .or_else(|| roots.first().map(|dir| dir.join(&name)))
+        .ok_or_else(|| "recordings directory missing".to_string())
 }
 
 #[derive(Clone, Debug, serde::Serialize)]
@@ -4574,6 +4576,16 @@ impl StartRecordingError {
             // the user ("Update Windows…"), so show that alone.
             None => match crate::capture::failure::of(err) {
                 Some(failure) => Self::message(crate::i18n::localize_message(failure.message())),
+                None if err
+                    .chain()
+                    .any(|cause| cause.is::<crate::recording::DiskSpaceRefusal>()) =>
+                {
+                    // The recorder offers another drive for this one.
+                    Self {
+                        code: Some("disk_space".to_string()),
+                        ..Self::message(format!("{err:#}"))
+                    }
+                }
                 // Otherwise keep the full context chain. These are local
                 // failures ("open ffmpeg MP4 encoder: …") where the
                 // breadcrumbs are the only diagnostic the user can forward.

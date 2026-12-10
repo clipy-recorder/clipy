@@ -252,18 +252,29 @@ pub(crate) mod ahead {
 
         /// Waits for the pieces already handed over, transcribes the rest,
         /// and joins them onto one timeline. Blocking.
-        pub(crate) fn finish(mut self, pcm: &[f32]) -> Result<Transcript, String> {
+        pub(crate) fn finish(self, pcm: &[f32]) -> Result<Transcript, String> {
+            self.finish_or_stop(pcm, &AtomicBool::new(false))
+        }
+
+        /// `finish`, given up as soon as `stop` is set: the piece in progress
+        /// and the tail see it, and no further piece starts.
+        pub(crate) fn finish_or_stop(mut self, pcm: &[f32], stop: &AtomicBool) -> Result<Transcript, String> {
             drop(self.jobs.take());
-            let mut parts = self
-                .join
-                .take()
-                .and_then(|join| join.join().ok())
-                .ok_or("the dictation transcriber stopped")?;
+            let join = self.join.take().ok_or("the dictation transcriber stopped")?;
+            while !join.is_finished() {
+                if stop.load(Ordering::SeqCst) {
+                    self.cancel.store(true, Ordering::SeqCst);
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            let mut parts = join.join().map_err(|_| "the dictation transcriber stopped")?;
+            if stop.load(Ordering::SeqCst) {
+                return Err("transcription cancelled".into());
+            }
             let pieces = parts.len();
             let handed = self.handed.min(pcm.len());
             if pcm.len() - handed >= MIN_TAIL {
-                let never = AtomicBool::new(false);
-                let tail = transcription_models::transcribe(self.model, &pcm[handed..], &never, &self.words);
+                let tail = transcription_models::transcribe(self.model, &pcm[handed..], stop, &self.words);
                 parts.push((handed, tail));
             }
             tracing::info!(
@@ -834,14 +845,14 @@ mod mac {
     use tokio::sync::mpsc::error::TryRecvError;
 
     /// Audio kept for a downloaded model: `talk::MAX_TAKE` plus a margin.
-    const MAX_PCM_SECONDS: u64 = 310;
+    const MAX_PCM_SECONDS: u64 = crate::talk::MAX_TAKE.as_secs() + 10;
 
     /// A running dictation capture. Dropping it without `stop` or `abort`
     /// leaves the thread to stop the microphone and exit on its own; always
     /// end it.
     pub(crate) struct Capture {
         flags: Arc<Flags>,
-        join: Option<JoinHandle<Vec<f32>>>,
+        join: Option<JoinHandle<(Vec<f32>, Option<super::ahead::Ahead>)>>,
         /// The Clipy cloud stream this capture feeds, when one was opened.
         stream: Option<crate::cloud_stream::Stream>,
     }
@@ -858,6 +869,9 @@ mod mac {
         discard: AtomicBool,
         /// Finish and return the 16 kHz copy.
         done: AtomicBool,
+        /// The microphone is closed: nothing played from now on (the Stop
+        /// cue) can reach the 16 kHz copy or the live session.
+        mic_stopped: AtomicBool,
     }
 
     /// Opens the microphone (blocking, up to the supervisor's 5 s) and starts
@@ -865,10 +879,13 @@ mod mac {
     /// dictation Speech Recognition may not be authorized, and both engines
     /// refuse to open until it is. The thread holds the batches back
     /// (`Backlog`) until `recognize`, then starts the session and feeds them
-    /// in order. The 16 kHz copy for a downloaded model is kept either way.
+    /// in order. The 16 kHz copy for a downloaded model is kept either way,
+    /// and `ahead`, when given, transcribes it with that model at each pause
+    /// while the key is held, as on Windows.
     pub(crate) fn start(
         app: &AppHandle,
         device_id: Option<String>,
+        ahead: Option<super::ahead::Ahead>,
         stream: Option<(crate::cloud_stream::Feed, crate::cloud_stream::Stream)>,
     ) -> anyhow::Result<Capture> {
         let mut stream = stream;
@@ -895,7 +912,7 @@ mod mac {
         };
         let join = std::thread::Builder::new()
             .name("clipy-dictation".into())
-            .spawn(move || pump(thread_app, mic, rx, thread_flags, feed))?;
+            .spawn(move || pump(thread_app, mic, rx, thread_flags, ahead, feed))?;
         Ok(Capture {
             flags,
             join: Some(join),
@@ -909,6 +926,12 @@ mod mac {
         /// nothing said after this reaches the paste. Never blocks.
         pub(crate) fn release(&self) {
             self.flags.released.store(true, Ordering::SeqCst);
+        }
+
+        /// True once the capture thread has closed the microphone (after
+        /// `release`). Never blocks.
+        pub(crate) fn mic_stopped(&self) -> bool {
+            self.flags.mic_stopped.load(Ordering::SeqCst)
         }
 
         /// The checks passed: start live recognition and feed it what was
@@ -930,8 +953,9 @@ mod mac {
         }
 
         /// Stops the microphone, hands the last audio to the live session and
-        /// returns the 16 kHz copy. Blocking.
-        pub(crate) fn stop(mut self) -> Vec<f32> {
+        /// returns the 16 kHz copy, with the transcriber that worked through
+        /// it during the hold. Blocking.
+        pub(crate) fn stop(mut self) -> (Vec<f32>, Option<super::ahead::Ahead>) {
             self.flags.released.store(true, Ordering::SeqCst);
             self.flags.done.store(true, Ordering::SeqCst);
             self.join
@@ -981,6 +1005,8 @@ mod mac {
         /// sent. Dropped with the pump, which finalizes the stream.
         feed: Option<crate::cloud_stream::Feed>,
         fed: usize,
+        /// The downloaded model working through `pcm` at each pause.
+        ahead: Option<super::ahead::Ahead>,
     }
 
     impl Pump {
@@ -988,6 +1014,9 @@ mod mac {
             self.chunks += 1;
             let mono = downmix(samples, channels);
             self.pcm.push(&mono, rate);
+            if let Some(ahead) = self.ahead.as_mut() {
+                ahead.offer(self.pcm.samples());
+            }
             if let Some(feed) = &self.feed {
                 let heard = self.pcm.samples();
                 feed.send(&heard[self.fed.min(heard.len())..]);
@@ -1055,8 +1084,9 @@ mod mac {
         mic: MicSupervisor,
         mut rx: tokio::sync::mpsc::Receiver<crate::capture::audio::AudioPcmF32>,
         flags: Arc<Flags>,
+        ahead: Option<super::ahead::Ahead>,
         feed: Option<crate::cloud_stream::Feed>,
-    ) -> Vec<f32> {
+    ) -> (Vec<f32>, Option<super::ahead::Ahead>) {
         let mut pump = Pump {
             app,
             flags: flags.clone(),
@@ -1070,6 +1100,7 @@ mod mac {
             chunks: 0,
             feed,
             fed: 0,
+            ahead,
         };
         let mut mic = Some(mic);
         let mut mic_gone = false;
@@ -1083,6 +1114,8 @@ mod mac {
                         tracing::warn!("dictation microphone stop failed: {error:#}");
                     }
                 }
+                // What is drained below was captured before the stop.
+                flags.mic_stopped.store(true, Ordering::SeqCst);
                 while let Ok(chunk) = rx.try_recv() {
                     pump.chunk(&chunk.samples, chunk.sample_rate, chunk.channels, false);
                 }
@@ -1119,7 +1152,7 @@ mod mac {
             truncated,
             "dictation capture stopped"
         );
-        pcm
+        (pcm, pump.ahead.take())
     }
 
 }
@@ -1152,7 +1185,7 @@ mod win {
     use tokio::sync::mpsc::error::TryRecvError;
 
     /// Audio kept for the model: `talk::MAX_TAKE` plus a margin.
-    const MAX_PCM_SECONDS: u64 = 310;
+    const MAX_PCM_SECONDS: u64 = crate::talk::MAX_TAKE.as_secs() + 10;
 
     /// A running dictation capture. Always end it with `stop` or `abort`;
     /// dropping it tells the thread to stop the microphone and exit.
@@ -1179,6 +1212,9 @@ mod win {
         discard: AtomicBool,
         /// Finish and return the 16 kHz copy.
         done: AtomicBool,
+        /// The microphone is closed: nothing played from now on (the Stop
+        /// cue) can reach the 16 kHz copy.
+        mic_stopped: AtomicBool,
     }
 
     /// Opens the microphone and starts the capture thread. Call it off the
@@ -1233,6 +1269,12 @@ mod win {
         /// Never blocks.
         pub(crate) fn release(&self) {
             self.flags.released.store(true, Ordering::SeqCst);
+        }
+
+        /// True once the capture thread has closed the microphone (after
+        /// `release`). Never blocks.
+        pub(crate) fn mic_stopped(&self) -> bool {
+            self.flags.mic_stopped.load(Ordering::SeqCst)
         }
 
         /// Nothing to start on Windows: there is no live recognizer. Kept so
@@ -1338,6 +1380,8 @@ mod win {
                         tracing::warn!("dictation microphone stop failed: {error:#}");
                     }
                 }
+                // What is drained below was captured before the stop.
+                flags.mic_stopped.store(true, Ordering::SeqCst);
                 while let Ok(chunk) = rx.try_recv() {
                     take(&chunk.samples, chunk.sample_rate, chunk.channels, false, feed.as_ref());
                 }

@@ -3,6 +3,7 @@ import { open } from "@tauri-apps/plugin-shell";
 import { useTranslations } from "use-intl";
 import { ClipyMark, ClipyWordmark } from "../components/ClipyWordmark";
 import { Switch } from "../components/recorder/ui";
+import { RecordingsDriveChooser, formatSpace, useRecordingsLocation } from "../components/RecordingsLocation";
 import {
   beginSignIn,
   checkDesktopPermissions,
@@ -24,6 +25,7 @@ import {
   setTranscriptionDictionaryLearning,
   startModelAutoDownload,
   getModelAutoDownload,
+  getClipyTranscription,
   declineModelAutoDownload,
   downloadTranscriptionModel,
   cancelTranscriptionModelDownload,
@@ -446,6 +448,7 @@ export default function Onboarding() {
               />
             )}
             {step === "session" && <SessionStep onBack={back} onNext={next} />}
+            {step === "recordings" && <RecordingsStep onBack={back} onNext={next} />}
             {step === "transcription" && <TranscriptionStep onBack={back} onNext={next} />}
             {step === "dictation" && <DictationStep onBack={back} onNext={next} />}
             {step === "find" && <FindStep onBack={back} onNext={next} />}
@@ -1094,14 +1097,23 @@ function TranscriptionStep({ onBack, onNext }: { onBack: () => void; onNext: () 
   const [status, setStatus] = useState<ModelAutoDownloadDto | null>(null);
   const [fraction, setFraction] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // Whether Clipy cloud transcribes meanwhile: someone starting out uses it
+  // until the model is in (`local::settings::clipy_transcription_on`).
+  const [cloud, setCloud] = useState(false);
   const refresh = useCallback(() => {
     getModelAutoDownload()
       .then(setStatus)
+      .catch(() => {});
+    getClipyTranscription()
+      .then((clipy) => setCloud(clipy.supported && clipy.on))
       .catch(() => {});
   }, []);
   useEffect(() => {
     let disposed = false;
     const offs: Array<() => void> = [];
+    getClipyTranscription()
+      .then((clipy) => !disposed && setCloud(clipy.supported && clipy.on))
+      .catch(() => {});
     startModelAutoDownload()
       .then((s) => !disposed && setStatus(s))
       .catch((err) => !disposed && setError(String(err)));
@@ -1130,7 +1142,10 @@ function TranscriptionStep({ onBack, onNext }: { onBack: () => void; onNext: () 
   const decline = (useApple: boolean) => {
     setError(null);
     declineModelAutoDownload(useApple)
-      .then(setStatus)
+      .then((s) => {
+        setStatus(s);
+        refresh();
+      })
       .catch((err) => setError(String(err)));
   };
   const downloadNow = (model: string) => {
@@ -1248,10 +1263,19 @@ function TranscriptionStep({ onBack, onNext }: { onBack: () => void; onNext: () 
               <div className="h-full rounded-full bg-flash-500 transition-[width] duration-300" style={{ width: `${Math.max(2, percent)}%` }} />
             </div>
           )}
-          {offerCancel && status?.engine === "apple" && (
-            // The model becomes the engine only once it is complete; until
-            // then recordings and dictation keep Apple's built-in speech.
-            <p className="mt-2 text-[12px] leading-snug text-ink-secondary">{t("onboarding.transcription.meanwhile")}</p>
+          {offerCancel && cloud ? (
+            // Someone starting out: Clipy cloud until the model is in, then
+            // the model, once, by itself.
+            <p className="mt-2 text-[12px] leading-snug text-ink-secondary">
+              {t("onboarding.transcription.meanwhileCloud")}
+            </p>
+          ) : (
+            offerCancel &&
+            status?.engine === "apple" && (
+              // The model becomes the engine only once it is complete; until
+              // then recordings and dictation keep Apple's built-in speech.
+              <p className="mt-2 text-[12px] leading-snug text-ink-secondary">{t("onboarding.transcription.meanwhile")}</p>
+            )
           )}
         </div>
       )}
@@ -1480,6 +1504,30 @@ function SessionStep({ onBack, onNext }: { onBack: () => void; onNext: () => voi
         <p>{rich.rich("onboarding.session.bodyUnknown", { b: strong })}</p>
       )}
       {session !== null && <p className="mt-2">{t("onboarding.session.devices")}</p>}
+    </StepLayout>
+  );
+}
+
+/** Which drive recordings are saved to (`components/RecordingsLocation.tsx`). */
+function RecordingsStep({ onBack, onNext }: { onBack: () => void; onNext: () => void }) {
+  const t = useDesktopT();
+  const state = useRecordingsLocation();
+  const needs = state.location ? formatSpace(state.location.needsBytes) : "5.0 GB";
+  return (
+    <StepLayout
+      title={t("onboarding.recordings.title")}
+      footer={
+        <>
+          <BackButton onClick={onBack} />
+          <PrimaryButton onClick={onNext} autoFocus disabled={state.saving}>
+            {t("onboarding.continue")}
+          </PrimaryButton>
+        </>
+      }
+    >
+      <p>{t("onboarding.recordings.body", { device: deviceName, needs })}</p>
+      <RecordingsDriveChooser state={state} />
+      <p className="mt-3 text-[12px]">{t("onboarding.recordings.note")}</p>
     </StepLayout>
   );
 }

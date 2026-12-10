@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
+import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { createElement as h } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -93,7 +94,7 @@ test("tab keys follow the list's orientation and wrap", () => {
 
 test("the Settings window renders the linked tabs without a dialog", async () => {
   const { SettingsSheet } = await server.ssrLoadModule("/src/components/recorder/SettingsSheet.tsx");
-  const english = (await server.ssrLoadModule("/src/vendor/i18n/messages/en/desktop.json")).default;
+  const english = JSON.parse(readFileSync(new URL("../src/vendor/i18n/messages/en/desktop.json", import.meta.url), "utf8"));
   const render = (layout) => renderToStaticMarkup(h(IntlProvider, { locale: "en", timeZone: "UTC", messages: { desktop: english } },
     h(SettingsSheet, { layout, tab: "shortcuts", onBack() {}, user: null, version: null })));
   const windowMarkup = render("window");

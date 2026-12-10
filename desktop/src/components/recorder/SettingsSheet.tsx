@@ -35,6 +35,7 @@ import { CameraViewRows } from "./CameraViewRows";
 import { ShortcutsEditor } from "./ShortcutsEditor";
 import { TranscriptionTab } from "./TranscriptionTab";
 import { WindowCaptureChoice } from "./WindowCaptureChoice";
+import { RecordingsLocationRow } from "../RecordingsLocation";
 import { Icon, InlineSelect, PrimaryButton, SectionTitle, SettingRow, Switch, tabKeyTarget, type IconName } from "./ui";
 
 export type SettingsTab = "enhance" | "video" | "transcription" | "preferences" | "shortcuts";
@@ -448,6 +449,7 @@ export function SettingsSheet(p: SettingsSheetProps) {
                 {p.devicesRefreshing ? t("refreshing") : t("refreshDevices")}
               </button>
             </SettingRow>
+            <RecordingsLocationRow />
             <SettingRow
               title={t("setup.title")}
               subtitle={t("setup.subtitle", { os: osName })}

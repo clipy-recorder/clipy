@@ -26,6 +26,24 @@
       "signedInAs": "Conectado como {email}",
       "signOut": "Sair"
     },
+    "appMenu": {
+      "checkForUpdates": "Procurar atualizações…",
+      "checking": "Procurando atualizações…",
+      "downloading": "Baixando atualização…",
+      "downloadingPercent": "Baixando atualização… {percent}%",
+      "restartToUpdate": "Reiniciar para atualizar para {version}…",
+      "upToDateTitle": "Você está com a versão mais recente",
+      "upToDateBody": "{app} {version} é a versão mais recente.",
+      "readyTitle": "{app} {version} está pronto para instalar",
+      "readyBody": "Reinicie o {app} para concluir a atualização.",
+      "restartNow": "Reiniciar agora",
+      "later": "Mais tarde",
+      "availableTitle": "{app} {version} está disponível",
+      "availableDuringRecordingBody": "O download começa quando sua gravação terminar.",
+      "checkFailedTitle": "Não foi possível procurar atualizações",
+      "checkFailedBody": "Verifique sua conexão com a internet e tente novamente.\n\n{error}",
+      "restartFailedTitle": "Não foi possível reiniciar para atualizar"
+    },
     "tooltip": {
       "starting": "Clipy, iniciando…",
       "recording": "Clipy, gravando {elapsed}",
@@ -50,6 +68,8 @@
       "talkTitle": "Fale com seu agente",
       "talkStartFailed": "O Clipy não conseguiu começar a gravar: {reason}",
       "talkStopFailed": "O Clipy não conseguiu terminar esta gravação. Ela fica em Gravações locais.",
+      "talkEndingSoon": "Ainda gravando. Esta gravação para sozinha em 30 segundos. Toque na sua tecla de fala para terminar agora.",
+      "dictateEndingSoon": "Ainda ouvindo. Este ditado para sozinho em 30 segundos. Toque na sua tecla de ditado para terminar agora.",
       "talkNoWords": "Nenhuma fala foi ouvida, então nada foi colado. A gravação fica em Gravações locais.",
       "talkCopiedOnly": "Copiado. Pressione ⌘V para colar. Ative o Clipy em Ajustes do Sistema, Privacidade e Segurança, Acessibilidade para colar automaticamente.",
       "dictateNoWords": "Nenhuma fala foi ouvida, então nada foi colado.",

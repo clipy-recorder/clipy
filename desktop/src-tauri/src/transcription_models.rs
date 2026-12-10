@@ -91,6 +91,10 @@ pub struct ModelDto {
     /// The default model for this Mac (by hardware, and language on Apple
     /// silicon), marked Recommended.
     recommended: bool,
+    /// The model to pick for speech in several languages
+    /// (`transcription_choice::multilingual_pick`), marked "Recommended for
+    /// multiple languages".
+    multilingual: bool,
     /// The model hears the dictionary while it transcribes (vocabulary
     /// boosting or a prompt), not only through the spelling pass afterwards.
     hears_dictionary: bool,
@@ -98,7 +102,8 @@ pub struct ModelDto {
     /// spotter for the dictionary): its size, offered as a second download.
     #[serde(skip_serializing_if = "Option::is_none")]
     extra_bytes: Option<u64>,
-    /// What it transcribes: `english`, `languages25` or `languages99`.
+    /// What it transcribes: `english`, `languages25`, `languages40` or
+    /// `languages99`.
     scope: &'static str,
     /// Space its files take on this Mac, when installed.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -261,7 +266,7 @@ pub(crate) fn download_in_progress() -> bool {
 }
 
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
-pub(crate) use imp::{chosen_model, prewarm, set_idle_unload, transcribe, ChosenModel};
+pub(crate) use imp::{chosen_model, prewarm, set_idle_unload, transcribe, unload_idle, ChosenModel};
 /// Read by the official app's Clipy transcription default only.
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 #[allow(unused_imports)]
@@ -479,7 +484,7 @@ mod imp {
             }
         }
 
-        fn dto(self, recommended: bool) -> ModelDto {
+        fn dto(self, recommended: bool, multilingual: bool) -> ModelDto {
             let downloading = JOBS.lock().contains_key(self.as_str());
             let scope = choice::scope(self.as_str());
             match self {
@@ -492,6 +497,7 @@ mod imp {
                         installed: status.installed,
                         downloading,
                         recommended,
+                        multilingual,
                         hears_dictionary: model.takes_words(),
                         extra_bytes: None,
                         scope,
@@ -524,6 +530,7 @@ mod imp {
                         installed,
                         downloading,
                         recommended,
+                        multilingual,
                         hears_dictionary: self.hears_dictionary(),
                         extra_bytes: (installed && spotter_missing).then_some(ane::BOOST_BYTES),
                         scope,
@@ -558,7 +565,21 @@ mod imp {
             ultra: ane::supports(AneModel::Ultra),
             sherpa: LocalModelId::EnglishWords.engine_available(),
             whisper_small: LocalModelId::WhisperSmall.engine_available(),
+            nemotron: ane::supports(AneModel::Nemotron),
+            whisper_turbo: LocalModelId::WhisperTurbo.engine_available(),
         }
+    }
+
+    /// The model Settings marks "Recommended for multiple languages".
+    #[cfg(target_os = "macos")]
+    fn multilingual_model() -> Option<ChosenModel> {
+        choice::multilingual_pick(engines()).and_then(ChosenModel::parse)
+    }
+
+    /// Windows and Linux run neither Nemotron nor Whisper turbo.
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
+    fn multilingual_model() -> Option<ChosenModel> {
+        None
     }
 
     /// The Mac's first preferred language, read once per launch: the
@@ -635,12 +656,26 @@ mod imp {
         chosen_model(app).is_some() && !load_record(app).auto_selected
     }
 
+    /// Whether the user picked an engine on this computer themselves, Apple
+    /// Speech included (a stored engine the automatic download did not
+    /// select).
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub(crate) fn engine_picked_by_user<R: Runtime>(app: &AppHandle<R>) -> bool {
+        let stored = app
+            .store(SETTINGS_STORE)
+            .ok()
+            .and_then(|store| store.get(ENGINE_STORE))
+            .is_some();
+        stored && !load_record(app).auto_selected
+    }
+
     pub(super) fn settings(app: &AppHandle) -> TranscriptionSettingsDto {
         // The engine transcripts are written with right now: a chosen model
         // that is no longer installed reads as Apple Speech, as in
         // `chosen_model`.
         let in_use = chosen_model(app);
         let recommended = recommended_model();
+        let multilingual = multilingual_model();
         // The default model, the other models this Mac can run, then the
         // model in use when it is none of those (an earlier choice, now
         // hidden) and this build can still run it. Nobody is offered a
@@ -652,7 +687,10 @@ mod imp {
         )
         .iter()
         .filter_map(|id| ChosenModel::parse(id))
-        .map(|model| model.dto(Some(model) == recommended))
+        // Clipy's model catalog can take a model off the list; the one in
+        // use stays.
+        .filter(|model| Some(*model) == in_use || !crate::model_catalog::hidden(model.as_str()))
+        .map(|model| model.dto(Some(model) == recommended, Some(model) == multilingual))
         .collect();
         TranscriptionSettingsDto {
             supported: true,
@@ -704,6 +742,14 @@ mod imp {
     pub(crate) fn set_idle_unload(after: Option<Duration>) {
         stt::set_idle_unload(after);
         ane::set_idle_unload(after);
+    }
+
+    /// Frees the loaded CPU model (sherpa-onnx or whisper.cpp) now if no
+    /// transcription is using it. A Neural Engine model is left to its own
+    /// idle unload and the Mac's memory-pressure handling.
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
+    pub(crate) fn unload_idle() -> bool {
+        stt::unload_idle()
     }
 
     /// Boosting terms for Parakeet on the Neural Engine: the saved

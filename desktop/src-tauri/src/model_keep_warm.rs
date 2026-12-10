@@ -17,6 +17,15 @@
 //! while nothing is transcribing (`ClipyParakeet.swift`); the next
 //! dictation loads it again.
 //!
+//! On Windows and Linux the model is kept only where dictation runs on it
+//! (since 1.1.103, after a 16 GB Windows PC held Parakeet English,
+//! about 660 MB, through a cloud recording at about 1 GB of process
+//! memory). When dictation goes to Clipy cloud or the user's own key the
+//! model is only the fallback: it gets the five-minute unload, and it is
+//! unloaded as soon as a recording starts ([`recording_started`]), since
+//! that take is transcribed elsewhere. Someone who dictates on the PC keeps
+//! it loaded through recordings too, so their dictation is never slower.
+//!
 //! Sleep is noticed without any platform API: a thread ticks every
 //! [`TICK`], and when the wall clock moved much more than that between two
 //! ticks the computer was asleep (a clock change does the same, and only
@@ -70,10 +79,28 @@ pub(crate) fn spawn(app: AppHandle) {
     }
 }
 
-/// A take was just dictated: keep the model it used loaded from now on.
-pub(crate) fn dictated() {
+/// A take was just dictated: keep the model it used loaded from now on,
+/// where this computer keeps one at all ([`worth_keeping`]).
+pub(crate) fn dictated(app: &AppHandle) {
+    if !worth_keeping(app) {
+        if KEEPING.swap(false, Ordering::SeqCst) {
+            crate::transcription_models::set_idle_unload(Some(IDLE_WHEN_NOT_DICTATING));
+        }
+        return;
+    }
     if !KEEPING.swap(true, Ordering::SeqCst) {
         crate::transcription_models::set_idle_unload(None);
+    }
+}
+
+/// Windows and Linux: a recording just started. A model kept only as the
+/// fallback for Clipy cloud is unloaded now instead of after five idle
+/// minutes; a model someone dictates with is left loaded. A dictation
+/// during the take loads it again if it needs it.
+#[cfg(any(target_os = "windows", target_os = "linux"))]
+pub(crate) fn recording_started() {
+    if !KEEPING.load(Ordering::SeqCst) && crate::transcription_models::unload_idle() {
+        tracing::info!("unloaded the fallback transcription model for the recording");
     }
 }
 
@@ -83,16 +110,36 @@ fn refresh(app: &AppHandle, after: &'static str) {
     let latest = app
         .try_state::<DictationHistory>()
         .and_then(|history| history.latest_at());
-    let dictates = dictated_recently(latest, now_ms());
-    KEEPING.store(dictates, Ordering::SeqCst);
-    crate::transcription_models::set_idle_unload((!dictates).then_some(IDLE_WHEN_NOT_DICTATING));
-    if dictates {
+    let keep = dictated_recently(latest, now_ms()) && worth_keeping(app);
+    KEEPING.store(keep, Ordering::SeqCst);
+    crate::transcription_models::set_idle_unload((!keep).then_some(IDLE_WHEN_NOT_DICTATING));
+    if keep {
         tracing::info!(
             after,
             "loading the transcription model ahead of the next dictation"
         );
         crate::talk::prewarm_model(app);
     }
+}
+
+/// Whether this computer keeps a model loaded for someone who dictates.
+/// Windows and Linux: only when dictation runs on it, not when it goes to
+/// Clipy cloud or the user's own key. The Mac keeps its rule (Apple Speech
+/// and the Neural Engine, with FluidAudio dropping the model under memory
+/// pressure).
+#[cfg(any(target_os = "windows", target_os = "linux"))]
+fn worth_keeping(app: &AppHandle) -> bool {
+    keeps_model(crate::local::cloud_dictation_ready(app))
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "linux")))]
+fn worth_keeping(_app: &AppHandle) -> bool {
+    true
+}
+
+#[cfg_attr(not(any(target_os = "windows", target_os = "linux")), allow(dead_code))]
+fn keeps_model(dictation_in_cloud: bool) -> bool {
+    !dictation_in_cloud
 }
 
 fn dictated_recently(latest_at: Option<i64>, now_ms: i64) -> bool {
@@ -115,6 +162,13 @@ mod tests {
         assert!(dictated_recently(Some(now - 14 * day), now));
         assert!(!dictated_recently(Some(now - 15 * day), now));
         assert!(!dictated_recently(None, now));
+    }
+
+    #[test]
+    fn the_model_is_kept_only_when_dictation_runs_on_it() {
+        assert!(keeps_model(false));
+        // Clipy cloud or the user's own key transcribes: the model is only the fallback.
+        assert!(!keeps_model(true));
     }
 
     #[test]

@@ -167,12 +167,23 @@ export function TranscribeWith({ onChange }: { onChange?: (where: Where) => void
         ? t("reasonSlow", { device: deviceName, memory: recommended.memoryGb, cpus: recommended.logicalCpus })
         : t("reasonSlowUnknown", { device: deviceName });
 
-  const tiles: { value: Where; icon: IconName; title: string; body: string; badges?: string[] }[] = [
+  // A low-end PC: a speech model here is not recommended.
+  const deviceCaution = recommended?.lowEnd ? [t("notRecommended", { device: deviceName })] : undefined;
+
+  const tiles: {
+    value: Where;
+    icon: IconName;
+    title: string;
+    body: string;
+    badges?: string[];
+    cautions?: string[];
+  }[] = [
     {
       value: "device",
       icon: "laptop",
       title: t("device.title", { device: deviceName }),
       body: hasAppleSpeech ? t("device.body", { device: deviceName }) : t("device.bodyPc", { device: deviceName }),
+      cautions: deviceCaution,
     },
     ...(clipy.supported
       ? [
@@ -226,6 +237,11 @@ export function TranscribeWith({ onChange }: { onChange?: (where: Where) => void
                 {tile.badges?.map((badge) => (
                   <span key={badge} className="rounded-full bg-spark-50 px-2 py-0.5 text-[10px] font-bold text-[#9A6400]">
                     {badge}
+                  </span>
+                ))}
+                {tile.cautions?.map((caution) => (
+                  <span key={caution} className="rounded-full bg-row px-2 py-0.5 text-[10px] font-bold text-ink-secondary">
+                    {caution}
                   </span>
                 ))}
               </span>

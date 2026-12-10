@@ -139,9 +139,20 @@ describe("setup steps per platform", () => {
   });
 
   it("keeps the Mac and Windows steps", () => {
-    expect(onboardingSteps("macos", true)).toEqual(["welcome", "screen", "accessibility", "media", "find", "done"]);
-    expect(onboardingSteps("windows", true)).toEqual(["welcome", "media", "find", "done"]);
-    expect(onboardingSteps("windows", false)).toEqual(["welcome", "signin", "media", "dictation", "find", "done"]);
+    expect(onboardingSteps("macos", true)).toEqual(["welcome", "screen", "accessibility", "media", "recordings", "find", "done"]);
+    expect(onboardingSteps("windows", true)).toEqual(["welcome", "media", "recordings", "find", "done"]);
+    expect(onboardingSteps("windows", false)).toEqual(["welcome", "signin", "media", "recordings", "dictation", "find", "done"]);
+  });
+
+  it("asks where recordings are saved on every platform, after the device steps", () => {
+    for (const platform of ["macos", "windows", "linux", "other"] as const) {
+      for (const local of [true, false]) {
+        const steps = onboardingSteps(platform, local);
+        expect(steps, `${platform} ${local}`).toContain("recordings");
+        const devices = steps.indexOf(platform === "linux" ? "session" : "media");
+        expect(steps.indexOf("recordings")).toBe(devices + 1);
+      }
+    }
   });
 
   it("never asks an unknown webview for macOS grants", () => {

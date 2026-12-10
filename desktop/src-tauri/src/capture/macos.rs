@@ -309,6 +309,81 @@ fn spawn_display_follower(
     }
 }
 
+/// Starts fetching ScreenCaptureKit's shareable content in the background,
+/// so a Show take that starts in the next moment does not wait for it.
+/// Called from the Talk key watcher while the Show key is down; returns at
+/// once and never prompts (it does nothing without Screen Recording access).
+pub fn warm_shareable_content() {
+    content_warmup::warm();
+}
+
+/// A Show take's shareable content, fetched when its key went down. The
+/// snapshot is only used for a display take, which reads nothing but the
+/// display list, and only for a moment after it was fetched; a window take
+/// always fetches afresh, since its window may have just opened or moved.
+mod content_warmup {
+    use cidre::{arc, sc};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
+
+    /// How long a fetched snapshot may stand in for a fresh one.
+    const FRESH: Duration = Duration::from_millis(2_000);
+    /// The key watcher asks on every poll while the key is held; a new
+    /// fetch starts at most this often.
+    const REFETCH_AFTER: Duration = Duration::from_millis(1_000);
+
+    static FETCHING: AtomicBool = AtomicBool::new(false);
+    /// `arc::R<ShareableContent>` is `Send` (cidre marks the class `Send`),
+    /// so the snapshot can be handed from the fetching thread to the start.
+    /// It is taken out, never shared, so only one take ever reads it.
+    static WARM: Mutex<Option<(Instant, arc::R<sc::ShareableContent>)>> = Mutex::new(None);
+
+    pub(super) fn warm() {
+        if WARM
+            .lock()
+            .ok()
+            .is_some_and(|warm| warm.as_ref().is_some_and(|(at, _)| at.elapsed() < REFETCH_AFTER))
+        {
+            return;
+        }
+        if FETCHING.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        if !super::has_permission() {
+            FETCHING.store(false, Ordering::Release);
+            return;
+        }
+        // Its own thread: the fetch's future is not `Send`, and the key
+        // watcher must never wait on it.
+        let spawned = std::thread::Builder::new()
+            .name("clipy-sck-warm".into())
+            .spawn(|| {
+                match tauri::async_runtime::block_on(sc::ShareableContent::current()) {
+                    Ok(content) => {
+                        if let Ok(mut warm) = WARM.lock() {
+                            *warm = Some((Instant::now(), content));
+                        }
+                    }
+                    Err(error) => {
+                        tracing::debug!("screen capture warm-up fetch failed: {error:?}");
+                    }
+                }
+                FETCHING.store(false, Ordering::Release);
+            });
+        if spawned.is_err() {
+            FETCHING.store(false, Ordering::Release);
+        }
+    }
+
+    /// The snapshot, when one was fetched within `FRESH`. Taken out either
+    /// way, so a stale one is never used later.
+    pub(super) fn take_fresh() -> Option<arc::R<sc::ShareableContent>> {
+        let (at, content) = WARM.lock().ok()?.take()?;
+        (at.elapsed() < FRESH).then_some(content)
+    }
+}
+
 fn switch_stream_display(stream: &cidre::sc::Stream, id: u32) -> Result<DisplayBounds> {
     tauri::async_runtime::block_on(async {
         let content = cidre::sc::ShareableContent::current()
@@ -607,9 +682,19 @@ impl ScreenCapturer {
             );
         }
 
-        let content = cidre::sc::ShareableContent::current()
-            .await
-            .map_err(|e| classify_sck_error("screen capture content fetch", format!("{e:?}")))?;
+        // A display take may use the snapshot fetched when the Show key went
+        // down (`warm_shareable_content`), as long as it lists the display.
+        let warm = match source {
+            Some(CaptureSourceDto::Display { id }) => content_warmup::take_fresh()
+                .filter(|content| content.displays().iter().any(|d| d.display_id().0 == *id)),
+            _ => None,
+        };
+        let content = match warm {
+            Some(content) => content,
+            None => cidre::sc::ShareableContent::current()
+                .await
+                .map_err(|e| classify_sck_error("screen capture content fetch", format!("{e:?}")))?,
+        };
 
         let mut follow_window_id: Option<u32> = None;
         // A Show take follows the pointer between displays. The filter is
