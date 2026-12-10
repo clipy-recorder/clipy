@@ -2,6 +2,7 @@ import { useState } from "react";
 import { useTranslations } from "use-intl";
 
 import { deviceName } from "../../lib/platform";
+import { DictationLanguage } from "./DictationLanguage";
 import { DictationStyle } from "./DictationStyle";
 import { TranscribeWith, type Where } from "./TranscribeWith";
 import { TranscriptCleanup } from "./TranscriptCleanup";
@@ -22,6 +23,7 @@ export function TranscriptionTab() {
   return (
     <>
       <TranscribeWith onChange={setWhere} />
+      {where === "clipy" && <DictationLanguage />}
       <SectionTitle>{t("wordsTitle")}</SectionTitle>
       <TranscriptCleanup />
       <DictationStyle />

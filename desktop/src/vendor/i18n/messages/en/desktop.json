@@ -584,6 +584,18 @@
           "excited": "Excited"
         }
       },
+      "language": {
+        "title": "Dictation language",
+        "subtitleAuto": "Follows this computer's language: {language}. Choose another if you dictate in a different language.",
+        "subtitleAutoUnknown": "Follows this computer's language. Choose another if you dictate in a different language.",
+        "subtitleEnglish": "Clipy cloud listens for English only, which keeps names and terms most accurate.",
+        "subtitleMixed": "For switching between Hindi and English mid-sentence. Names and terms can be less accurate than with one language.",
+        "subtitleOne": "Clipy cloud listens for {language}.",
+        "auto": "Automatic ({language})",
+        "autoUnknown": "Automatic",
+        "english": "English",
+        "hindiEnglish": "Hindi + English (mixed)"
+      },
       "dictionary": {
         "title": "Dictionary",
         "empty": "Add names, products and jargon so local transcripts spell them right.",

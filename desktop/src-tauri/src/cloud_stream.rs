@@ -105,11 +105,14 @@ pub(crate) struct Heard {
 pub(crate) fn start(app: &AppHandle) -> Option<(Feed, Stream)> {
     let (bearer, base_url) = crate::local::clipy_cloud_credentials(app)?;
     let words = crate::transcription_dictionary::saved_prompt_words();
-    let locale = system_locale();
-    let language = stream_language(locale.as_deref());
+    // Settings → Transcription → Dictation language, read per dictation.
+    let choice = crate::dictation_language::stream_choice(
+        crate::dictation_language::current(),
+        system_locale().as_deref(),
+    );
     let (tx, rx) = mpsc::unbounded_channel();
     let (gate, allowed) = tokio::sync::oneshot::channel();
-    let task = tauri::async_runtime::spawn(run(bearer, base_url, words, locale, language, allowed, rx));
+    let task = tauri::async_runtime::spawn(run(bearer, base_url, words, choice, allowed, rx));
     Some((
         Feed(tx),
         Stream {
@@ -122,12 +125,12 @@ pub(crate) fn start(app: &AppHandle) -> Option<(Feed, Stream)> {
 /// The locale the stream listens in: the one Apple Speech uses on the Mac,
 /// the user's locale on Windows (`en-US`) and Linux (`LANG` and friends).
 #[cfg(target_os = "macos")]
-fn system_locale() -> Option<String> {
+pub(crate) fn system_locale() -> Option<String> {
     crate::local::apple_speech_locale()
 }
 
 #[cfg(not(target_os = "macos"))]
-fn system_locale() -> Option<String> {
+pub(crate) fn system_locale() -> Option<String> {
     crate::local::system_language()
 }
 
@@ -199,8 +202,7 @@ async fn run(
     bearer: String,
     base_url: String,
     words: Vec<String>,
-    locale: Option<String>,
-    language: &'static str,
+    choice: crate::dictation_language::StreamChoice,
     allowed: tokio::sync::oneshot::Receiver<()>,
     mut audio: mpsc::UnboundedReceiver<Vec<f32>>,
 ) -> Result<Heard> {
@@ -225,7 +227,7 @@ async fn run(
         .bearer_auth(&bearer)
         // The server picks Deepgram's language from these and adds the
         // account's dictionary; an older server ignores the body.
-        .json(&token_request(locale.as_deref(), &words))
+        .json(&token_request(&choice, &words))
         .send()
         .await
         .context("streaming token request")?
@@ -245,7 +247,7 @@ async fn run(
 
     // A second install (or one by another part of the app) is fine.
     let _ = rustls::crypto::ring::default_provider().install_default();
-    let url = server_listen_url(&grant).unwrap_or_else(|| listen_url(model, language, &words));
+    let url = server_listen_url(&grant).unwrap_or_else(|| listen_url(model, &choice.fallback, &words));
     let mut request = url
         .into_client_request()
         .context("streaming request")?;
@@ -369,15 +371,16 @@ fn client_name() -> &'static str {
     }
 }
 
-/// The token request: the computer's language as a BCP-47 tag (`en_US`
-/// becomes `en-US`), the dictionary words and which app asks.
-fn token_request(locale: Option<&str>, words: &[String]) -> Value {
-    let languages: Vec<String> = locale
-        .map(|l| l.trim().replace('_', "-"))
-        .filter(|l| !l.is_empty())
-        .into_iter()
-        .collect();
-    json!({ "languages": languages, "keyterms": keyterms(words), "client": client_name() })
+/// The token request: the languages and mode from Dictation language
+/// (`dictation_language::stream_choice`), the dictionary words and which app
+/// asks. An older server ignores `languageMode`.
+fn token_request(choice: &crate::dictation_language::StreamChoice, words: &[String]) -> Value {
+    json!({
+        "languages": choice.languages,
+        "languageMode": choice.mode,
+        "keyterms": keyterms(words),
+        "client": client_name(),
+    })
 }
 
 /// The stream URL from the token answer, only when it is one of Deepgram's
@@ -465,18 +468,6 @@ fn keyterm_tokens(term: &str) -> usize {
     latin.div_ceil(3) + other + 1
 }
 
-/// English when the computer speaks English, else Deepgram's multilingual
-/// mode (a live stream cannot detect the language). Not multilingual everywhere: in
-/// that mode Deepgram dropped the dictionary names from a list of them
-/// ("words like Codasera, bitcs, Vaibhav" came back "words like.") in three
-/// runs of three on 2026-12-07, where English kept every one.
-fn stream_language(locale: Option<&str>) -> &'static str {
-    match locale.map(|l| l.to_ascii_lowercase()) {
-        Some(l) if l == "en" || l.starts_with("en_") || l.starts_with("en-") => "en",
-        _ => "multi",
-    }
-}
-
 /// The language Deepgram heard: one shared by every final result, else
 /// `None` (mixed or unknown). English filler removal needs it.
 fn spoken_language(finals: &[(Value, Option<String>)]) -> Option<String> {
@@ -544,7 +535,14 @@ mod tests {
         let words = vec!["Codasera".to_string(), "bitcs".into(), "vaibhav".into(), "nagmani".into()];
         let (gate, allowed) = tokio::sync::oneshot::channel();
         gate.send(()).unwrap();
-        let task = tokio::spawn(run(bearer, "https://clipy.online".into(), words, Some("en-US".into()), "en", allowed, rx));
+        let task = tokio::spawn(run(
+            bearer,
+            "https://clipy.online".into(),
+            words,
+            crate::dictation_language::stream_choice(crate::dictation_language::AUTO, Some("en-US")),
+            allowed,
+            rx,
+        ));
         for chunk in samples.chunks(1600) {
             tx.send(chunk.to_vec()).unwrap();
             tokio::time::sleep(Duration::from_millis(100)).await;
@@ -594,11 +592,16 @@ mod tests {
 
     #[test]
     fn token_request_carries_the_language_tag_and_words() {
-        let body = token_request(Some("en_IN"), &["Codasera".to_string(), "codasera".into()]);
+        use crate::dictation_language::{stream_choice, AUTO, HINDI_ENGLISH};
+        let body = token_request(&stream_choice(AUTO, Some("en_IN")), &["Codasera".to_string(), "codasera".into()]);
         assert_eq!(body["languages"], json!(["en-IN"]));
+        assert_eq!(body["languageMode"], json!("auto"));
         assert_eq!(body["keyterms"], json!(["Codasera"]));
         assert_eq!(body["client"], json!(client_name()));
-        assert_eq!(token_request(None, &[])["languages"], json!([]));
+        assert_eq!(token_request(&stream_choice(AUTO, None), &[])["languages"], json!([]));
+        let mixed = token_request(&stream_choice(HINDI_ENGLISH, Some("en_IN")), &[]);
+        assert_eq!(mixed["languages"], json!(["hi-IN", "en-IN"]));
+        assert_eq!(mixed["languageMode"], json!("mixed"));
     }
 
     #[test]
@@ -614,17 +617,6 @@ mod tests {
         let words: Vec<String> = (0..80).map(|i| format!("w{i}")).collect();
         assert_eq!(keyterms(&words).len(), MAX_KEYTERMS);
         assert!(keyterms(&["x".repeat(101)]).is_empty());
-    }
-
-    #[test]
-    fn language_is_english_only_for_english_computers() {
-        assert_eq!(stream_language(Some("en_US")), "en");
-        assert_eq!(stream_language(Some("en-GB")), "en");
-        // Windows' locale name and Linux's tag (`system_language`).
-        assert_eq!(stream_language(Some("en-IN")), "en");
-        assert_eq!(stream_language(Some("de-DE")), "multi");
-        assert_eq!(stream_language(Some("hi_IN")), "multi");
-        assert_eq!(stream_language(None), "multi");
     }
 
     #[test]

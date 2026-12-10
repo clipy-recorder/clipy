@@ -1855,6 +1855,44 @@ export function setDictationStyle(style: DictationStyleId): Promise<DictationSty
   return invoke<DictationStyleDto>("set_dictation_style", { style });
 }
 
+/** Dictation languages, the ids `dictation_language.rs` stores. */
+export const DICTATION_LANGUAGE_IDS = [
+  "auto",
+  "en",
+  "hi+en",
+  "hi",
+  "es",
+  "fr",
+  "de",
+  "pt",
+  "it",
+  "nl",
+  "ru",
+  "uk",
+  "pl",
+  "tr",
+  "ja",
+  "ko",
+  "zh",
+] as const;
+export type DictationLanguageId = (typeof DICTATION_LANGUAGE_IDS)[number];
+
+export interface DictationLanguageDto {
+  /** False in Clipy Local, which has no Clipy cloud to dictate with. */
+  supported: boolean;
+  language: DictationLanguageId;
+  /** This computer's language tag (`en-IN`), or null when unreadable. */
+  device: string | null;
+}
+
+export function getDictationLanguage(): Promise<DictationLanguageDto> {
+  return invoke<DictationLanguageDto>("get_dictation_language");
+}
+
+export function setDictationLanguage(language: DictationLanguageId): Promise<DictationLanguageDto> {
+  return invoke<DictationLanguageDto>("set_dictation_language", { language });
+}
+
 export interface ClipyTranscriptionDto {
   /** Official app on Mac, Windows and Linux. */
   supported: boolean;

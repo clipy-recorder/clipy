@@ -168,6 +168,8 @@ mod transcript_cleanup;
 // Dictation styles (Default, Formal, Casual...): the finished words
 // rewritten in a tone through Clipy before the paste.
 mod dictation_style;
+// Settings → Transcription → Dictation language: what Clipy cloud listens for.
+mod dictation_language;
 // Talk to your agent: pause music while a take runs (opt in, macOS).
 mod media_pause;
 
@@ -535,6 +537,8 @@ pub fn run() {
             transcript_cleanup::set_transcript_cleanup,
             dictation_style::get_dictation_style,
             dictation_style::set_dictation_style,
+            dictation_language::get_dictation_language,
+            dictation_language::set_dictation_language,
             clipboard_history::get_clipboard_key_clash,
             clipboard_history::set_clipboard_history_enabled,
             notes_window::hide_notes_window,
@@ -816,6 +820,7 @@ pub fn run() {
             transcription_dictionary::init(app.handle());
             transcript_cleanup::init(app.handle());
             dictation_style::init(app.handle());
+            dictation_language::init(app.handle());
             recorder_actions::init(app.handle(), &saved_hotkey);
 
             // Register clipy:// with the OS at runtime.
