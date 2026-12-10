@@ -218,7 +218,22 @@ impl Mp4Encoder {
     }
 
     pub fn open(path: &Path, cfg: Config) -> Result<Self> {
-        Self::open_with_encoders(path, cfg, video_encoder_candidates(std::env::consts::OS))
+        let vendor_id = primary_windows_display_gpu_vendor_id();
+        if let Some(vendor_id) = vendor_id.as_deref() {
+            tracing::info!(
+                gpu_vendor_id = vendor_id,
+                "detected primary display adapter for H.264 encoder selection"
+            );
+        } else if std::env::consts::OS == "windows" {
+            tracing::debug!(
+                "could not identify primary display adapter vendor; using default encoder order"
+            );
+        }
+        Self::open_with_encoders(
+            path,
+            cfg,
+            video_encoder_candidates_for_vendor(std::env::consts::OS, vendor_id.as_deref()),
+        )
     }
 
     /// `open`, trying only `candidates` for the video track, in order.
@@ -321,8 +336,7 @@ impl Mp4Encoder {
         if !self.silence_prefill || target_us <= 0 {
             return;
         }
-        let target_samples =
-            target_us.saturating_mul(SAMPLE_RATE as i64) / VIDEO_TIME_BASE as i64;
+        let target_samples = target_us.saturating_mul(SAMPLE_RATE as i64) / VIDEO_TIME_BASE as i64;
         if let Err(err) = self.audio.pad_silence_to(&mut self.output, target_samples) {
             // Never let the prefill cost a video frame: give up on it and
             // leave the audio track to real audio, as before.
@@ -775,18 +789,91 @@ fn is_invalid_argument(err: ffmpeg::Error) -> bool {
 
 /// H.264 encoders to try for `os` (`std::env::consts::OS`), best first.
 ///
-/// Windows tries the GPU vendors' encoders (NVIDIA NVENC, Intel Quick Sync,
-/// AMD AMF), then Media Foundation's hardware encoder, then libx264. The
-/// shared FFmpeg build ships all of them whether or not the GPU is there, so
-/// each hardware one encodes a test frame before a take uses it
-/// (`probe_video_encoder`) and the first that works wins. On a laptop with
-/// two GPUs that is the discrete one when it is NVIDIA.
+/// Windows tries the detected primary display GPU's encoder first, then the
+/// other vendors' encoders, Media Foundation's hardware encoder, and libx264.
+/// The shared FFmpeg build ships all of them whether or not the GPU is there,
+/// so each hardware candidate encodes a test frame before a take uses it
+/// (`probe_video_encoder`) and the first one that works wins.
 pub(crate) fn video_encoder_candidates(os: &str) -> &'static [&'static str] {
+    video_encoder_candidates_for_vendor(os, None)
+}
+
+pub(crate) fn video_encoder_candidates_for_vendor(
+    os: &str,
+    vendor_id: Option<&str>,
+) -> &'static [&'static str] {
     match os {
         "macos" => &["h264_videotoolbox", "libx264"],
-        "windows" => &["h264_nvenc", "h264_qsv", "h264_amf", "h264_mf", "libx264"],
+        "windows" => match vendor_id {
+            Some(vendor) if vendor.eq_ignore_ascii_case("10DE") => {
+                &["h264_nvenc", "h264_qsv", "h264_amf", "h264_mf", "libx264"]
+            }
+            Some(vendor) if vendor.eq_ignore_ascii_case("8086") => {
+                &["h264_qsv", "h264_nvenc", "h264_amf", "h264_mf", "libx264"]
+            }
+            Some(vendor) if vendor.eq_ignore_ascii_case("1002") => {
+                &["h264_amf", "h264_nvenc", "h264_qsv", "h264_mf", "libx264"]
+            }
+            _ => &["h264_nvenc", "h264_qsv", "h264_amf", "h264_mf", "libx264"],
+        },
         _ => &["libx264"],
     }
+}
+
+#[cfg(target_os = "windows")]
+fn primary_windows_display_gpu_vendor_id() -> Option<String> {
+    use windows::core::PCWSTR;
+    use windows::Win32::Graphics::Gdi::{
+        EnumDisplayDevicesW, DISPLAY_DEVICEW, DISPLAY_DEVICE_ATTACHED_TO_DESKTOP,
+        DISPLAY_DEVICE_PRIMARY_DEVICE,
+    };
+
+    let mut first_attached_vendor = None;
+    for index in 0u32.. {
+        let mut device = DISPLAY_DEVICEW {
+            cb: std::mem::size_of::<DISPLAY_DEVICEW>() as u32,
+            ..Default::default()
+        };
+        // SAFETY: `cb` is initialized as required by EnumDisplayDevicesW;
+        // enumeration ends when Windows returns FALSE.
+        if !unsafe { EnumDisplayDevicesW(PCWSTR::null(), index, &mut device, 0) }.as_bool() {
+            break;
+        }
+        if device.StateFlags & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP == 0 {
+            continue;
+        }
+
+        let end = device
+            .DeviceID
+            .iter()
+            .position(|unit| *unit == 0)
+            .unwrap_or(device.DeviceID.len());
+        let device_id = String::from_utf16_lossy(&device.DeviceID[..end]);
+        let Some(vendor_id) = pci_vendor_id_from_device_id(&device_id) else {
+            continue;
+        };
+
+        let vendor_id = vendor_id.to_ascii_uppercase();
+        if device.StateFlags & DISPLAY_DEVICE_PRIMARY_DEVICE != 0 {
+            return Some(vendor_id);
+        }
+        first_attached_vendor.get_or_insert(vendor_id);
+    }
+    first_attached_vendor
+}
+
+#[cfg(not(target_os = "windows"))]
+fn primary_windows_display_gpu_vendor_id() -> Option<String> {
+    None
+}
+
+fn pci_vendor_id_from_device_id(device_id: &str) -> Option<&str> {
+    let id = device_id.as_bytes();
+    let marker = id
+        .windows(4)
+        .position(|part| part.eq_ignore_ascii_case(b"VEN_"))?;
+    let vendor = id.get(marker + 4..marker + 8)?;
+    std::str::from_utf8(vendor).ok()
 }
 
 /// Whether `name` must encode a test frame before a take may use it. A
@@ -1053,7 +1140,9 @@ impl AudioLane {
                 return Ok(());
             }
             let chunk = usize::try_from((target_pts - next).min(SILENCE_PAD_CHUNK_SAMPLES))
-                .map_err(|_| anyhow!("silence gap is out of range: target={target_pts} next={next}"))?;
+                .map_err(|_| {
+                    anyhow!("silence gap is out of range: target={target_pts} next={next}")
+                })?;
             self.buffer.append_silence(chunk);
             self.drain_buffered(output)?;
         }
@@ -1549,6 +1638,51 @@ mod tests {
         for os in ["windows", "macos", "linux"] {
             assert_eq!(video_encoder_candidates(os).last(), Some(&"libx264"));
         }
+    }
+
+    #[test]
+    fn windows_candidates_prioritize_the_detected_vendor() {
+        assert_eq!(
+            video_encoder_candidates_for_vendor("windows", Some("10DE")),
+            ["h264_nvenc", "h264_qsv", "h264_amf", "h264_mf", "libx264"]
+        );
+        assert_eq!(
+            video_encoder_candidates_for_vendor("windows", Some("8086")),
+            ["h264_qsv", "h264_nvenc", "h264_amf", "h264_mf", "libx264"]
+        );
+        assert_eq!(
+            video_encoder_candidates_for_vendor("windows", Some("1002")),
+            ["h264_amf", "h264_nvenc", "h264_qsv", "h264_mf", "libx264"]
+        );
+    }
+
+    #[test]
+    fn unknown_gpu_vendor_keeps_default_order_and_other_platforms_ignore_it() {
+        assert_eq!(
+            video_encoder_candidates_for_vendor("windows", None),
+            video_encoder_candidates("windows")
+        );
+        assert_eq!(
+            video_encoder_candidates_for_vendor("windows", Some("1234")),
+            video_encoder_candidates("windows")
+        );
+        assert_eq!(
+            video_encoder_candidates_for_vendor("macos", Some("1002")),
+            ["h264_videotoolbox", "libx264"]
+        );
+    }
+
+    #[test]
+    fn pci_vendor_id_is_parsed_case_insensitively() {
+        assert_eq!(
+            pci_vendor_id_from_device_id(r"PCI\VEN_1002&DEV_743F&SUBSYS_..."),
+            Some("1002")
+        );
+        assert_eq!(
+            pci_vendor_id_from_device_id(r"PCI\ven_8086&DEV_1234"),
+            Some("8086")
+        );
+        assert_eq!(pci_vendor_id_from_device_id("DISPLAY\\VIRTUAL"), None);
     }
 
     #[test]
@@ -2085,7 +2219,11 @@ mod tests {
         // Hand the file to ffprobe — if it can demux video + audio
         // streams cleanly, we're confident the muxer output is sound.
         let pinned = std::path::Path::new("/opt/homebrew/opt/ffmpeg@7/bin/ffprobe");
-        let ffprobe_bin = if pinned.exists() { pinned.as_os_str() } else { std::ffi::OsStr::new("ffprobe") };
+        let ffprobe_bin = if pinned.exists() {
+            pinned.as_os_str()
+        } else {
+            std::ffi::OsStr::new("ffprobe")
+        };
         let ffprobe = std::process::Command::new(ffprobe_bin)
             .args([
                 "-v",
@@ -2269,7 +2407,8 @@ mod tests {
 
         let mut enc = Mp4Encoder::open(&dir.path().join("real.mp4"), cfg).expect("open");
         enc.enable_silence_prefill();
-        enc.queue_audio(silent_audio_frame(1024, 0)).expect("queue_audio");
+        enc.queue_audio(silent_audio_frame(1024, 0))
+            .expect("queue_audio");
         for i in 0..90i64 {
             enc.queue_video(black_nv12_frame(cfg.width, cfg.height, i * frame_us))
                 .expect("queue_video");
@@ -2283,7 +2422,8 @@ mod tests {
         );
         // Real audio inside the lag window still lands where it belongs.
         let at = enc.audio.buffer.next_sample_pts.unwrap();
-        enc.queue_audio(silent_audio_frame(1024, at)).expect("queue_audio");
+        enc.queue_audio(silent_audio_frame(1024, at))
+            .expect("queue_audio");
         assert_eq!(enc.audio.buffer.next_sample_pts, Some(at + 1024));
         enc.finish().expect("finish");
         assert_eq!(
