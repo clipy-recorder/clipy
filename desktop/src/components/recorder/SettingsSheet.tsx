@@ -32,13 +32,14 @@ import { LOCAL_EDITION } from "../../lib/edition";
 import { LocalPreferences } from "../../edition-local/LocalPreferences";
 import { CameraLookRows } from "./CameraLookRows";
 import { CameraViewRows } from "./CameraViewRows";
+import { AdvancedTab } from "./AdvancedTab";
 import { ShortcutsEditor } from "./ShortcutsEditor";
 import { TranscriptionTab } from "./TranscriptionTab";
 import { WindowCaptureChoice } from "./WindowCaptureChoice";
 import { RecordingsLocationRow } from "../RecordingsLocation";
 import { Icon, InlineSelect, PrimaryButton, SectionTitle, SettingRow, Switch, tabKeyTarget, type IconName } from "./ui";
 
-export type SettingsTab = "enhance" | "video" | "transcription" | "preferences" | "shortcuts";
+export type SettingsTab = "enhance" | "video" | "transcription" | "preferences" | "shortcuts" | "advanced";
 
 /**
  * Transcription has its own tab in the official app, Mac and Windows (the
@@ -54,6 +55,7 @@ export const SETTINGS_TABS: SettingsTab[] = [
   ...(HAS_TRANSCRIPTION_TAB ? (["transcription"] as const) : []),
   "preferences",
   "shortcuts",
+  "advanced",
 ];
 
 const TAB_ICONS: Record<SettingsTab, IconName> = {
@@ -62,6 +64,7 @@ const TAB_ICONS: Record<SettingsTab, IconName> = {
   transcription: "waveform",
   preferences: "settings",
   shortcuts: "keyboard",
+  advanced: "bug",
 };
 
 /** The last "Check for updates" run from Settings, shown under that row. */
@@ -152,8 +155,8 @@ export interface SettingsSheetProps {
 }
 
 /**
- * Settings in five tabs (four in Clipy Local): Enhance, Video & audio,
- * Transcription, Preferences and Shortcuts, shown in the Settings window
+ * Settings in six tabs (five in Clipy Local): Enhance, Video & audio,
+ * Transcription, Preferences, Shortcuts and Advanced, shown in the Settings window
  * (`routes/SettingsWindow.tsx`) with the tabs as a sidebar. It is the only
  * place Settings appears: every Settings button in the popover opens that
  * window (the popover's compact sheet is gone).
@@ -476,6 +479,12 @@ export function SettingsSheet(p: SettingsSheetProps) {
               onChange={onShortcutsChange}
               clipboardHistoryEnabled={clipboardHistory}
             />
+          </div>
+        )}
+
+        {tab === "advanced" && (
+          <div key="advanced" className="clipy-fade-in pb-4">
+            <AdvancedTab />
           </div>
         )}
 

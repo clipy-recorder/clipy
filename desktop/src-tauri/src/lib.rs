@@ -82,6 +82,8 @@ mod local_media;
 // capture would draw it as a black box instead.
 #[cfg(any(target_os = "windows", test))]
 mod capture_exclusion;
+mod capture_visibility;
+mod debug_overlay;
 mod denoise;
 mod encoder;
 mod recording;
@@ -578,6 +580,8 @@ pub fn run() {
             commands::get_cursor_trail_enabled,
             commands::get_cursor_trail_available,
             commands::update_show_recording_controls,
+            capture_visibility::get_advanced_settings,
+            capture_visibility::set_advanced_settings,
             commands::list_capture_sources,
             commands::get_source_thumbnail,
             commands::list_audio_input_devices,
@@ -750,6 +754,9 @@ pub fn run() {
             if let Err(err) = app_menu::install(app.handle()) {
                 tracing::warn!("app menu setup failed: {err:#}");
             }
+            // Before any window that Settings → Advanced can put into a
+            // recording sets its capture sharing.
+            capture_visibility::load(app.handle());
             recording_controls::init(app.handle())?;
             window_picker::init(app.handle());
             commands::load_webcam_window_frames(app.handle());
@@ -1096,11 +1103,13 @@ fn set_recording_controls_visible(app: &tauri::AppHandle, visible: bool) -> anyh
     {
         window.set_visible_on_all_workspaces(true)?;
         if let Ok(ns_window) = window.ns_window() {
-            unsafe { commands::set_window_sharing_none(ns_window) };
+            unsafe {
+                capture_visibility::apply_sharing(ns_window, capture_visibility::Surface::Controls)
+            };
         }
     }
     #[cfg(target_os = "windows")]
-    commands::exclude_window_from_capture(&window);
+    capture_visibility::apply_affinity(&window, capture_visibility::Surface::Controls);
     crate::cursor_track::set_ignore_cursor_events(&window, false)?;
     window.set_always_on_top(true)?;
     window.show()?;

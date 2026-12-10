@@ -1409,16 +1409,23 @@ fn create_window(app: &AppHandle) -> Result<tauri::WebviewWindow, String> {
             if let Ok(ns_window) = sharing_window.ns_window() {
                 // SAFETY: the live Tauri window owns this NSWindow, and AppKit
                 // is called on the main thread.
-                unsafe { crate::commands::set_window_sharing_none(ns_window) };
+                unsafe {
+                    crate::capture_visibility::apply_sharing(
+                        ns_window,
+                        crate::capture_visibility::Surface::Clipboard,
+                    )
+                };
             }
             Ok(())
         })?;
     }
-    // Copied text can be anything, passwords included: never in a recording.
-    // (On Linux nothing can keep a window out of the capture, so the picker
-    // stays closed during a take instead: see `take_under_way`.)
+    // Copied text can be anything, passwords included: never in a recording,
+    // unless the user turned on Settings → Advanced → Clipboard picker to
+    // show it on purpose. (On Linux nothing can keep a window out of the
+    // capture, so the picker stays closed during a take instead, with the
+    // same exception: see `take_under_way`.)
     #[cfg(target_os = "windows")]
-    crate::commands::exclude_window_from_capture(&window);
+    crate::capture_visibility::apply_affinity(&window, crate::capture_visibility::Surface::Clipboard);
     Ok(window)
 }
 
@@ -1455,7 +1462,9 @@ fn close_picker_when_a_take_starts(app: &AppHandle) {
         let Ok(state) = serde_json::from_str::<crate::types::RecordingStateDto>(event.payload()) else {
             return;
         };
-        if !phase_is_recorded(state.phase) {
+        if !phase_is_recorded(state.phase)
+            || crate::capture_visibility::records(crate::capture_visibility::Surface::Clipboard)
+        {
             return;
         }
         let open = handle
@@ -1522,7 +1531,9 @@ pub async fn toggle_picker(app: AppHandle) -> Result<(), String> {
         }
     }
     #[cfg(target_os = "linux")]
-    if take_under_way(&app) {
+    if take_under_way(&app)
+        && !crate::capture_visibility::records(crate::capture_visibility::Surface::Clipboard)
+    {
         notify(&app, &crate::i18n::t("notifications.clipboardClosedWhileRecording"));
         return Ok(());
     }
@@ -1549,7 +1560,7 @@ pub async fn toggle_picker(app: AppHandle) -> Result<(), String> {
     // draws it black depends on the session and that display, both of which
     // can change while the window is reused.
     #[cfg(target_os = "windows")]
-    crate::commands::exclude_window_from_capture(&window);
+    crate::capture_visibility::apply_affinity(&window, crate::capture_visibility::Surface::Clipboard);
     window.show().map_err(|e| e.to_string())?;
     window.set_focus().ok();
     let _ = app.emit_to(LABEL, EVENT_OPENED, ());

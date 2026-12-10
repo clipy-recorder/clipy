@@ -299,6 +299,11 @@ struct CaptureCounters {
     /// Lets the Mac first-frame guard tell "nothing arrived" apart from
     /// "frames arrived and none could be used".
     rejected_source_frames: std::sync::atomic::AtomicU64,
+    /// Microphone and system audio chunks the pump took in (muted mic
+    /// chunks included: they show the device is still delivering). Read by
+    /// the debug overlay only.
+    mic_chunks: std::sync::atomic::AtomicU64,
+    system_audio_chunks: std::sync::atomic::AtomicU64,
 }
 
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
@@ -309,6 +314,31 @@ impl CaptureCounters {
             source_video_frames: std::sync::atomic::AtomicU64::new(0),
             last_source_frame_ms: std::sync::atomic::AtomicU64::new(0),
             rejected_source_frames: std::sync::atomic::AtomicU64::new(0),
+            mic_chunks: std::sync::atomic::AtomicU64::new(0),
+            system_audio_chunks: std::sync::atomic::AtomicU64::new(0),
+        }
+    }
+
+    fn note_mic_chunk(&self) {
+        self.mic_chunks
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// System audio on macOS, loopback on Windows and Linux.
+    fn note_system_audio_chunk(&self) {
+        self.system_audio_chunks
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// What the debug overlay shows about the pump.
+    fn overlay_snapshot(&self) -> crate::debug_overlay::PumpSnapshot {
+        use std::sync::atomic::Ordering;
+        crate::debug_overlay::PumpSnapshot {
+            source_video_frames: self.source_video_frames(),
+            rejected_source_frames: self.rejected_source_frames.load(Ordering::Relaxed),
+            last_source_frame_ms: self.last_source_frame_ms(),
+            mic_chunks: self.mic_chunks.load(Ordering::Relaxed),
+            system_audio_chunks: self.system_audio_chunks.load(Ordering::Relaxed),
         }
     }
 
@@ -950,6 +980,12 @@ impl RecordingController {
             crate::commands::teardown_webcam_bubble(app);
         }
         let capture_source = stamp_window_capture(capture_source, source.as_ref(), window_only);
+        let capture_source = stamp_clipy_ui(
+            capture_source,
+            source.as_ref(),
+            window_only,
+            crate::capture_visibility::current().recorded_surfaces(),
+        );
 
         // Linux waits on the X server here (up to a second for a minimised
         // window to come back), so it runs off the async runtime.
@@ -2231,8 +2267,43 @@ fn stamp_window_capture(
             window_title: None,
             controlled_evidence: None,
             window_capture: Some(mode),
+            clipy_ui_recorded: Vec::new(),
         }),
     }
+}
+
+/// Records on the capture metadata which of Clipy's own windows Settings →
+/// Advanced put into this take. A window recorded by itself cannot contain
+/// them, so that take records none. A take with no picker metadata gets a
+/// minimal record of its own, as in `stamp_window_capture`.
+fn stamp_clipy_ui(
+    capture_source: Option<CaptureSourceMetadataDto>,
+    source: Option<&CaptureSourceDto>,
+    window_only: bool,
+    recorded: Vec<String>,
+) -> Option<CaptureSourceMetadataDto> {
+    if window_only || recorded.is_empty() {
+        return capture_source;
+    }
+    Some(match capture_source {
+        Some(metadata) => CaptureSourceMetadataDto {
+            clipy_ui_recorded: recorded,
+            ..metadata
+        },
+        None => CaptureSourceMetadataDto {
+            source_tab: match source {
+                Some(CaptureSourceDto::Window { .. }) => crate::types::RecordingSourceTab::Window,
+                Some(CaptureSourceDto::Area { .. }) => crate::types::RecordingSourceTab::Area,
+                _ => crate::types::RecordingSourceTab::Display,
+            },
+            source: source.cloned(),
+            window_app_name: None,
+            window_title: None,
+            controlled_evidence: None,
+            window_capture: None,
+            clipy_ui_recorded: recorded,
+        },
+    })
 }
 
 fn read_json_if_exists(path: &std::path::Path) -> Option<serde_json::Value> {
@@ -4996,6 +5067,7 @@ async fn start_capture<R: Runtime>(
                                 }
                             }
                             system_audio_chunks += 1;
+                            pump_counters.note_system_audio_chunk();
                         }
                     }
                     if let Some(rx) = mic_rx.as_mut() {
@@ -5043,6 +5115,7 @@ async fn start_capture<R: Runtime>(
                                 }
                             }
                             mic_chunks += 1;
+                            pump_counters.note_mic_chunk();
                         }
                     }
                     break;
@@ -5176,6 +5249,7 @@ async fn start_capture<R: Runtime>(
                                 }
                             }
                             system_audio_chunks += 1;
+                            pump_counters.note_system_audio_chunk();
                         }
                         None => { system_audio_rx = None; }
                     }
@@ -5238,6 +5312,7 @@ async fn start_capture<R: Runtime>(
                                 }
                             }
                             mic_chunks += 1;
+                            pump_counters.note_mic_chunk();
                         }
                         None => { mic_rx = None; }
                     }
@@ -5524,6 +5599,24 @@ async fn start_capture<R: Runtime>(
             started_at,
             file_path.to_path_buf(),
             Some(upload.health.clone()),
+        );
+    }
+    // Settings → Advanced: live numbers drawn into the take. Not for a
+    // window-only take, which would not contain it.
+    if crate::capture_visibility::records(crate::capture_visibility::Surface::DebugOverlay)
+        && !window_only
+    {
+        let counters = Arc::clone(&capture_counters);
+        crate::debug_overlay::spawn(
+            app.clone(),
+            recording_id.clone(),
+            state.clone(),
+            pause.clone(),
+            started_at,
+            file_path.to_path_buf(),
+            uploader.as_ref().map(|upload| upload.health.clone()),
+            Arc::new(move || counters.overlay_snapshot()),
+            crate::debug_overlay::TakeInfo::new(mode, source, width, height, FPS, audio),
         );
     }
     let active = ActiveRecording {
@@ -7205,6 +7298,8 @@ async fn start_capture<R: Runtime>(
     let pump_mic_silence_summary = Arc::clone(&mic_silence_summary);
 
     let pump_counters = Arc::new(CaptureCounters::new(Instant::now()));
+    // The debug overlay reads the same counters (Settings → Advanced).
+    let overlay_counters = Arc::clone(&pump_counters);
     let pump_recording_id = recording_id.clone();
     let pump_include_mic = audio.include_mic;
     let pump_include_system_audio = audio.include_system_audio;
@@ -7418,6 +7513,7 @@ async fn start_capture<R: Runtime>(
                             }
 
                             mic_chunks += 1;
+                            pump_counters.note_mic_chunk();
                         }
                     }
                     if let Some(rx) = loopback_rx.as_mut() {
@@ -7432,6 +7528,7 @@ async fn start_capture<R: Runtime>(
                                 tracing::error!("queue_win_audio loopback (drain): {e:#}");
                             }
                             loopback_chunks += 1;
+                            pump_counters.note_system_audio_chunk();
                         }
                     }
                     #[cfg(target_os = "linux")]
@@ -7485,6 +7582,7 @@ async fn start_capture<R: Runtime>(
                                 tracing::error!("queue_win_audio mic: {e:#}");
                             }
                             mic_chunks += 1;
+                            pump_counters.note_mic_chunk();
                         }
                         None => { mic_rx = None; }
                     }
@@ -7513,6 +7611,7 @@ async fn start_capture<R: Runtime>(
                                 tracing::error!("queue_win_audio loopback: {e:#}");
                             }
                             loopback_chunks += 1;
+                            pump_counters.note_system_audio_chunk();
                         }
                         None => { loopback_rx = None; }
                     }
@@ -7813,6 +7912,20 @@ async fn start_capture<R: Runtime>(
             Some(upload.health.clone()),
         );
     }
+    if crate::capture_visibility::records(crate::capture_visibility::Surface::DebugOverlay) {
+        let counters = Arc::clone(&overlay_counters);
+        crate::debug_overlay::spawn(
+            app.clone(),
+            recording_id.clone(),
+            state.clone(),
+            pause.clone(),
+            started_at,
+            file_path.to_path_buf(),
+            uploader.as_ref().map(|upload| upload.health.clone()),
+            Arc::new(move || counters.overlay_snapshot()),
+            crate::debug_overlay::TakeInfo::new(mode, source, width, height, FPS, audio),
+        );
+    }
     #[cfg(target_os = "linux")]
     let source_ended = screen.end_reason();
     let active = ActiveRecording {
@@ -7969,13 +8082,16 @@ async fn start_capture<R: Runtime>(
 /// on the phase event, both too late for a take with no countdown (agent
 /// bridge, Talk Show, countdown 0). Done on the main thread, so the hide has
 /// happened when this returns, and the X connection is synced so the server
-/// has unmapped them before the capturer's first read.
+/// has unmapped them before the capturer's first read. The picker stays when
+/// Advanced mode records it (Settings → Advanced).
 #[cfg(target_os = "linux")]
 fn hide_private_windows_for_take<R: Runtime>(app: &AppHandle<R>) {
     // `paste_fallback::mac::LABEL` and `clipboard_history::LABEL`.
     const PASTE_POP_UP: &str = "paste-fallback";
     const CLIPBOARD_PICKER: &str = "clipboard";
-    let hidden = crate::commands::run_on_main_thread_result(app, "hide pop-ups for a take", |app| {
+    let keep_picker =
+        crate::capture_visibility::records(crate::capture_visibility::Surface::Clipboard);
+    let hidden = crate::commands::run_on_main_thread_result(app, "hide pop-ups for a take", move |app| {
         let visible = |label: &str| {
             app.get_webview_window(label)
                 .is_some_and(|window| window.is_visible().unwrap_or(false))
@@ -7984,7 +8100,7 @@ fn hide_private_windows_for_take<R: Runtime>(app: &AppHandle<R>) {
         // real runtime; any other (tests) just hides the windows.
         let wry = (&app as &dyn std::any::Any).downcast_ref::<AppHandle<tauri::Wry>>();
         for label in [PASTE_POP_UP, CLIPBOARD_PICKER] {
-            if !visible(label) {
+            if !visible(label) || (label == CLIPBOARD_PICKER && keep_picker) {
                 continue;
             }
             match (wry, label) {
@@ -9439,10 +9555,36 @@ mod cursor_sidecar_tests {
             window_title: Some("Docs".into()),
             controlled_evidence: None,
             window_capture: None,
+            clipy_ui_recorded: Vec::new(),
         };
         let stamped = super::stamp_window_capture(Some(picked), Some(&window), true).unwrap();
         assert_eq!(stamped.window_title.as_deref(), Some("Docs"));
         assert_eq!(stamped.window_capture, Some(WindowCaptureModeDto::Window));
+    }
+
+    #[test]
+    fn clipy_ui_is_recorded_on_the_capture_metadata_only_when_it_can_be_in_frame() {
+        use crate::types::{CaptureSourceDto, RecordingSourceTab};
+        let controls = vec!["recordingControls".to_string()];
+        let display = CaptureSourceDto::Display { id: 1 };
+
+        // An ordinary take keeps whatever it had, including nothing.
+        assert!(super::stamp_clipy_ui(None, Some(&display), false, Vec::new()).is_none());
+
+        // A display take without picker metadata gets a minimal record.
+        let stamped = super::stamp_clipy_ui(None, Some(&display), false, controls.clone()).unwrap();
+        assert_eq!(stamped.source_tab, RecordingSourceTab::Display);
+        assert_eq!(stamped.clipy_ui_recorded, controls);
+        let json = serde_json::to_value(&stamped).unwrap();
+        assert_eq!(json["clipyUiRecorded"], serde_json::json!(["recordingControls"]));
+
+        // A window recorded by itself cannot contain Clipy's windows.
+        assert!(super::stamp_clipy_ui(None, Some(&display), true, controls.clone()).is_none());
+
+        // An ordinary take does not write the key at all.
+        let window = CaptureSourceDto::Window { id: 7 };
+        let plain = super::stamp_window_capture(None, Some(&window), false).unwrap();
+        assert!(serde_json::to_value(&plain).unwrap().get("clipyUiRecorded").is_none());
     }
 
     #[cfg(target_os = "macos")]
@@ -10587,6 +10729,7 @@ mod cursor_sidecar_tests {
             window_title: Some("Untitled".to_string()),
             controlled_evidence: None,
             window_capture: Some(crate::types::WindowCaptureModeDto::Window),
+            clipy_ui_recorded: Vec::new(),
         };
         super::write_cursor_sidecars(
             &mp4,

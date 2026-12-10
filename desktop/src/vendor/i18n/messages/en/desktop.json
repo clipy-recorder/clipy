@@ -171,7 +171,8 @@
       "localUploadNotSealed": "Stop the recording first, then upload it.",
       "localUploadSignIn": "Sign in to Clipy to upload this recording.",
       "localUploadCancelled": "Upload cancelled.",
-      "localUploadFailed": "The upload did not finish. Check your connection and try again."
+      "localUploadFailed": "The upload did not finish. Check your connection and try again.",
+      "advancedDuringRecording": "Finish or cancel the recording first. Advanced settings apply from your next recording."
     },
     "sources": {
       "chooseInSystemDialogLinux": "Choose in the system dialog"
@@ -365,7 +366,8 @@
       "video": "Video & audio",
       "transcription": "Transcription",
       "preferences": "Preferences",
-      "shortcuts": "Shortcuts"
+      "shortcuts": "Shortcuts",
+      "advanced": "Advanced"
     },
     "transcriptionTab": {
       "modelTitle": "Models on this {device}",
@@ -693,6 +695,31 @@
       "saving": "Saving…",
       "saved": "Saved.",
       "notRecommended": "Not recommended on this {device}"
+    },
+    "advanced": {
+      "intro": "For showing a problem with Clipy itself, for example when support asks you to. Changes apply from your next recording.",
+      "mode": {
+        "title": "Advanced mode",
+        "subtitle": "Turns on the options below. When it is off, recordings never show Clipy's own windows."
+      },
+      "controls": {
+        "title": "Show Clipy's controls in recordings",
+        "subtitle": "The recording dock, its tips and the camera toolbar appear in what you record.",
+        "linux": "Linux records every window on screen, so Clipy's controls already appear in your recordings."
+      },
+      "clipboard": {
+        "title": "Show the clipboard picker in recordings",
+        "subtitle": "The picker and what you copied appear in what you record. Check the recording before you share it.",
+        "linux": "The picker can open during a recording and appears in it, with what you copied. Check the recording before you share it."
+      },
+      "overlay": {
+        "title": "Show a debug overlay in recordings",
+        "subtitle": "A small panel in the top corner of what you record shows live numbers about the recording, such as frame rate, audio, upload and memory, and is recorded with it."
+      },
+      "footer": {
+        "mac": "A recording of one window by itself never shows them. Record your screen or an area instead.",
+        "other": "Recordings made with these on note that Clipy's windows are in the picture."
+      }
     }
   },
   "ui": {

@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "debug-overlay",
+  "description": "Receive the debug overlay's live recording numbers (Settings → Advanced)",
+  "windows": ["debug-overlay"],
+  "permissions": ["core:event:default"]
+}

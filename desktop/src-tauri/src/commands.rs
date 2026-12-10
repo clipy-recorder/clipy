@@ -1216,13 +1216,19 @@ pub(crate) fn reveal_webcam_controls<R: Runtime>(app: &AppHandle<R>) -> Result<(
             .map_err(|e| format!("webcam controls workspaces: {e}"))?;
         if let Ok(ns_window) = controls.ns_window() {
             // The camera window stays readable by ScreenCaptureKit, while
-            // this separate interaction layer is visible only to the user.
-            unsafe { set_window_sharing_none(ns_window) };
+            // this separate interaction layer is visible only to the user,
+            // unless Settings → Advanced puts Clipy's controls in recordings.
+            unsafe {
+                crate::capture_visibility::apply_sharing(
+                    ns_window,
+                    crate::capture_visibility::Surface::Controls,
+                )
+            };
         }
     }
     // Same intent on Windows: the bubble is captured, the toolbar is not.
     #[cfg(target_os = "windows")]
-    exclude_window_from_capture(&controls);
+    crate::capture_visibility::apply_affinity(&controls, crate::capture_visibility::Surface::Controls);
     controls
         .show()
         .map_err(|e| format!("show webcam controls: {e}"))?;
@@ -2048,6 +2054,25 @@ pub(crate) fn exclude_window_from_capture<R: tauri::Runtime>(window: &tauri::Web
                 affinity = affinity.0,
                 "SetWindowDisplayAffinity failed: {err}"
             );
+        }
+    }
+}
+
+/// Opposite of `exclude_window_from_capture`: the window is drawn into every
+/// screen capture (`WDA_NONE`). Used for the windows Settings → Advanced puts
+/// into recordings (`capture_visibility`).
+#[cfg(target_os = "windows")]
+pub(crate) fn include_window_in_capture<R: tauri::Runtime>(window: &tauri::WebviewWindow<R>) {
+    use windows::Win32::UI::WindowsAndMessaging::{SetWindowDisplayAffinity, WDA_NONE};
+
+    let Some(hwnd) = window_hwnd(window) else {
+        return;
+    };
+    // SAFETY: Category 8 — FFI contract. `hwnd` is a live top-level window
+    // owned by this process; the call only sets a display-affinity flag.
+    unsafe {
+        if let Err(err) = SetWindowDisplayAffinity(hwnd, WDA_NONE) {
+            tracing::warn!(label = window.label(), "SetWindowDisplayAffinity(WDA_NONE) failed: {err}");
         }
     }
 }
@@ -2951,11 +2976,13 @@ pub(crate) fn set_recording_controls_layout_for_rect(
         .get_webview_window("stop-controls")
         .ok_or_else(|| "recording controls window missing".to_string())?;
 
+    let source_rect = rect
+        .filter(|r| r.width >= 2.0 && r.height >= 2.0)
+        .map(|r| source_rect_to_logical(&window, r));
+    // Advanced mode's debug overlay sits in the same recorded area.
+    crate::debug_overlay::remember_source_rect(source_rect);
     let (width, height, x, y) =
-        if let Some(source) = rect
-            .filter(|r| r.width >= 2.0 && r.height >= 2.0)
-            .map(|r| source_rect_to_logical(&window, r))
-        {
+        if let Some(source) = source_rect {
             recording_controls_layout_in_source(source, webcam.as_ref())
         } else if let Ok(Some(monitor)) = window.primary_monitor() {
             let scale = monitor.scale_factor();
@@ -2995,12 +3022,18 @@ pub(crate) fn set_recording_controls_layout_for_rect(
     {
         if let Ok(ns_window) = window.ns_window() {
             // SAFETY: same NSWindow sharing call used by the webcam bubble;
-            // this keeps the live stop controls out of display captures.
-            unsafe { set_window_sharing_none(ns_window) };
+            // this keeps the live stop controls out of display captures
+            // unless Settings → Advanced puts them in recordings.
+            unsafe {
+                crate::capture_visibility::apply_sharing(
+                    ns_window,
+                    crate::capture_visibility::Surface::Controls,
+                )
+            };
         }
     }
     #[cfg(target_os = "windows")]
-    exclude_window_from_capture(&window);
+    crate::capture_visibility::apply_affinity(&window, crate::capture_visibility::Surface::Controls);
     Ok(())
 }
 
@@ -5557,6 +5590,7 @@ fn ensure_dev_e2e_cursor_sidecars(
         window_title: Some("Synthetic Cursor Track".to_string()),
         controlled_evidence: Some("synthetic-cursor-e2e".to_string()),
         window_capture: None,
+        clipy_ui_recorded: Vec::new(),
     };
     crate::recording::write_cursor_sidecars(
         &recording.local_file_path,

@@ -283,7 +283,10 @@ pub fn set_recording_controls_hint(
     // is excluded again on Windows 10 is simply recorded, never black.
     #[cfg(target_os = "windows")]
     if !overlay.is_visible().unwrap_or(true) {
-        crate::commands::exclude_window_from_capture(&overlay);
+        crate::capture_visibility::apply_affinity(
+            &overlay,
+            crate::capture_visibility::Surface::Controls,
+        );
     }
     overlay.show().map_err(|e| e.to_string())
 }
@@ -322,12 +325,20 @@ pub fn init(app: &AppHandle) -> tauri::Result<()> {
         {
             window.set_visible_on_all_workspaces(true)?;
             if let Ok(ns_window) = window.ns_window() {
-                unsafe { crate::commands::set_window_sharing_none(ns_window) };
+                unsafe {
+                    crate::capture_visibility::apply_sharing(
+                        ns_window,
+                        crate::capture_visibility::Surface::Controls,
+                    )
+                };
             }
         }
         #[cfg(target_os = "windows")]
         if excludable {
-            crate::commands::exclude_window_from_capture(&window);
+            crate::capture_visibility::apply_affinity(
+                &window,
+                crate::capture_visibility::Surface::Controls,
+            );
         }
     }
     Ok(())

@@ -36,6 +36,7 @@ import Library from "./routes/Library";
 import CursorTarget from "./routes/CursorTarget";
 import CursorTrail from "./routes/CursorTrail";
 import DictationPill from "./routes/DictationPill";
+import DebugOverlay from "./routes/DebugOverlay";
 import { LOCAL_EDITION } from "./lib/edition";
 import {
   cachedDesktopConfig,
@@ -158,6 +159,7 @@ function AppRoutes() {
     hash === "#cursor-target" ||
     hash === "#cursor-trail" ||
     hash === "#dictation-pill" ||
+    hash === "#debug-overlay" ||
     hash === "#onboarding" ||
     hash.startsWith("#whats-new") ||
     hash.startsWith("#settings") ||
@@ -261,6 +263,7 @@ function AppRoutes() {
   if (hash === "#cursor-target") return <CursorTarget />;
   if (hash === "#cursor-trail") return <CursorTrail />;
   if (hash === "#dictation-pill") return <DictationPill />;
+  if (hash === "#debug-overlay") return <DebugOverlay />;
   if (hash === "#onboarding") return <Onboarding />;
   if (hash.startsWith("#whats-new")) return <WhatsNew />;
   if (hash.startsWith("#settings")) return <SettingsWindow />;

@@ -171,7 +171,8 @@
       "localUploadNotSealed": "Detén primero la grabación y luego súbela.",
       "localUploadSignIn": "Inicia sesión en Clipy para subir esta grabación.",
       "localUploadCancelled": "Subida cancelada.",
-      "localUploadFailed": "La subida no terminó. Comprueba tu conexión e inténtalo de nuevo."
+      "localUploadFailed": "La subida no terminó. Comprueba tu conexión e inténtalo de nuevo.",
+      "advancedDuringRecording": "Termina o cancela la grabación primero. Los ajustes avanzados se aplican desde tu próxima grabación."
     },
     "sources": {
       "chooseInSystemDialogLinux": "Elegir en el cuadro de diálogo del sistema"
@@ -257,7 +258,8 @@
       "enhance": "Mejorar imagen",
       "video": "Video y audio",
       "preferences": "Preferencias",
-      "shortcuts": "Atajos"
+      "shortcuts": "Atajos",
+      "advanced": "Avanzado"
     },
     "clipboardSubtitle": {
       "off": "Pega cualquier cosa que copiaste antes. Se queda en esta {device}.",
@@ -386,6 +388,31 @@
       "title": "Idioma",
       "subtitle": "Menús, ventanas y notificaciones. El predeterminado del sistema sigue el idioma de {os}.",
       "label": "Idioma"
+    },
+    "advanced": {
+      "intro": "Para mostrar un problema con Clipy, por ejemplo cuando te lo pide soporte. Los cambios se aplican desde tu próxima grabación.",
+      "mode": {
+        "title": "Modo avanzado",
+        "subtitle": "Activa las opciones de abajo. Si está desactivado, las grabaciones nunca muestran las ventanas de Clipy."
+      },
+      "controls": {
+        "title": "Mostrar los controles de Clipy en las grabaciones",
+        "subtitle": "El panel de grabación, sus consejos y la barra de la cámara aparecen en lo que grabas.",
+        "linux": "Linux graba todas las ventanas en pantalla, así que los controles de Clipy ya aparecen en tus grabaciones."
+      },
+      "clipboard": {
+        "title": "Mostrar el selector del portapapeles en las grabaciones",
+        "subtitle": "El selector y lo que copiaste aparecen en lo que grabas. Revisa la grabación antes de compartirla.",
+        "linux": "El selector puede abrirse durante una grabación y aparece en ella, con lo que copiaste. Revisa la grabación antes de compartirla."
+      },
+      "overlay": {
+        "title": "Mostrar un panel de depuración en las grabaciones",
+        "subtitle": "Un pequeño panel en la esquina superior de lo que grabas muestra datos en vivo de la grabación, como la velocidad de fotogramas, el audio, la subida y la memoria, y queda grabado con ella."
+      },
+      "footer": {
+        "mac": "Una grabación de una sola ventana nunca los muestra. Graba la pantalla o un área.",
+        "other": "Las grabaciones hechas con estas opciones indican que las ventanas de Clipy están en la imagen."
+      }
     }
   },
   "ui": {

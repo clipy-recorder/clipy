@@ -171,7 +171,8 @@
       "localUploadNotSealed": "Pare a gravação primeiro e depois envie.",
       "localUploadSignIn": "Entre no Clipy para enviar esta gravação.",
       "localUploadCancelled": "Envio cancelado.",
-      "localUploadFailed": "O envio não terminou. Verifique sua conexão e tente de novo."
+      "localUploadFailed": "O envio não terminou. Verifique sua conexão e tente de novo.",
+      "advancedDuringRecording": "Termine ou cancele a gravação primeiro. As configurações avançadas valem a partir da próxima gravação."
     },
     "sources": {
       "chooseInSystemDialogLinux": "Escolher na caixa de diálogo do sistema"
@@ -257,7 +258,8 @@
       "enhance": "Aprimorar",
       "video": "Vídeo e áudio",
       "preferences": "Preferências",
-      "shortcuts": "Atalhos"
+      "shortcuts": "Atalhos",
+      "advanced": "Avançado"
     },
     "clipboardSubtitle": {
       "off": "Cole qualquer coisa que você copiou antes. Fica neste {device}.",
@@ -386,6 +388,31 @@
       "title": "Idioma",
       "subtitle": "Menus, janelas e notificações. O padrão do sistema segue o idioma do seu {os}.",
       "label": "Idioma"
+    },
+    "advanced": {
+      "intro": "Para mostrar um problema com o próprio Clipy, por exemplo quando o suporte pedir. As mudanças valem a partir da próxima gravação.",
+      "mode": {
+        "title": "Modo avançado",
+        "subtitle": "Ativa as opções abaixo. Desativado, as gravações nunca mostram as janelas do Clipy."
+      },
+      "controls": {
+        "title": "Mostrar os controles do Clipy nas gravações",
+        "subtitle": "O painel de gravação, as dicas e a barra da câmera aparecem no que você grava.",
+        "linux": "O Linux grava todas as janelas na tela, então os controles do Clipy já aparecem nas suas gravações."
+      },
+      "clipboard": {
+        "title": "Mostrar o seletor da área de transferência nas gravações",
+        "subtitle": "O seletor e o que você copiou aparecem no que você grava. Confira a gravação antes de compartilhar.",
+        "linux": "O seletor pode abrir durante uma gravação e aparece nela, com o que você copiou. Confira a gravação antes de compartilhar."
+      },
+      "overlay": {
+        "title": "Mostrar um painel de depuração nas gravações",
+        "subtitle": "Um pequeno painel no canto superior do que você grava mostra dados ao vivo da gravação, como taxa de quadros, áudio, envio e memória, e é gravado junto com ela."
+      },
+      "footer": {
+        "mac": "Uma gravação de uma única janela nunca os mostra. Grave a tela ou uma área.",
+        "other": "Gravações feitas com estas opções indicam que as janelas do Clipy estão na imagem."
+      }
     }
   },
   "ui": {

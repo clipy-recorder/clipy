@@ -171,7 +171,8 @@
       "localUploadNotSealed": "请先停止录制，再上传。",
       "localUploadSignIn": "登录 Clipy 后即可上传此录制。",
       "localUploadCancelled": "已取消上传。",
-      "localUploadFailed": "上传未完成。请检查网络连接后重试。"
+      "localUploadFailed": "上传未完成。请检查网络连接后重试。",
+      "advancedDuringRecording": "请先结束或取消录制。高级设置从下一次录制开始生效。"
     },
     "sources": {
       "chooseInSystemDialogLinux": "在系统对话框中选择"
@@ -257,7 +258,8 @@
       "enhance": "增强",
       "video": "视频和音频",
       "preferences": "偏好设置",
-      "shortcuts": "快捷键"
+      "shortcuts": "快捷键",
+      "advanced": "高级"
     },
     "clipboardSubtitle": {
       "off": "粘贴你之前复制过的任何内容。只保存在这台 {device} 上。",
@@ -386,6 +388,31 @@
       "title": "语言",
       "subtitle": "菜单、窗口和通知。“系统默认”会跟随你的 {os} 语言。",
       "label": "语言"
+    },
+    "advanced": {
+      "intro": "用于展示 Clipy 本身的问题，例如客服请你这样做时。更改从下一次录制开始生效。",
+      "mode": {
+        "title": "高级模式",
+        "subtitle": "启用下面的选项。关闭时，录制内容中绝不会出现 Clipy 自己的窗口。"
+      },
+      "controls": {
+        "title": "在录制中显示 Clipy 的控件",
+        "subtitle": "录制工具栏、提示和摄像头工具栏会出现在录制内容中。",
+        "linux": "Linux 会录制屏幕上的所有窗口，因此 Clipy 的控件已经出现在你的录制中。"
+      },
+      "clipboard": {
+        "title": "在录制中显示剪贴板选择器",
+        "subtitle": "选择器和你复制的内容会出现在录制中。分享前请先检查录制内容。",
+        "linux": "录制期间可以打开选择器，它和你复制的内容会出现在录制中。分享前请先检查录制内容。"
+      },
+      "overlay": {
+        "title": "在录制中显示调试面板",
+        "subtitle": "在录制区域的上角显示一个小面板，实时显示帧率、音频、上传和内存等录制数据，面板也会一同录入。"
+      },
+      "footer": {
+        "mac": "只录制单个窗口时不会显示它们。请改为录制屏幕或区域。",
+        "other": "开启这些选项录制的内容会注明画面中有 Clipy 的窗口。"
+      }
     }
   },
   "ui": {

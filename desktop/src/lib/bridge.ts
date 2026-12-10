@@ -2080,6 +2080,72 @@ export function hideClipboardHistory(): Promise<void> {
   return invoke<void>("hide_clipboard_history");
 }
 
+/** Settings → Advanced: which of Clipy's own windows recordings show. */
+export interface AdvancedSettingsDto {
+  enabled: boolean;
+  recordControls: boolean;
+  recordClipboard: boolean;
+  /** Live recorder numbers drawn into each take (`debug_overlay.rs`). */
+  debugOverlay: boolean;
+}
+
+export function getAdvancedSettings(): Promise<AdvancedSettingsDto> {
+  return invoke<AdvancedSettingsDto>("get_advanced_settings");
+}
+
+/** Refused while a recording is under way; applies from the next one. */
+export function setAdvancedSettings(settings: AdvancedSettingsDto): Promise<AdvancedSettingsDto> {
+  return invoke<AdvancedSettingsDto>("set_advanced_settings", { settings });
+}
+
+export function onAdvancedSettingsChanged(handler: (settings: AdvancedSettingsDto) => void): Promise<UnlistenFn> {
+  return listenIfAvailable<AdvancedSettingsDto>("advanced-settings-changed", (event) => handler(event.payload));
+}
+
+/** Problems the debug overlay flags, as `debug_overlay::warnings` names them. */
+export type DebugOverlayWarning =
+  | "noFrames"
+  | "rejectedFrames"
+  | "micNotOpen"
+  | "micStalled"
+  | "uploadBackedUp"
+  | "uploadFailed";
+
+/** One update of the debug overlay (`debug_overlay::OverlayStats`), once a second. */
+export interface DebugOverlayStats {
+  version: string;
+  os: string;
+  recordingId: string;
+  elapsedMs: number;
+  paused: boolean;
+  mode: "instant" | "local";
+  source: "display" | "window" | "area" | "camera";
+  width: number;
+  height: number;
+  targetFps: number;
+  framesPerSec: number | null;
+  sourceFrames: number;
+  rejectedFrames: number;
+  lastFrameAgoMs: number | null;
+  mic: boolean;
+  micOpen: boolean;
+  micMuted: boolean;
+  micChunksPerSec: number | null;
+  systemAudio: boolean;
+  systemAudioChunksPerSec: number | null;
+  recordedBytes: number | null;
+  uploadedBytes: number | null;
+  backlogBytes: number | null;
+  upload: "none" | "ok" | "backpressure" | "failed";
+  memoryMb: number | null;
+  cpuPercent: number | null;
+  warnings: DebugOverlayWarning[];
+}
+
+export function onDebugOverlayStats(handler: (stats: DebugOverlayStats) => void): Promise<UnlistenFn> {
+  return listenIfAvailable<DebugOverlayStats>("debug-overlay:stats", (event) => handler(event.payload));
+}
+
 export function getClipboardHistoryEnabled(): Promise<boolean> {
   return invoke<boolean>("get_clipboard_history_enabled");
 }

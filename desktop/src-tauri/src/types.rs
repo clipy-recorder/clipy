@@ -585,6 +585,12 @@ pub struct CaptureSourceMetadataDto {
     /// Absent on other sources and on sidecars written before 2026-10-06.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub window_capture: Option<WindowCaptureModeDto>,
+    /// Clipy's own windows that Settings → Advanced put into this take
+    /// (`capture_visibility::Surface::name`: `recordingControls`,
+    /// `clipboardPicker`), so a reader knows they are Clipy and not the
+    /// user's screen. Empty, and left out, on an ordinary take.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub clipy_ui_recorded: Vec<String>,
 }
 
 impl CaptureSourceMetadataDto {
@@ -623,6 +629,7 @@ impl From<&RecordingSettingsDto> for CaptureSourceMetadataDto {
             window_title: settings.window_title.clone(),
             controlled_evidence: None,
             window_capture: None,
+            clipy_ui_recorded: Vec::new(),
         }
         .normalized()
     }

@@ -121,7 +121,7 @@ fn upload_backlog_mb(recorded_bytes: u64, bytes_uploaded: u64) -> f64 {
 /// Share of one core this process used between two readings, as Activity
 /// Monitor and Task Manager's per-process column show it (so it can exceed
 /// 100 on a multi-core machine). One decimal place.
-fn cpu_percent(
+pub(crate) fn cpu_percent(
     previous: Option<(Instant, Duration)>,
     now: (Instant, Option<Duration>),
 ) -> Option<f64> {
@@ -237,7 +237,7 @@ pub(crate) fn total_memory_bytes() -> Option<u64> {
     platform::system_memory().0
 }
 
-fn read_resources() -> ResourceSnapshot {
+pub(crate) fn read_resources() -> ResourceSnapshot {
     let (system_memory_total_bytes, system_memory_available_bytes) = platform::system_memory();
     ResourceSnapshot {
         process_memory_bytes: platform::process_memory(),

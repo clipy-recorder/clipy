@@ -796,6 +796,85 @@ body,
   animation: countdown-sweep 1s linear both;
 }
 
+/* Debug overlay (Settings → Advanced): live recorder numbers, recorded
+   with the take. Opaque so it reads over any screen, in a small
+   transparent window, so no outer shadow or backdrop-filter. */
+.debug-overlay {
+  width: 100%;
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: #0a0d16;
+  color: #e8ebf2;
+  font-family: ui-monospace, "SF Mono", Menlo, Consolas, "DejaVu Sans Mono", monospace;
+  font-size: 11px;
+  line-height: 1.45;
+  font-variant-numeric: tabular-nums;
+}
+
+.debug-overlay-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 4px;
+  font-weight: 600;
+}
+
+.debug-overlay-dot {
+  width: 7px;
+  height: 7px;
+  flex: none;
+  border-radius: 9999px;
+  background: #ff4d29;
+}
+
+.debug-overlay-dot[data-paused] {
+  background: #f5b13d;
+}
+
+.debug-overlay-muted {
+  margin-left: auto;
+  font-weight: 400;
+  color: rgba(232, 235, 242, 0.62);
+}
+
+.debug-overlay dl {
+  margin: 0;
+}
+
+.debug-overlay-row {
+  display: flex;
+  gap: 8px;
+}
+
+.debug-overlay-row dt {
+  width: 44px;
+  flex: none;
+  color: rgba(232, 235, 242, 0.62);
+}
+
+.debug-overlay-row dd {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.debug-overlay-warnings {
+  margin: 4px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.debug-overlay-warnings li {
+  color: #f5b13d;
+  font-weight: 600;
+}
+
+.debug-overlay-warnings li[data-severe] {
+  color: #ff6b4d;
+}
+
 /* Dictation pill (Dictate key): a dark capsule in the countdown's colours
    with Clipy orange bars. Like the countdown it sits in a small transparent
    window, so no outer shadow and no backdrop-filter (both paint a dark
