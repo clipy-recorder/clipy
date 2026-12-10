@@ -86,6 +86,7 @@ mod capture_visibility;
 mod debug_overlay;
 mod denoise;
 mod encoder;
+mod encoder_guard;
 mod recording;
 mod recording_health;
 mod recording_intent;
@@ -668,6 +669,8 @@ pub fn run() {
             edition::init_deep_link_scheme(&app.config().identifier);
             // Before anything reads the settings.
             settings_migrations::run(app.handle());
+            // Before any take can open a video encoder.
+            encoder_guard::init(app.handle());
             let cfg = app.state::<config::Config>().inner().clone();
             let pending_path = app
                 .path()
@@ -974,6 +977,10 @@ pub fn run() {
             // `AppHandle::exit`, which raises ExitRequested just like Cmd-Q.
             // Quitting mid-capture or mid-upload takes the uploader's retry
             // loop down with the process, so this is the last chance to say so.
+            // A clean exit: an encoder still open now did not crash.
+            if let tauri::RunEvent::Exit = event {
+                encoder_guard::clean_exit();
+            }
             if let tauri::RunEvent::ExitRequested { code, api, .. } = &event {
                 if shutdown::report_exit_with_work_in_flight(app, *code) {
                     api.prevent_exit();

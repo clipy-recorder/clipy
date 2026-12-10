@@ -4878,6 +4878,7 @@ async fn start_capture<R: Runtime>(
             ));
         }
     };
+    crate::recording_health::note_video_encoder(recording_id, encoder.video_encoder_name());
 
     let (shutdown_tx, mut shutdown_rx) = oneshot::channel::<()>();
 
@@ -7236,6 +7237,7 @@ async fn start_capture<R: Runtime>(
     let mut encoder = Mp4Encoder::open(file_path, encoder_cfg).map_err(|e| {
         CaptureFailure::tag("encoder_open_failed", e.context("open ffmpeg MP4 encoder"))
     })?;
+    crate::recording_health::note_video_encoder(recording_id, encoder.video_encoder_name());
     // WASAPI loopback sends nothing while nothing plays, and a mic can be off
     // or fail to start, so a take could end with a zero-packet audio track
     // Keep the track filled with silence until real audio comes.

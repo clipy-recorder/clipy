@@ -129,6 +129,10 @@ struct VideoLane {
     /// Packets the muxer still refused as invalid, skipped instead of
     /// failing the take.
     dropped_packets: u64,
+    /// Marks a hardware encoder live for crash retirement
+    /// (`encoder_guard`). Declared after `encoder` so it drops after the
+    /// encoder has been freed.
+    _live: Option<crate::encoder_guard::LiveEncoder>,
 }
 
 /// Scales a frame of one size into the encoder's size, keeping its aspect
@@ -218,7 +222,8 @@ impl Mp4Encoder {
     }
 
     pub fn open(path: &Path, cfg: Config) -> Result<Self> {
-        Self::open_with_encoders(path, cfg, video_encoder_candidates(std::env::consts::OS))
+        let candidates = usable_video_encoders(video_encoder_candidates(std::env::consts::OS));
+        Self::open_with_encoders(path, cfg, &candidates)
     }
 
     /// `open`, trying only `candidates` for the video track, in order.
@@ -504,7 +509,7 @@ impl VideoLane {
         // converter below runs on every path. (It is cheap and runs on the
         // CPU, where the captured frames already are.)
         let encoder_format = Pixel::NV12;
-        let (codec, codec_name, video_encoder) =
+        let (codec, codec_name, video_encoder, live) =
             open_best_video_encoder(cfg, global_header, candidates)?;
 
         let mut stream = output.add_stream(codec)?;
@@ -531,6 +536,7 @@ impl VideoLane {
             input_pts_corrections: 0,
             packet_ts_corrections: 0,
             dropped_packets: 0,
+            _live: live,
         })
     }
 
@@ -775,18 +781,42 @@ fn is_invalid_argument(err: ffmpeg::Error) -> bool {
 
 /// H.264 encoders to try for `os` (`std::env::consts::OS`), best first.
 ///
-/// Windows tries the GPU vendors' encoders (NVIDIA NVENC, Intel Quick Sync,
-/// AMD AMF), then Media Foundation's hardware encoder, then libx264. The
-/// shared FFmpeg build ships all of them whether or not the GPU is there, so
-/// each hardware one encodes a test frame before a take uses it
-/// (`probe_video_encoder`) and the first that works wins. On a laptop with
-/// two GPUs that is the discrete one when it is NVIDIA.
+/// Windows tries NVIDIA NVENC and AMD AMF, then Media Foundation's hardware
+/// encoder (Intel's, on an Intel-only PC), then libx264. The shared FFmpeg
+/// build ships all of them whether or not the GPU is there, so each hardware
+/// one encodes a test frame before a take uses it (`probe_video_encoder`) and
+/// the first that works wins. On a laptop with two GPUs that is the discrete
+/// one when it is NVIDIA.
+///
+/// Intel Quick Sync (`h264_qsv`) is left out: every Windows crash with heap
+/// corruption freed in `av_free` had Intel's Quick Sync runtime
+/// (`libmfxhw64.dll`) loaded and no other vendor's encoder, on PCs where
+/// NVENC fails its test frame and Quick Sync was next.
+/// Cap also tries Media Foundation before Quick Sync on Intel GPUs
+/// (`crates/enc-ffmpeg/src/video/h264.rs`, `ENCODER_PRIORITY_INTEL`).
 pub(crate) fn video_encoder_candidates(os: &str) -> &'static [&'static str] {
     match os {
         "macos" => &["h264_videotoolbox", "libx264"],
-        "windows" => &["h264_nvenc", "h264_qsv", "h264_amf", "h264_mf", "libx264"],
+        "windows" => &["h264_nvenc", "h264_amf", "h264_mf", "libx264"],
         _ => &["libx264"],
     }
+}
+
+/// `candidates` without the encoders `encoder_guard` has turned off (after
+/// a crash, by Clipy's server or by `CLIPY_DISABLED_VIDEO_ENCODERS`).
+/// libx264 is never turned off, so a take always has an encoder.
+pub(crate) fn usable_video_encoders(candidates: &[&'static str]) -> Vec<&'static str> {
+    candidates
+        .iter()
+        .copied()
+        .filter(|name| match crate::encoder_guard::disabled_reason(name) {
+            Some(reason) => {
+                tracing::info!(encoder = name, reason, "video encoder turned off; skipping it");
+                false
+            }
+            None => true,
+        })
+        .collect()
 }
 
 /// Whether `name` must encode a test frame before a take may use it. A
@@ -880,26 +910,39 @@ pub(crate) fn choose_video_encoder<T>(
     bail!("no H.264 encoder could be opened ({})", skipped.join("; "))
 }
 
+/// The codec, its name, the open encoder and, for a hardware encoder, its
+/// live marker (`encoder_guard`), which must outlive the encoder.
+type OpenedVideoEncoder = (
+    Codec,
+    &'static str,
+    encoder::Video,
+    Option<crate::encoder_guard::LiveEncoder>,
+);
+
 fn open_best_video_encoder(
     cfg: &Config,
     global_header: bool,
     candidates: &[&'static str],
-) -> Result<(Codec, &'static str, encoder::Video)> {
-    let (name, (codec, video_encoder), skipped) = choose_video_encoder(
+) -> Result<OpenedVideoEncoder> {
+    let (name, (codec, video_encoder, live), skipped) = choose_video_encoder(
         candidates,
         |name| encoder::find_by_name(name).is_some(),
         |name| {
             let codec = encoder::find_by_name(name).ok_or_else(|| anyhow!("not found"))?;
+            if needs_probe(name) && known_failed(name, cfg) {
+                bail!("failed earlier in this session");
+            }
+            // Live from before the test frame: a driver that faults while
+            // opening is blamed too. Dropped after the encoder on failure.
+            let live = crate::encoder_guard::LiveEncoder::begin(name);
             if needs_probe(name) {
-                if known_failed(name, cfg) {
-                    bail!("failed earlier in this session");
-                }
                 if let Err(err) = probe_video_encoder(codec, name, cfg, global_header) {
                     remember_failed(name, cfg);
                     return Err(err);
                 }
             }
-            Ok((codec, open_video_encoder(codec, name, cfg, global_header)?))
+            let video_encoder = open_video_encoder(codec, name, cfg, global_header)?;
+            Ok((codec, video_encoder, live))
         },
     )?;
     tracing::info!(
@@ -909,7 +952,7 @@ fn open_best_video_encoder(
         height = cfg.height,
         "video encoder chosen"
     );
-    Ok((codec, name, video_encoder))
+    Ok((codec, name, video_encoder, live))
 }
 
 fn open_video_encoder(
@@ -1539,7 +1582,11 @@ mod tests {
     fn encoder_candidates_put_hardware_first_and_libx264_last() {
         assert_eq!(
             video_encoder_candidates("windows"),
-            ["h264_nvenc", "h264_qsv", "h264_amf", "h264_mf", "libx264"]
+            ["h264_nvenc", "h264_amf", "h264_mf", "libx264"]
+        );
+        assert!(
+            !video_encoder_candidates("windows").contains(&"h264_qsv"),
+            "Quick Sync stays out of Windows takes"
         );
         assert_eq!(
             video_encoder_candidates("macos"),
@@ -1626,7 +1673,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(name, "libx264");
-        assert_eq!(skipped.len(), 4);
+        assert_eq!(skipped.len(), 3);
     }
 
     #[test]

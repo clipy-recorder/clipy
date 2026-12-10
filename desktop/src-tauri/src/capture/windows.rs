@@ -573,6 +573,23 @@ fn border_setting(hide_border: bool) -> DrawBorderSettings {
     }
 }
 
+/// Asks Windows to send at most `fps` frames a second. A display refreshing
+/// at 60 or 144 Hz otherwise sends a frame per changed refresh, and each is
+/// read back from the GPU and copied (33 MB at 4K) before the 30 fps encoder
+/// drops most of them. Windows coalesces the updates itself and still
+/// delivers the latest picture, which matters because capture is
+/// change-driven: a frame dropped here could be the last one before the
+/// screen goes still. Throttling in `on_frame_arrived` instead would lose
+/// it. `MinUpdateInterval` needs a recent Windows 11; elsewhere every frame
+/// arrives as before (asking for it there would make WGC refuse to start).
+fn update_interval_setting(fps: u32) -> MinimumUpdateIntervalSettings {
+    if fps > 0 && GraphicsCaptureApi::is_minimum_update_interval_supported().unwrap_or(false) {
+        MinimumUpdateIntervalSettings::Custom(std::time::Duration::from_secs(1) / fps)
+    } else {
+        MinimumUpdateIntervalSettings::Default
+    }
+}
+
 fn cursor_setting() -> CursorCaptureSettings {
     if GraphicsCaptureApi::is_cursor_settings_supported().unwrap_or(false) {
         CursorCaptureSettings::WithCursor
@@ -896,16 +913,17 @@ impl ScreenCapturer {
     /// loopback is started independently by `LoopbackCapturer` in
     /// recording.rs.
     pub async fn start(
-        _fps: u32,
+        fps: u32,
         source: Option<&CaptureSourceDto>,
         max_height: Option<u32>,
     ) -> Result<(Self, ScreenCaptureHandles)> {
         ensure_wgc_supported()?;
 
         // Bounded video channel. Each frame is a full-res BGRA copy (8.3 MB
-        // at 1080p), so keep this shallow: a deep queue cannot fix a pump
-        // slower than capture, it only buys RAM pressure.
-        let (video_tx, video_rx) = mpsc::channel::<VideoFrame>(16);
+        // at 1080p, 33 MB at 4K), so keep this shallow: a deep queue cannot
+        // fix a pump slower than capture, it only buys RAM pressure. Six
+        // frames is 200 ms at 30 fps; 16 held over 500 MB at 4K.
+        let (video_tx, video_rx) = mpsc::channel::<VideoFrame>(6);
         let started_at_shared: Arc<StdMutex<Option<Instant>>> = Arc::new(StdMutex::new(None));
 
         // Window capture is a FIXED DISPLAY CROP taken from the selected
@@ -957,7 +975,7 @@ impl ScreenCapturer {
                 // 10 cannot hide it; see `border_setting`.
                 border_setting(true),
                 SecondaryWindowSettings::Default,
-                MinimumUpdateIntervalSettings::Default,
+                update_interval_setting(fps),
                 DirtyRegionSettings::Default,
                 ColorFormat::Bgra8,
                 WgcFlags {
@@ -1080,7 +1098,7 @@ impl ScreenCapturer {
             // the lockfile resolved 1.5.0 and Settings::new grew from 5 to 8
             // parameters). Defaults preserve the previous behaviour.
             SecondaryWindowSettings::Default,
-            MinimumUpdateIntervalSettings::Default,
+            update_interval_setting(fps),
             DirtyRegionSettings::Default,
             ColorFormat::Bgra8,
             WgcFlags {

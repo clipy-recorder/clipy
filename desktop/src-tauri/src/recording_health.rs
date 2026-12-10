@@ -64,6 +64,26 @@ pub struct Sample {
     pub upload: Option<UploadHealth>,
     pub resources: ResourceSnapshot,
     pub cpu_percent: Option<f64>,
+    /// The H.264 encoder the take opened (`h264_nvenc`, `libx264`, ...), so
+    /// a take that crashes the app still says which encoder was running.
+    pub video_encoder: Option<&'static str>,
+}
+
+/// The encoder each take opened, by recording id. One take records at a
+/// time; the newest replaces the last.
+static VIDEO_ENCODER: Mutex<Option<(RecordingId, &'static str)>> = Mutex::new(None);
+
+/// Called when a take's encoder opens.
+pub fn note_video_encoder(recording_id: &str, name: &'static str) {
+    *VIDEO_ENCODER.lock() = Some((recording_id.to_owned(), name));
+}
+
+fn video_encoder_for(recording_id: &str) -> Option<&'static str> {
+    VIDEO_ENCODER
+        .lock()
+        .as_ref()
+        .filter(|(id, _)| id == recording_id)
+        .map(|(_, name)| *name)
 }
 
 impl Sample {
@@ -103,6 +123,7 @@ impl Sample {
                 self.resources.system_memory_available_bytes.map(to_mb),
             )
             .measure("cpu_percent", self.cpu_percent)
+            .measure("video_encoder", self.video_encoder)
     }
 }
 
@@ -222,6 +243,7 @@ pub fn spawn<R: Runtime>(
                 upload: upload_now,
                 resources,
                 cpu_percent: cpu,
+                video_encoder: video_encoder_for(&recording_id),
             }
             .into_event(&recording_id);
             telemetry::send(&app, event);
@@ -506,6 +528,7 @@ mod tests {
                 process_cpu_time: Some(Duration::from_secs(40)),
             },
             cpu_percent: Some(37.5),
+            video_encoder: Some("h264_nvenc"),
         }
     }
 
@@ -528,6 +551,7 @@ mod tests {
         assert_eq!(props["system_memory_total_mb"], json!(8192.0));
         assert_eq!(props["system_memory_available_mb"], json!(900.0));
         assert_eq!(props["cpu_percent"], json!(37.5));
+        assert_eq!(props["video_encoder"], json!("h264_nvenc"));
     }
 
     #[test]
@@ -556,11 +580,19 @@ mod tests {
             "system_memory_total_mb",
             "system_memory_available_mb",
             "cpu_percent",
+            "video_encoder",
         ];
         let props = properties(sample().into_event("rec-1"));
         for key in props.as_object().unwrap().keys() {
             assert!(allowed.contains(&key.as_str()), "{key} is not allowlisted");
         }
+    }
+
+    #[test]
+    fn the_encoder_is_read_for_its_own_take() {
+        note_video_encoder("rec-enc", "h264_mf");
+        assert_eq!(video_encoder_for("rec-enc"), Some("h264_mf"));
+        assert_eq!(video_encoder_for("rec-other"), None);
     }
 
     #[test]
@@ -599,6 +631,7 @@ mod tests {
             upload: None,
             resources: ResourceSnapshot::default(),
             cpu_percent: None,
+            video_encoder: None,
         };
         let props = properties(bare.into_event("rec-1"));
         for key in [
@@ -606,6 +639,7 @@ mod tests {
             "bytesUploaded",
             "upload_backlog_mb",
             "backpressure",
+            "video_encoder",
             "process_memory_mb",
             "system_memory_total_mb",
             "system_memory_available_mb",
