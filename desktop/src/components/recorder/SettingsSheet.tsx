@@ -125,6 +125,7 @@ export interface SettingsSheetProps {
   devicesRefreshing: boolean;
   videoOptions: VideoOptionsDto;
   onWindowCapture: (mode: WindowCaptureModeDto) => void;
+  onFrameRate: (frameRate: 30 | 60) => void;
   cameraOnly: boolean;
   // Preferences
   showRecordingControls: boolean;
@@ -350,6 +351,21 @@ export function SettingsSheet(p: SettingsSheetProps) {
                 />
               }
             />
+            {/* The Windows app records at 30 fps whatever the setting says. */}
+            {!isWindows && (
+              <SettingRow
+                title={t("frameRate.title")}
+                subtitle={t("frameRate.subtitle")}
+                trailing={
+                  <InlineSelect<string>
+                    ariaLabel={t("frameRate.title")}
+                    value={String(p.videoOptions.frameRate)}
+                    onChange={(v) => p.onFrameRate(v === "60" ? 60 : 30)}
+                    items={[30, 60].map((fps) => ({ value: String(fps), label: t("frameRate.option", { fps }) }))}
+                  />
+                }
+              />
+            )}
             {/* The Windows app always records a window as a fixed area. */}
             {!isWindows && (
               <SettingRow

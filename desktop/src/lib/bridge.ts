@@ -235,6 +235,8 @@ export interface VideoOptionsDto {
   maxHeight: number | null;
   /** How a "Specific window" source is recorded (macOS). */
   windowCapture: WindowCaptureModeDto;
+  /** Screen capture frame rate. Windows records at 30 whatever this says. */
+  frameRate: 30 | 60;
 }
 
 /**

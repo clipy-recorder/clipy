@@ -41,6 +41,7 @@ export const SETTINGS_HANDLERS = [
   "onWebcamDevice",
   "onRefreshDevices",
   "onWindowCapture",
+  "onFrameRate",
   "onShowRecordingControls",
   "onHotkeyChange",
   "onShowInDock",
@@ -82,6 +83,7 @@ void everyHandlerIsListed;
 export const RECORDING_SETTING_HANDLERS: ReadonlySet<string> = new Set<HandlerName>([
   "onResolution",
   "onWindowCapture",
+  "onFrameRate",
   "onCountdown",
   "onAudioOptions",
   "onWebcamLayout",

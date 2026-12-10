@@ -718,6 +718,7 @@ export default function Home({ user, onCloud, initialLocal = false }: Props) {
   const [videoOptions, setVideoOptions] = useState<VideoOptionsDto>({
     maxHeight: 720,
     windowCapture: "window",
+    frameRate: 30,
   });
   // A Mac window recorded by itself: the camera bubble and Flare are other
   // windows and cannot be in it, so the picker parks the camera.
@@ -2918,6 +2919,7 @@ export default function Home({ user, onCloud, initialLocal = false }: Props) {
         devicesRefreshing: devicesRefreshing,
         videoOptions: videoOptions,
         onWindowCapture: (windowCapture) => setVideoOptions((prev) => ({ ...prev, windowCapture })),
+        onFrameRate: (frameRate) => setVideoOptions((prev) => ({ ...prev, frameRate })),
         cameraOnly: cameraOnly,
         hotkey: appSettings.hotkey,
         onHotkeyChange: async (hotkey) => {

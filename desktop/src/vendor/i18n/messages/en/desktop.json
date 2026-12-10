@@ -386,6 +386,11 @@
       "free": "1440p, 4K and Native need Pro",
       "proSuffix": "{label} · Pro"
     },
+    "frameRate": {
+      "title": "Frame rate",
+      "subtitle": "60 fps is smoother and uses more CPU and disk",
+      "option": "{fps} fps"
+    },
     "windowRecording": {
       "title": "Window recording",
       "subtitle": "What a Specific window recording captures"

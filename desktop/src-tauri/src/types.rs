@@ -292,6 +292,27 @@ pub struct VideoOptionsDto {
     /// (`capture::display_follow`). Set only by Talk, never saved or sent.
     #[serde(skip)]
     pub follow_pointer: bool,
+    /// Screen capture frame rate: 30 or 60. Settings written before this
+    /// existed read as 30; any other value records at 30 (see
+    /// `effective_frame_rate`).
+    #[serde(default = "default_frame_rate")]
+    pub frame_rate: u32,
+}
+
+fn default_frame_rate() -> u32 {
+    30
+}
+
+impl VideoOptionsDto {
+    /// The rate the capture actually runs at: 60 only when asked for
+    /// exactly, otherwise 30.
+    pub fn effective_frame_rate(&self) -> u32 {
+        if self.frame_rate == 60 {
+            60
+        } else {
+            30
+        }
+    }
 }
 
 impl Default for VideoOptionsDto {
@@ -302,6 +323,7 @@ impl Default for VideoOptionsDto {
             max_height: None,
             window_capture: WindowCaptureModeDto::default(),
             follow_pointer: false,
+            frame_rate: default_frame_rate(),
         }
     }
 }
@@ -673,6 +695,7 @@ fn default_recording_video_options() -> VideoOptionsDto {
         max_height: Some(720),
         window_capture: WindowCaptureModeDto::default(),
         follow_pointer: false,
+        frame_rate: default_frame_rate(),
     }
 }
 
@@ -902,6 +925,7 @@ mod tests {
                 max_height: Some(720),
                 window_capture: WindowCaptureModeDto::Area,
                 follow_pointer: false,
+                frame_rate: 30,
             },
             webcam: WebcamCaptureDto {
                 enabled: true,
@@ -1007,6 +1031,41 @@ mod tests {
         )
         .expect("deserialize legacy audio settings");
         assert!(!legacy.reduce_noise);
+    }
+
+    #[test]
+    fn frame_rate_defaults_to_30_and_old_files_read_as_30() {
+        assert_eq!(VideoOptionsDto::default().frame_rate, 30);
+        let legacy: VideoOptionsDto = serde_json::from_str(r#"{"maxHeight":1080}"#)
+            .expect("deserialize legacy video settings");
+        assert_eq!(legacy.frame_rate, 30);
+        assert_eq!(RecordingSettingsDto::default().video.frame_rate, 30);
+    }
+
+    #[test]
+    fn frame_rate_60_round_trips_in_camel_case() {
+        let video: VideoOptionsDto =
+            serde_json::from_str(r#"{"maxHeight":null,"frameRate":60}"#)
+                .expect("deserialize 60 fps");
+        assert_eq!(video.frame_rate, 60);
+        let json = serde_json::to_string(&video).expect("serialize");
+        assert!(json.contains(r#""frameRate":60"#), "{json}");
+    }
+
+    #[test]
+    fn unsupported_frame_rates_are_recorded_at_30() {
+        for frame_rate in [0, 24, 30, 45, 120] {
+            let video = VideoOptionsDto {
+                frame_rate,
+                ..VideoOptionsDto::default()
+            };
+            assert_eq!(video.effective_frame_rate(), 30, "{frame_rate}");
+        }
+        let sixty = VideoOptionsDto {
+            frame_rate: 60,
+            ..VideoOptionsDto::default()
+        };
+        assert_eq!(sixty.effective_frame_rate(), 60);
     }
 
     #[test]

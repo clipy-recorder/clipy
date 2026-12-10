@@ -32,6 +32,17 @@ pub(crate) fn video_bitrate_for_height(max_height: Option<u32>) -> usize {
     }
 }
 
+/// The height's bitrate, with 1.5x at 60 fps so each frame keeps the detail
+/// it has at 30 fps. At 30 fps this is exactly `video_bitrate_for_height`.
+pub(crate) fn video_bitrate_for(max_height: Option<u32>, fps: u32) -> usize {
+    let base = video_bitrate_for_height(max_height);
+    if fps > 30 {
+        base * 3 / 2
+    } else {
+        base
+    }
+}
+
 pub(crate) fn quality_tier_for_height(max_height: Option<u32>) -> &'static str {
     match max_height {
         Some(height) if height > 1440 => "pro_4k",
@@ -277,6 +288,20 @@ mod tests {
         assert_eq!(video_bitrate_for_height(Some(1440)), 4_700_000);
         assert_eq!(video_bitrate_for_height(Some(1441)), 8_000_000);
         assert_eq!(video_bitrate_for_height(None), 8_000_000);
+    }
+
+    #[test]
+    fn video_bitrate_for_scales_only_above_30_fps() {
+        for height in [Some(720), Some(1080), Some(1440), Some(2160), None] {
+            assert_eq!(
+                video_bitrate_for(height, 30),
+                video_bitrate_for_height(height),
+                "{height:?}"
+            );
+        }
+        assert_eq!(video_bitrate_for(Some(720), 60), 4_050_000);
+        assert_eq!(video_bitrate_for(Some(1080), 60), 5_250_000);
+        assert_eq!(video_bitrate_for(None, 60), 12_000_000);
     }
 
     #[test]
