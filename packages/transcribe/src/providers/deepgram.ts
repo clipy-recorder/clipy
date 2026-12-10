@@ -25,7 +25,10 @@ const Answer = z.object({
           z
             .object({
               detected_language: z.string().nullish(),
-              alternatives: z.array(z.object({ transcript: z.string().optional(), words: z.array(Word).optional() }).passthrough()).optional(),
+              languages: z.array(z.string()).nullish(),
+              alternatives: z
+                .array(z.object({ transcript: z.string().optional(), words: z.array(Word).optional(), languages: z.array(z.string()).nullish() }).passthrough())
+                .optional(),
             })
             .passthrough(),
         )
@@ -97,7 +100,9 @@ export function parseDeepgramAnswer(raw: unknown): DeepgramListenResult {
   return {
     words: (channel?.alternatives?.[0]?.words ?? []).map((w) => ({ start: w.start, end: w.end, text: w.punctuated_word ?? w.word, speaker: w.speaker })),
     utterances: (parsed.data.results.utterances ?? []).map((u) => ({ start: u.start, end: u.end, text: u.transcript, speaker: u.speaker })),
-    language: channel?.detected_language ?? undefined,
+    // language=multi reports no detected_language; it lists the languages it
+    // heard instead, the one with the most words first.
+    language: channel?.detected_language ?? channel?.alternatives?.[0]?.languages?.[0] ?? channel?.languages?.[0] ?? undefined,
     durationSec: parsed.data.metadata?.duration,
     requestId: parsed.data.metadata?.request_id,
   };
