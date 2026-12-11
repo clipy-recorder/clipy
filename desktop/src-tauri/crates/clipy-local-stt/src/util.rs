@@ -52,6 +52,9 @@ pub(crate) fn iso_now() -> String {
 /// Whether a process with this id is running. Used only to decide whether a
 /// leftover staging folder still belongs to a download in progress.
 pub(crate) fn process_alive(pid: u32) -> bool {
+    if pid == 0 {
+        return false;
+    }
     if pid == std::process::id() {
         return true;
     }
@@ -141,6 +144,7 @@ mod tests {
 
     #[test]
     fn this_process_is_alive() {
+        assert!(!process_alive(0));
         assert!(process_alive(std::process::id()));
         assert!(!process_alive(u32::MAX - 7));
     }
