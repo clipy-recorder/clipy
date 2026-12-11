@@ -87,7 +87,18 @@ describe("shortcut capture", () => {
       .toEqual({ kind: "set", hotkey: "Ctrl+Backspace" });
   });
 
-  it("leaves on a plain Tab and captures modified keys", () => {
+  it("captures modified Backspace and Delete without clearing the shortcut", () => {
+    expect(shortcutCaptureAction(
+      event({ key: "Backspace", code: "Backspace", ctrlKey: true }),
+      { canClear: true }
+    )).toEqual({ kind: "set", hotkey: "Ctrl+Backspace" });
+
+    expect(shortcutCaptureAction(
+      event({ key: "Delete", code: "Delete", metaKey: true }),
+      { canClear: true }
+    )).toEqual({ kind: "set", hotkey: "Meta+Delete" });
+  });
+    it("leaves on a plain Tab and captures modified keys", () => {
     expect(shortcutCaptureAction(event({ key: "Tab", code: "Tab" }), { canClear: true })).toEqual({ kind: "leave" });
     expect(shortcutCaptureAction(event({ key: "Tab", code: "Tab", ctrlKey: true }), { canClear: true }))
       .toEqual({ kind: "set", hotkey: "Ctrl+Tab" });
