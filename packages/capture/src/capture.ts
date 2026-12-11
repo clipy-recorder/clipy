@@ -27,7 +27,7 @@ import {
   type VideoInput,
 } from "./ffmpegArgs.js";
 import { currentPlatform, ffmpegPath, ffprobePath, realRunner, sleep, type Runner } from "./proc.js";
-import { pointerGapWarning, samplesToEventsInSegments, startPointerSampler, type PointerSampler, type RecordedSegment } from "./sidecar.js";
+import { pointerGapWarning, samplesToEventsInSegments, startPointerSampler, windowGeometryTimeline, type PointerSampler, type RecordedSegment } from "./sidecar.js";
 import {
   avfoundationScreens,
   deviceIndexFor,
@@ -290,8 +290,10 @@ export async function resolveLinux(options: CaptureOptions, base: Omit<CapturePl
     video = { backend: "x11grab", xDisplay, windowId: source.id };
     const info = await run("xwininfo", ["-id", `0x${source.id.toString(16)}`], xEnv(env, xDisplay));
     const g = info.status === 0 ? parseWindowGeometry(info.stdout) : null;
-    if (g) geometry = { x: g.x, y: g.y, width: g.width, height: g.height };
-    else warnings.push("window geometry is unknown (install x11-utils for xwininfo), so pointer positions cannot be placed on the video");
+    if (g) {
+      geometry = { x: g.x, y: g.y, width: g.width, height: g.height };
+      video.rect = geometry;
+    } else warnings.push("could not read the initial window rectangle with xwininfo; using available pointer observations and video dimensions");
   } else {
     const screens = await linuxScreens(xDisplay, run, env);
     if (source.index >= Math.max(1, screens.length)) {
@@ -478,7 +480,8 @@ export async function startCapture(options: CaptureOptions, internal: StartOptio
   };
 
   const xDisplay = options.xDisplay ?? env.DISPLAY;
-  const sampler = startPointerSampler(platform, { xDisplay, env });
+  const source = platform === "linux" ? parseSourceId(options.source) : null;
+  const sampler = startPointerSampler(platform, { xDisplay, env, windowId: source?.kind === "window" ? source.id : undefined });
   let resolved: Resolved;
   try {
     resolved =
@@ -526,6 +529,15 @@ export async function startCapture(options: CaptureOptions, internal: StartOptio
   }
 
   const resumePlan: CapturePlan = chosenPlan;
+  if (resumePlan.video.backend === "x11grab" && resolved.windowCapture && !resumePlan.video.rect) {
+    // Without xwininfo the device chose its own size. The raw input line
+    // preserves odd dimensions that the H.264 output rounds down to even.
+    const raw = /^\s*Stream #0:\d+[^\n]*?Video: rawvideo[^\n]*?, (\d+)x(\d+)\b/m.exec(launched.stderr());
+    if (raw) {
+      resolved.geometry = { x: 0, y: 0, width: Number(raw[1]), height: Number(raw[2]) };
+      resumePlan.video.rect = resolved.geometry;
+    }
+  }
   // A capture is one or more recorded segments. Without a pause it is a single
   // segment written straight to outPath; pause() ends the current segment and
   // resume() records the next one into a scratch directory, and stop() joins
@@ -633,7 +645,7 @@ export async function startCapture(options: CaptureOptions, internal: StartOptio
     const wasRecording = active !== null;
     if (active) await finalizeActive(stopRequestedAt);
     markEnded();
-    const { samples, warnings: sidecarWarnings } = await sampler.stop();
+    const { samples, origins, firstOmittedOrigin, warnings: sidecarWarnings } = await sampler.stop();
     warnings.push(...sidecarWarnings);
     let recoveryDir: string | null = null;
     try {
@@ -699,7 +711,14 @@ export async function startCapture(options: CaptureOptions, internal: StartOptio
         geometry.output_width = info.width;
         geometry.output_height = info.height;
       }
-      return { path: outPath, durationMs, interactions, geometry, warnings };
+      const history = geometry && resolved.windowCapture
+        ? windowGeometryTimeline(origins, geometry, timeline, durationMs, firstOmittedOrigin)
+        : undefined;
+      if (history?.incompleteFromMs !== undefined) {
+        warnings.push(`window origin history is incomplete from ${history.incompleteFromMs} ms; later positions may be inaccurate`);
+      }
+      return { path: outPath, durationMs, interactions, geometry,
+        ...(history?.captureTimeline.length ? { captureTimeline: history.captureTimeline } : {}), warnings };
     } catch (cause) {
       if (!recoveryDir) throw cause;
       const detail = cause instanceof Error ? cause.message : String(cause);

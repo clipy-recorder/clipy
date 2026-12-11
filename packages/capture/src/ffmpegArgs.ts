@@ -135,6 +135,8 @@ function videoInputArgs(v: VideoInput, fps: number, cursor = true, threadQueue =
       const args = [...queue(threadQueue), "-f", "x11grab", "-draw_mouse", drawCursor, "-framerate", String(fps)];
       if (v.windowId !== undefined) {
         args.push("-window_id", `0x${v.windowId.toString(16)}`);
+        // Relative to the window's drawable, independent of its screen origin.
+        if (v.rect) args.push("-video_size", `${v.rect.width}x${v.rect.height}`);
       } else if (v.rect) {
         args.push(
           "-video_size",
