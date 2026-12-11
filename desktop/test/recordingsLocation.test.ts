@@ -48,6 +48,10 @@ describe("where recordings are saved", () => {
     expect(formatSpace(412 * GB)).toBe("412 GB");
     expect(formatSpace(1.6 * 1024 * GB)).toBe("1.6 TB");
     expect(formatSpace(512 * 1024 ** 2)).toBe("512 MB");
+    // Values just below a unit boundary promote instead of showing "1024 MB", "100.0 GB", or "1024 GB".
+    expect(formatSpace(GB - 1)).toBe("1.0 GB");
+    expect(formatSpace(100 * GB - 1)).toBe("100 GB");
+    expect(formatSpace(1024 * GB - 1)).toBe("1.0 TB");
   });
 
   it("picking the drive that holds Clipy's folder goes back to the default", () => {
