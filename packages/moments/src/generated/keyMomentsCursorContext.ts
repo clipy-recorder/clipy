@@ -57,7 +57,7 @@ export function keycodeDialectFor(sourcePlatform: string | null | undefined): Ke
         ? 'dom'
         : 'mac';
 }
-export function detectFlareSpans(events: readonly CursorEvent[], dialect: KeycodeDialect = 'mac'): FlareSpan[] {
+export function detectFlareSpans(events: readonly CursorEvent[], dialect: KeycodeDialect = 'mac', durationMs?: number): FlareSpan[] {
     const controlKeycodes = dialect === 'dom' ? DOM_CONTROL_KEYCODES : MAC_CONTROL_KEYCODES;
     const isModifierKeycode = dialect === 'dom' ? isDomModifierKeycode : isMacModifierKeycode;
     const keys = events
@@ -90,6 +90,12 @@ export function detectFlareSpans(events: readonly CursorEvent[], dialect: Keycod
         }
         if (downAt !== null && event.kind === 'key_down' && !isModifierKeycode(code)) {
             chorded = true;
+        }
+    }
+    if (downAt !== null && !chorded && durationMs !== undefined) {
+        const start = downAt + FLARE_GRACE_MS;
+        if (durationMs > start) {
+            spans.push({ startMs: start, endMs: durationMs });
         }
     }
     return spans;
@@ -299,7 +305,7 @@ export function buildCursorEvidenceFromTrack(parsed: unknown, opts: CursorEviden
         .map((event) => ({ tMs: event.time_ms, x: event.x ?? 0, y: event.y ?? 0 }))
         .sort((a, b) => a.tMs - b.tMs);
     const hovers = detectHoverDwells(moves).filter((hover) => inPicture(hover.x, hover.y, hover.endMs));
-    const flares = detectFlareSpans(events, keycodeDialectFor(opts.sourcePlatform));
+    const flares = detectFlareSpans(events, keycodeDialectFor(opts.sourcePlatform), opts.durationMs);
     const penStrokes = detectPenStrokes(events, detectAnnotationSpans(events, opts.durationMs), flares, (x, y, tMs) => normalizeClick(x, y, opts.frameWidth, opts.frameHeight, captureRectAt(captureRect, captureTimeline, tMs)));
     const promptEvents = events.filter((event) => event.kind !== 'scroll' || inPicture(event.x, event.y, event.time_ms));
     const promptContext = opts.timelineOnly ? null : buildPromptContext(promptEvents, clicks, hovers, flares, penStrokes, {
