@@ -376,6 +376,9 @@ fn detect_pen_strokes(
                 continue;
             }
             let Some(start) = down_at else { continue };
+            if event.kind == "up" && event.button.is_some_and(|b| b != 1.0) {
+                continue;
+            }
             points.push(raw);
             if event.kind == "up" {
                 let normalized: Vec<(f64, f64)> = points
@@ -990,6 +993,35 @@ mod tests {
                 start_ms: 2_000.0,
                 end_ms: 2_200.0,
                 points: vec![(10.0, 10.0), (20.0, 20.0), (30.0, 30.0)],
+            }]
+        );
+    }
+
+    #[test]
+    fn secondary_button_release_does_not_end_a_pen_stroke() {
+        let secondary_up = InteractionEvent {
+            button: Some(2.0),
+            ..pointer("up", 2_150.0, 99.0, 99.0)
+        };
+        let events = [
+            pointer("down", 2_000.0, 10.0, 10.0),
+            pointer("move", 2_100.0, 20.0, 20.0),
+            secondary_up,
+            pointer("move", 2_200.0, 25.0, 25.0),
+            pointer("up", 2_300.0, 30.0, 30.0),
+        ];
+        let strokes = detect_pen_strokes(
+            &events.iter().collect::<Vec<_>>(),
+            &[span(1_000.0, 5_000.0)],
+            &[],
+            |x, y, _| Some((x, y)),
+        );
+        assert_eq!(
+            strokes,
+            [PenStroke {
+                start_ms: 2_000.0,
+                end_ms: 2_300.0,
+                points: vec![(10.0, 10.0), (20.0, 20.0), (25.0, 25.0), (30.0, 30.0)],
             }]
         );
     }
