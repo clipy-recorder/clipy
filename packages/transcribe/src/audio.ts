@@ -167,8 +167,8 @@ function countAudioStreamLines(header: string): number {
 /**
  * How long a media file is and whether it has audio, from ffmpeg's header
  * dump (the same ffmpeg as everything else here, so no ffprobe is needed).
- * A fragmented file with no header duration is decoded to its last
- * timestamp. `durationSec` is null when neither works.
+ * If the header has no duration, FFmpeg measures it by decoding audio and
+ * video to a null output. `durationSec` is null when neither works.
  */
 export async function probeMedia(inputPath: string, signal?: AbortSignal): Promise<{ durationSec: number | null; hasAudio: boolean }> {
   const header = await runFfmpeg(["-hide_banner", "-nostdin", "-i", ffmpegInput(inputPath)], signal, 64 * 1024, true);
@@ -178,12 +178,17 @@ export async function probeMedia(inputPath: string, signal?: AbortSignal): Promi
   if (openFailed(header.stderr)) {
     throw new Error((await unreadableInput(inputPath, header.stderr)) ?? `ffmpeg could not read ${inputPath}`);
   }
+  // Copying packets can leave out_time_us unset when the source has no packet
+  // timestamps, even though FFmpeg can time the decoded frames.
   const decode = await runFfmpeg(
-    ["-hide_banner", "-nostdin", "-nostats", "-progress", "pipe:2", "-i", ffmpegInput(inputPath), "-map", "0", "-c", "copy", "-f", "null", "-"],
+    [
+      "-hide_banner", "-loglevel", "error", "-nostdin", "-nostats", "-progress", "pipe:2",
+      "-i", ffmpegInput(inputPath), "-map", "0:V?", "-map", "0:a?", "-f", "null", "-",
+    ],
     signal,
     16 * 1024,
   );
-  const times = [...decode.stderr.matchAll(/out_time_us=(\d+)/g)];
+  const times = [...decode.stderr.matchAll(/^out_time_us=(\d+)\r?$/gm)];
   return { durationSec: times.length > 0 ? Number(times[times.length - 1][1]) / 1e6 : null, hasAudio };
 }
 
