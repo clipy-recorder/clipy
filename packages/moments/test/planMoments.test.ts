@@ -838,6 +838,45 @@ describe("Control chords when the edges are thinned", () => {
     // click pair does not fit in the last one and goes as a pair.
     expect(boundInteractions(events, 5)).toEqual(events.slice(2));
   });
+
+  it("preserves the complete key hold during thinning", () => {
+    const events: Event[] = [
+      { kind: "key_down", time_ms: 0, key_code: 40 },
+      { kind: "key_down", time_ms: 1, key_code: CONTROL },
+      { kind: "key_down", time_ms: 2, key_code: 40 },
+      { kind: "key_up", time_ms: 3, key_code: CONTROL },
+      { kind: "key_up", time_ms: 4, key_code: 40 },
+      { kind: "down", time_ms: 5, button: 1 },
+      { kind: "up", time_ms: 6, button: 1 },
+    ];
+
+    const bounded = boundInteractions(events, 5);
+    expect(bounded).toHaveLength(5);
+    expect(bounded.filter((event) => event.kind === "key_down" || event.kind === "key_up")).toEqual(
+      events.slice(0, 5),
+    );
+  });
+
+  it("preserves the complete key hold at the planner limit", () => {
+    const keyboard: Event[] = [
+      { kind: "key_down", time_ms: 0, key_code: 40 },
+      { kind: "key_down", time_ms: 1, key_code: CONTROL },
+      { kind: "key_down", time_ms: 2, key_code: 40 },
+      { kind: "key_up", time_ms: 3, key_code: CONTROL },
+      { kind: "key_up", time_ms: 4, key_code: 40 },
+    ];
+    const clicks: Event[] = Array.from({ length: 3_999 }, (_, i) => [
+      { kind: "down" as const, time_ms: 5 + i * 2, button: 1 },
+      { kind: "up" as const, time_ms: 6 + i * 2, button: 1 },
+    ]).flat();
+    const events = [...keyboard, ...clicks];
+
+    expect(events.length).toBeGreaterThan(MAX_PLANNER_INTERACTIONS);
+    const bounded = boundInteractions(events);
+    expect(bounded.length).toBeLessThanOrEqual(MAX_PLANNER_INTERACTIONS);
+    expect(bounded.filter((event) => event.kind === "key_down" || event.kind === "key_up")).toEqual(keyboard);
+  });
+
   it("keeps chords while either Control key remains held", () => {
     type Event = LocalMomentInput["interactions"][number];
 
