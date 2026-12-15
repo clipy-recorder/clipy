@@ -130,6 +130,22 @@ http://127.0.0.1:1234/v1
 
 Both local providers use an OpenAI-compatible `/chat/completions` endpoint. They do not require an API key when configured as local providers.
 
+### Option C: Another local server
+
+Any other server on your machine with an OpenAI-compatible `/chat/completions` endpoint works through the `custom` preset, which needs a base URL and a model name but no API key. For example, [Rapid-MLX](https://github.com/raullenchai/Rapid-MLX) 1.1.9 or newer on an Apple Silicon Mac:
+
+```bash
+rapid-mlx serve qwen3.5-4b-4bit
+```
+
+Then, in another terminal:
+
+```bash
+export CLIPY_MODEL_PROVIDER=custom
+export CLIPY_MODEL_BASE_URL=http://127.0.0.1:8000/v1
+export CLIPY_MODEL=qwen3.5-4b-4bit
+```
+
 ## 5. Configure using config.json
 
 Instead of setting environment variables every time, you can store settings in Clipy's configuration file.
