@@ -61,7 +61,10 @@ struct Seg {
 fn supports_verbose_json(model: &str) -> bool {
     let base = model.trim().rsplit('/').next().unwrap_or("");
     let name = base.to_ascii_lowercase();
-    let gpt4o_transcribe = name.starts_with("gpt-4o-") && name.contains("-transcribe");
+    let gpt4o_transcribe = name.strip_prefix("gpt-4o-").is_some_and(|rest| {
+        let rest = rest.strip_prefix("mini-").unwrap_or(rest);
+        rest == "transcribe" || rest.starts_with("transcribe-")
+    });
     let gpt_transcribe = name == "gpt-transcribe" || name.starts_with("gpt-transcribe-");
     let json_only_elsewhere = name == "mai-transcribe-1.5"
         || name.starts_with("chirp-")
@@ -139,8 +142,13 @@ fn trim_whole_piece(text: &str, dur_sec: f64, silences: &[SilenceSpan]) -> Vec<R
     let mut segments = whole_piece_segment(text, dur_sec);
     if let Some(seg) = segments.first_mut() {
         let (start, end) = trim_to_speech(silences, seg.start, seg.end);
-        seg.start = start;
-        seg.end = end.max(start);
+        // A piece quieter than the silence threshold is all "silence": keep the
+        // whole piece rather than collapsing it to nothing (which would make
+        // `merge_pieces` drop it).
+        if end > start {
+            seg.start = start;
+            seg.end = end;
+        }
     }
     segments
 }
@@ -268,9 +276,22 @@ mod tests {
             "elevenlabs/scribe-v2",
             "mistralai/voxtral-mini-transcribe",
             "microsoft/mai-transcribe-2",
+            "gpt-4o-transcriber",
+            "gpt-4o-mini-transcriber",
         ] {
             assert!(supports_verbose_json(verbose), "{verbose}");
         }
+    }
+
+    #[test]
+    fn all_quiet_piece_keeps_its_whole_span() {
+        let silences = [SilenceSpan {
+            start_sec: 0.0,
+            end_sec: 10.0,
+        }];
+        let segs = trim_whole_piece("hello", 10.0, &silences);
+        assert_eq!(segs.len(), 1);
+        assert_eq!((segs[0].start, segs[0].end), (0.0, 10.0));
     }
 
     #[test]
