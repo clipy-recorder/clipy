@@ -397,7 +397,7 @@ and pnpm.
 ```bash
 cd desktop
 pnpm install --frozen-lockfile
-pnpm setup:native-deps  # macOS, once: downloads the FFmpeg framework
+pnpm setup:native-deps  # once on macOS and Linux: downloads or links FFmpeg
 pnpm tauri:dev          # run it
 pnpm tauri:build        # build the app bundle, installer or Linux packages
 ```
