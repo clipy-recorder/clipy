@@ -10,16 +10,18 @@
  * installs it on first use into a folder of its own).
  */
 import { createRequire } from "node:module";
-import { closeSync, openSync, readSync } from "node:fs";
+import { closeSync, openSync, readSync, realpathSync } from "node:fs";
+import { resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 
-interface WavRef {
+export interface WavRef {
   path: string;
   dataOffset: number;
   dataBytes: number;
   sampleRate: number;
 }
 
-interface Piece {
+export interface Piece {
   index: number;
   startSec: number;
   durSec: number;
@@ -47,13 +49,30 @@ function send(msg: unknown): Promise<void> {
   });
 }
 
-function readPiece(fd: number, wav: WavRef, piece: Piece): Float32Array {
+export type ReadSyncFn = (fd: number, buffer: Buffer, offset: number, length: number, position: number) => number;
+
+/**
+ * Read one 16-bit mono PCM piece into normalised float samples, looping across
+ * short reads and rejecting unexpected EOF so truncated audio is never turned
+ * into silence.
+ *
+ * @internal Exported for tests.
+ */
+export function readPiece(fd: number, wav: WavRef, piece: Piece, read: ReadSyncFn = readSync): Float32Array {
+  const wholeFrameBytes = Math.max(0, wav.dataBytes - (wav.dataBytes % 2));
   const startSample = Math.max(0, Math.round(piece.startSec * wav.sampleRate));
-  const startByte = Math.min(wav.dataBytes, startSample * 2);
-  const endByte = Math.min(wav.dataBytes, Math.round((piece.startSec + piece.durSec) * wav.sampleRate) * 2);
-  const len = Math.max(0, endByte - startByte) & ~1;
+  const startByte = Math.min(wholeFrameBytes, startSample * 2);
+  const endByte = Math.min(wholeFrameBytes, Math.max(0, Math.round((piece.startSec + piece.durSec) * wav.sampleRate)) * 2);
+  const len = Math.max(0, endByte - startByte);
   const buf = Buffer.alloc(len);
-  if (len > 0) readSync(fd, buf, 0, len, wav.dataOffset + startByte);
+  let filled = 0;
+  while (filled < len) {
+    const bytesRead = read(fd, buf, filled, len - filled, wav.dataOffset + startByte + filled);
+    if (bytesRead <= 0) {
+      throw new Error(`unexpected end of audio in ${wav.path}: read ${filled} of ${len} bytes`);
+    }
+    filled += bytesRead;
+  }
   const out = new Float32Array(len / 2);
   for (let i = 0; i < out.length; i++) out[i] = buf.readInt16LE(i * 2) / 32768;
   return out;
@@ -100,6 +119,20 @@ async function run(msg: RunMessage): Promise<void> {
   process.exit(0);
 }
 
-process.on("message", (msg: RunMessage) => {
-  if (msg && msg.type === "run") void run(msg);
-});
+function isWorkerEntry(): boolean {
+  if (!process.argv[1]) return false;
+  const self = fileURLToPath(import.meta.url);
+  const entry = resolve(process.argv[1]);
+  if (entry === self) return true;
+  try {
+    return realpathSync(entry) === realpathSync(self);
+  } catch {
+    return false;
+  }
+}
+
+if (isWorkerEntry()) {
+  process.on("message", (msg: RunMessage) => {
+    if (msg && msg.type === "run") void run(msg);
+  });
+}
