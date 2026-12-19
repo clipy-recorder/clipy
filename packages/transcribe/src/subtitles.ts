@@ -50,10 +50,19 @@ function cues(segments: TranscriptSegment[]): Cue[] {
     .map((c) => ({ ...c, endMs: Math.max(c.endMs, c.startMs) }));
 }
 
-/** SubRip (`.srt`): 1-based cue numbers, `HH:MM:SS,mmm` times. Empty input gives "". */
-export function toSrt(segments: TranscriptSegment[]): string {
+// FFmpeg interprets paired tags as markup and displays HTML entities literally.
+// Break the tag opener with a zero-width space only for display-oriented exports.
+function literalSrtText(text: string): string {
+  return text.replace(/<(?=\/?[a-z][a-z0-9:-]*(?:\s[^<>\n]*)?\/?>)/gi, "<\u200B");
+}
+
+/** SubRip (`.srt`): 1-based cue numbers, `HH:MM:SS,mmm` times. Empty input gives "".
+ * Set `literalTags` for code examples in players that interpret HTML-like tags.
+ * This inserts U+200B after tag-opening angle brackets, so leave it off for copyable text.
+ */
+export function toSrt(segments: TranscriptSegment[], options: { literalTags?: boolean } = {}): string {
   return cues(segments)
-    .map((c, i) => `${i + 1}\n${subtitleTime(c.startMs, ",")} --> ${subtitleTime(c.endMs, ",")}\n${c.text}\n`)
+    .map((c, i) => `${i + 1}\n${subtitleTime(c.startMs, ",")} --> ${subtitleTime(c.endMs, ",")}\n${options.literalTags ? literalSrtText(c.text) : c.text}\n`)
     .join("\n");
 }
 
