@@ -112,6 +112,52 @@ running as root, since it relies on Unix file permissions.
 
 For a ready-to-use Linux development environment, open this repository in GitHub Codespaces or VS Code with the Dev Containers extension and select **Reopen in Container**. The development container uses Node.js 24, enables Corepack to select the pnpm version specified in `package.json`, and installs the Linux dependencies required for capture tests, including ffmpeg, Xvfb, xauth, libxtst6 and Python 3. Dependencies are installed automatically when the container is created.
 
+### Nix development shells
+
+Enable Nix's `nix-command` and `flakes` features, then run the commands below
+from the repository root. The flake pins Nixpkgs and provides Node.js 24,
+Corepack's pnpm shim, Rust with rustfmt and Clippy, and FFmpeg. The Linux shells
+also include Xvfb, xauth and PulseAudio for capture tests.
+
+Use the packages shell for the root TypeScript workspace, desktop frontend,
+and standalone Rust crates. It is available on x86-64 and ARM64 Linux and macOS.
+
+```bash
+nix develop .#packages
+pnpm install --frozen-lockfile
+pnpm run build
+pnpm run typecheck
+pnpm test
+cargo test --locked --no-default-features \
+  --manifest-path desktop/src-tauri/crates/clipy-local-stt/Cargo.toml
+```
+
+On x86-64 Linux, `nix develop` and `nix develop .#desktop` enter the full
+desktop shell. It adds Tauri's native libraries, bindgen tooling, media
+playback plugins and the tools used by the Linux live tests. On other systems,
+`nix develop` enters the packages shell. For the native macOS app, follow the
+[Xcode and FFmpeg setup](desktop/README.md#build-it).
+
+```bash
+nix develop .#desktop
+cd desktop
+pnpm install --frozen-lockfile
+pnpm setup:native-deps
+pnpm test
+pnpm tauri:dev
+```
+
+Stop the dev app and run `pnpm tauri:build --no-bundle` in the same shell to
+build the release executable. Build the Linux distribution packages in their
+target environment as described in the [desktop guide](desktop/README.md#linux).
+The existing Tauri scripts resolve and verify the pinned sherpa-onnx archive.
+The first builds also need access to the npm and Cargo dependencies in the
+project's lockfiles.
+
+Run `nix flake check` from the repository root to verify tool and native
+library availability for your system. Run the pnpm and Cargo test commands
+inside the development shell to exercise Clipy's code.
+
 ### Troubleshooting
 
 - **pnpm has the wrong version.** The root `package.json` pins `pnpm@10.18.0`,
