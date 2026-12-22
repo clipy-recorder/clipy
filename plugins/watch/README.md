@@ -53,7 +53,8 @@ validator is MIT. Read it at [arecformat.org](https://arecformat.org).
 
 For a video file or an X post, the first import needs an on-device speech
 model (X publishes no captions, so an X post's video is transcribed too).
-Claude asks before downloading it. It is a one-time setup:
+Claude checks with `clipy local status` first and asks before downloading only
+what is missing. It is a one-time setup:
 
 ```bash
 clipy models download english-fast   # about 104 MB

@@ -49,6 +49,11 @@ unless the user asks to save the video to their Clipy library: `--sync` needs
 a Clipy account and saves the transcript, the AREC document and the selected
 frames (never the video itself) to their private Clipy library.
 
+The first YouTube import may download yt-dlp, the program that reads YouTube,
+into `~/.clipy/bin`. The CLI then prints "yt-dlp is not installed. Downloading
+it". When it does, tell the user in one line what was downloaded and where, so
+it does not surprise them.
+
 Useful flags, only when they apply:
 
 - `--language <code>` picks a caption language, for example `--language es`.
@@ -99,9 +104,19 @@ its place, and check again. If a current CLI says the same, do not try the
 (no `--local`; it prints `contextPath` like a URL import), or ask for a
 YouTube or Loom link to the same video.
 
-Look at the "local models" and "local speech" lines. If the model is not
-downloaded or the speech engine is not installed, tell the user this is a
-one-time setup, say what it downloads, and **ask before running it**:
+Look at the "local models" and "local speech" lines. The setup may already be
+in place even on the first `/watch` run, because the user may have run it with
+the CLI before. `PASS  local models  installed: english-fast` means the English
+model is there, and `PASS  local speech  speech engine ready` means the engine
+is there; then say "Setup is already in place" and import. The "local capture"
+line is for screen recording; ignore it here.
+
+**Never quote a setup size or ask to install before `clipy local status` has
+run in this session**, wherever the setup comes up (here, after `no_captions`,
+or after a `--local` import that warns about the model). Mention only the piece
+that status shows missing. If the model is not downloaded or the speech engine
+is not installed, tell the user this is a one-time setup, say what the missing
+piece downloads, and **ask before running it**:
 
 ```bash
 clipy models download english-fast   # on-device English speech model, about 104 MB
@@ -177,7 +192,7 @@ Read `code` and `remediation` from the JSON and act on them:
 
 | `code` | What to do |
 |---|---|
-| `no_captions` | The video has no usable captions. If the error lists other languages, re-run with `--language <code>`. Otherwise offer `--transcript <file.vtt>`, or, if the user has the video file, a `--local` import of it. If the error says local files cannot be transcribed, this CLI has no on-device transcription: see the note under "A video file on this machine". |
+| `no_captions` | The video has no usable captions. If the error lists other languages, re-run with `--language <code>`. Otherwise run `clipy local status` first, then offer `--transcript <file.vtt>`, or, if the user has the video file, a `--local` import of it. Quote setup sizes only for what status shows missing. If the error says local files cannot be transcribed, this CLI has no on-device transcription: see the note under "A video file on this machine". |
 | `invalid_url` | Only a single video works, not a channel, playlist, folder or search page, an X profile, Space or Article. The Loom link or X post must exist. Ask for the video's own link. |
 | `invalid_args` | A flag was passed that does not apply to an X post. Run the same command without the flag the error names. |
 | `no_video` | The X post has photos or text only. Tell the user there is nothing to watch and ask for a post with a video. |
