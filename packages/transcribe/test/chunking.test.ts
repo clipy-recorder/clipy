@@ -941,6 +941,17 @@ describe("grouping", () => {
     expect(groupWordsIntoSegments(words).map((segment) => segment.text)).toEqual([text, "Next"]);
   });
 
+  it("attaches standalone Arabic punctuation without losing spaces between words", () => {
+    const words = ["مرحبًا", "،", "هل", "وصلت", "؟"].map((text, i) => ({
+      text,
+      start: i * 0.2,
+      end: (i + 1) * 0.2,
+    }));
+    expect(groupWordsForLanguage(words, "ar")).toEqual([
+      { start: 0, end: 1, text: "مرحبًا، هل وصلت؟", words },
+    ]);
+  });
+
   it("keeps standalone punctuation emitted after a pause with its sentence", () => {
     const segs = groupWordsIntoSegments([
       { start: 1, end: 1.3, text: "Done" },
