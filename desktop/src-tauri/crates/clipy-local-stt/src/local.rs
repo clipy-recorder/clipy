@@ -15,7 +15,7 @@ use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
-use crate::audio::{detect_silences, duration_sec, slice_secs, SILENCE_MIN_SEC, SILENCE_NOISE_DB};
+use crate::audio::{duration_sec, slice_secs, Silences};
 use crate::chunking::{
     group_tokens_into_segments, merge_chunk_tokens, plan_chunks, speech_sec_in, to_timeline,
     trim_to_speech, ChunkPlan, ChunkPlanOptions, ChunkTokenResult, RelativeSegment,
@@ -617,14 +617,16 @@ fn transcribe_pieces_with(
 ) -> Result<Transcript> {
     let mut lease = warm.map(warm::Lease::acquire);
     let total = duration_sec(pcm);
-    let silences = detect_silences(pcm, SILENCE_NOISE_DB, SILENCE_MIN_SEC);
-    let plan = plan_chunks(&silences, total, &chunking_for(model));
+    let silences = Silences::measure(pcm);
+    // Only `english-fast` is known to say nothing over noise ("strict" in the TS package).
+    let without_speech = silences.without_speech(model != LocalModelId::EnglishFast);
+    let plan = plan_chunks(&silences.split, total, &chunking_for(model));
     let with_speech: Vec<ChunkPlan> = plan
         .iter()
         .copied()
         .filter(|p| {
             speech_sec_in(
-                &silences,
+                without_speech,
                 p.extract_start_sec,
                 p.extract_start_sec + p.extract_dur_sec,
             ) >= MIN_SPEECH_SEC
@@ -764,7 +766,7 @@ fn transcribe_pieces_with(
         } else {
             let text = a.text.trim();
             let (s, e) = trim_to_speech(
-                &silences,
+                &silences.split,
                 p.extract_start_sec,
                 p.extract_start_sec + p.extract_dur_sec,
             );
@@ -843,6 +845,11 @@ mod tests {
 
     /// Speech-like noise (loud) with quiet gaps at the given seconds.
     fn recording(total_sec: f64, quiet: &[(f64, f64)]) -> Vec<f32> {
+        recording_at(0.4, total_sec, quiet)
+    }
+
+    /// `recording` at another loudness: 0.004 is about -48 dBFS, a mic with low gain.
+    fn recording_at(amp: f32, total_sec: f64, quiet: &[(f64, f64)]) -> Vec<f32> {
         let n = (total_sec * SAMPLE_RATE as f64) as usize;
         (0..n)
             .map(|i| {
@@ -850,9 +857,9 @@ mod tests {
                 if quiet.iter().any(|(a, b)| t >= *a && t < *b) {
                     0.0
                 } else if i % 2 == 0 {
-                    0.4
+                    amp
                 } else {
-                    -0.4
+                    -amp
                 }
             })
             .collect()
@@ -1208,6 +1215,44 @@ mod tests {
         );
     }
 
+    /// Runs a fake engine over `pcm`: the transcript and how many pieces it was sent.
+    fn run_fake(pcm: &[f32], model: LocalModelId) -> (Transcript, usize) {
+        let (f, calls) = factory(None, None);
+        let t = transcribe_pieces(pcm, model, f, &mut |_| {}, &CancelToken::new()).unwrap();
+        (t, calls.load(Ordering::SeqCst))
+    }
+
+    #[test]
+    fn quiet_speech_is_transcribed() {
+        // Every sample is under -30 dB, but this is speech from a mic with low gain.
+        let mut pcm = recording_at(0.004, 120.0, &[(50.0, 52.0)]);
+        for model in [LocalModelId::EnglishFast, LocalModelId::Multilingual] {
+            let (t, _) = run_fake(&pcm, model);
+            assert!(t.segments[0].start_ms < 1_000, "{model:?}");
+            assert!(t.segments.last().unwrap().end_ms > 115_000, "{model:?}");
+        }
+        // A notification at -6 dBFS does not make the rest silence.
+        let (_, sent) = run_fake(&pcm, LocalModelId::Multilingual);
+        let ding = SAMPLE_RATE as usize * 10;
+        for s in &mut pcm[ding..ding + SAMPLE_RATE as usize] {
+            *s *= 125.0;
+        }
+        assert_eq!(run_fake(&pcm, LocalModelId::Multilingual).1, sent);
+    }
+
+    #[test]
+    fn noise_beside_normal_speech_is_still_kept_from_whisper() {
+        // Speech with 50 s of a fan at about -46 dBFS in the middle.
+        let mut pcm = recording(100.0, &[]);
+        let rate = SAMPLE_RATE as usize;
+        for s in &mut pcm[25 * rate..75 * rate] {
+            *s *= 0.0125;
+        }
+        let (_, all) = run_fake(&recording(100.0, &[]), LocalModelId::Multilingual);
+        let (_, sent) = run_fake(&pcm, LocalModelId::Multilingual);
+        assert!(sent > 0 && sent < all, "{sent} of {all}");
+    }
+
     #[test]
     fn silent_audio_and_silent_whisper_pieces_are_skipped() {
         let (f, calls) = factory(None, None);
@@ -1251,7 +1296,7 @@ mod tests {
         assert!(!t.segments.is_empty());
         let sent = calls.load(Ordering::SeqCst);
         let planned = plan_chunks(
-            &detect_silences(&pcm, -30.0, 0.4),
+            &Silences::measure(&pcm).split,
             100.0,
             &chunking_for(LocalModelId::Multilingual),
         )
