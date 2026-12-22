@@ -222,6 +222,7 @@ pub async fn start<R: Runtime>(
             width,
             height,
             crop: None,
+            window_only: None,
             capture: None,
             started_at,
         },
