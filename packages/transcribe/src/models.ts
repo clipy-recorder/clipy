@@ -280,9 +280,20 @@ async function sizeOf(path: string): Promise<number> {
 /** Feed a file on disk into `hash`, in chunks. */
 async function hashFile(path: string, hash: Hash, signal?: AbortSignal): Promise<void> {
   if (signal?.aborted) throw cancelled();
-  for await (const chunk of createReadStream(path)) {
+  const stream = createReadStream(path);
+  const onAbort = () => stream.destroy(cancelled());
+  signal?.addEventListener("abort", onAbort, { once: true });
+  try {
+    for await (const chunk of stream) {
+      if (signal?.aborted) throw cancelled();
+      hash.update(chunk as Buffer);
+    }
     if (signal?.aborted) throw cancelled();
-    hash.update(chunk as Buffer);
+  } catch (err) {
+    if (signal?.aborted) throw cancelled();
+    throw err;
+  } finally {
+    signal?.removeEventListener("abort", onAbort);
   }
 }
 
@@ -326,6 +337,10 @@ async function transfer(
     clearTimeout(timer);
     timer = setTimeout(() => idle.abort(), idleMs);
   };
+  const pause = () => {
+    clearTimeout(timer);
+    timer = undefined;
+  };
   const stalled = () => new Error(`Could not download ${label}: the connection stalled (nothing received for ${Math.round(idleMs / 1000)} s)`);
   const combined = signal ? AbortSignal.any([signal, idle.signal]) : idle.signal;
   const request = async (from: number): Promise<Response> => {
@@ -353,7 +368,7 @@ async function transfer(
       offset = 0;
     }
     bump();
-    await saveVerified(res, dest, sha256, label, signal, onBytes, maxBytes, bump, () => idle.signal.aborted, stalled, offset);
+    await saveVerified(res, dest, sha256, label, signal, onBytes, maxBytes, bump, pause, () => idle.signal.aborted, stalled, offset);
   } finally {
     clearTimeout(timer);
   }
@@ -382,6 +397,7 @@ async function saveVerified(
   onBytes: ((n: number) => void) | undefined,
   maxBytes: number | undefined,
   bump: () => void,
+  pause: () => void,
   isStalled: () => boolean,
   stalled: () => Error,
   /** Bytes of the file already in `dest`; the response carries the rest. */
@@ -398,8 +414,17 @@ async function saveVerified(
   }
   const hash = createHash("sha256");
   if (offset > 0) {
-    await hashFile(dest, hash);
-    onBytes?.(offset);
+    // Hashing existing bytes on disk is local I/O: pause the network idle
+    // timer so a slow disk never reads as a stalled connection.
+    pause();
+    try {
+      await hashFile(dest, hash, signal);
+      onBytes?.(offset);
+      if (signal?.aborted) throw cancelled();
+    } catch (err) {
+      await res.body.cancel().catch(() => undefined);
+      throw err;
+    }
   }
   let fh: FileHandle;
   try {
@@ -410,6 +435,7 @@ async function saveVerified(
   }
   let received = offset;
   try {
+    bump();
     const reader = res.body.getReader();
     for (;;) {
       const { done, value } = await reader.read();
@@ -627,7 +653,7 @@ export async function downloadModel(
       const dest = join(stage, f.path);
       // A file only gets its final name once it has verified; check it again
       // anyway, since the folder may come from an earlier version of this code.
-      if (existsSync(dest) && !(await fileMatches(dest, f.sha256))) await rm(dest, { force: true });
+      if (existsSync(dest) && !(await fileMatches(dest, f.sha256, options.signal))) await rm(dest, { force: true });
       if (existsSync(dest) || (f.archive && (await filesMatch(stage, f.archive.members, options.signal)))) {
         report(f.bytes ?? (await sizeOf(dest)));
       } else {
@@ -646,6 +672,7 @@ export async function downloadModel(
     for (const name of await readdir(stage)) {
       if (name.endsWith(".part") || name.endsWith(".tmp")) await rm(join(stage, name), { force: true });
     }
+    if (options.signal?.aborted) throw cancelled();
     await writeFile(join(stage, MARKER), JSON.stringify({ model, version: MODEL_VERSIONS[model], installedAt: new Date().toISOString() }, null, 2));
     const final = status.dir;
     await rm(final, { recursive: true, force: true });
