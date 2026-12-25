@@ -143,27 +143,16 @@ pub async fn offer_onboarding_window(app: AppHandle) -> Result<bool, String> {
 /// Screen Recording change, and come back to setup afterwards.
 #[tauri::command]
 pub async fn relaunch_into_setup(app: AppHandle) -> Result<(), String> {
-    // Same gate as restart-to-update: a restart here must never cut off a
-    // recording or an upload (desktop HARD RULE).
-    let rec = app.state::<crate::recording::RecordingController>();
-    let start_gate = rec.start_restart_gate().lock().await;
-    if !matches!(rec.dto().phase, crate::types::RecordingPhase::Idle) {
-        return Err("A recording is in progress. Stop it before restarting.".into());
-    }
-    if rec.upload_in_flight() {
-        return Err("An upload is still finishing. Try again in a moment.".into());
-    }
-    // Showing setup already set this; set it again in case that save failed.
-    // The restart is what applies the grant, so a failure here never blocks it.
-    if let Err(err) = set_flag(&app, RESUME_KEY) {
-        tracing::warn!("could not record setup resume: {err}");
-    }
-    crate::commands::relaunch_app(app.clone());
-    // `request_restart` only queues the exit. Keep the gate held until the
-    // process is gone, as restart-to-update does, so a recording cannot
-    // start in between and be cut off by the restart.
-    std::mem::forget(start_gate);
-    Ok(())
+    let resume = app.clone();
+    crate::commands::restart_when_idle(&app, move || {
+        // Showing setup already set this; set it again in case that save
+        // failed. The restart is what applies the grant, so a failure here
+        // never blocks it.
+        if let Err(err) = set_flag(&resume, RESUME_KEY) {
+            tracing::warn!("could not record setup resume: {err}");
+        }
+    })
+    .await
 }
 
 /// The last step's button: remember that setup is done (so launch stops

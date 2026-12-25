@@ -1,0 +1,23 @@
+[
+  {"word":"Clipy","soundsLike":["Clippy"]},
+  {"word":"AREC","soundsLike":[]},
+  {"word":"Claude Code","soundsLike":[]},
+  {"word":"Claude","soundsLike":[]},
+  {"word":"Codex","soundsLike":[]},
+  {"word":"ChatGPT","soundsLike":[]},
+  {"word":"OpenAI","soundsLike":[]},
+  {"word":"Anthropic","soundsLike":[]},
+  {"word":"ElevenLabs","soundsLike":[]},
+  {"word":"Deepgram","soundsLike":[]},
+  {"word":"OpenRouter","soundsLike":[]},
+  {"word":"MCP server","soundsLike":[]},
+  {"word":"GitHub","soundsLike":[]},
+  {"word":"Supabase","soundsLike":[]},
+  {"word":"Vercel","soundsLike":[]},
+  {"word":"TypeScript","soundsLike":[]},
+  {"word":"Next.js","soundsLike":[]},
+  {"word":"Postgres","soundsLike":[]},
+  {"word":"PostHog","soundsLike":[]},
+  {"word":"Figma","soundsLike":[]},
+  {"word":"Jira","soundsLike":[]}
+]

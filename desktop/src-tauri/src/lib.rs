@@ -116,6 +116,7 @@ mod thumbnails;
 mod thumbnails_win;
 mod webview_scale;
 mod webview_visibility;
+mod window_refused;
 
 // Phase 3 — streaming upload + share link
 #[path = "edition_local/upload.rs"]
@@ -437,6 +438,7 @@ pub fn run() {
         .plugin(tauri_plugin_process::init())
         .plugin(webview_scale::init())
         .plugin(webview_visibility::init())
+        .plugin(window_refused::init())
         .on_window_event(|window, event| {
             #[cfg(target_os = "windows")]
             if let WindowEvent::ScaleFactorChanged { scale_factor, .. } = event {
@@ -906,8 +908,10 @@ pub fn run() {
                 app.env().appimage.is_some(),
                 &std::env::current_exe().unwrap_or_default(),
             );
+            // macOS reads the scheme from the app bundle and has no call to
+            // register one: trying only logged a warning at every launch.
             #[cfg(not(target_os = "linux"))]
-            let register_scheme = true;
+            let register_scheme = cfg!(not(target_os = "macos"));
             if register_scheme {
                 if let Err(e) = app.deep_link().register(edition::deep_link_scheme()) {
                     tracing::warn!("deep link registration failed (non-fatal): {e:#}");

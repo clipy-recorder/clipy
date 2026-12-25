@@ -66,6 +66,12 @@ pub fn clear_annotations(app: AppHandle) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
+/// Between normal app windows and the recorder controls, so the pen draws over
+/// apps and the dock, its palette and the notes still get their clicks.
+///
+/// Never pair it with `set_always_on_top` on the same window. Tao applies that
+/// level from a block it queues on the main thread, so it wins even when it is
+/// called first.
 #[cfg(target_os = "macos")]
 pub unsafe fn set_window_level_below_controls(window: *mut std::ffi::c_void) {
     use std::ffi::{c_char, c_void};
@@ -75,7 +81,8 @@ pub unsafe fn set_window_level_below_controls(window: *mut std::ffi::c_void) {
     }
     type SetLevel = unsafe extern "C" fn(*mut c_void, *const c_void, isize);
     let send: SetLevel = std::mem::transmute(objc_msgSend as *const c_void);
-    // Normal app windows are level 0; recorder controls are floating level 3.
+    // Normal app windows are level 0. The recorder controls are always on top,
+    // which is 5 in tao 0.34 (AppKit's own floating level is 3).
     send(window, sel_registerName(b"setLevel:\0".as_ptr().cast()), 2);
 }
 

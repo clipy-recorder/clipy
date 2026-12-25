@@ -4,6 +4,10 @@
       "dataFolderTitle": "Clipy नहीं खुल सका",
       "dataFolderBody": "Windows ने Clipy को अपना फ़ोल्डर बनाने नहीं दिया:\n{path}\n\nअपने सुरक्षा सॉफ़्टवेयर में Clipy को अनुमति दें, या जाँचें कि उस फ़ोल्डर में कौन लिख सकता है, फिर Clipy दोबारा खोलें।"
     },
+    "windowRefused": {
+      "title": "Clipy की एक विंडो नहीं खुल सकी",
+      "body": "Windows यह विंडो शुरू नहीं कर सका। दोबारा कोशिश करने के लिए Clipy को रीस्टार्ट करें। आपकी रिकॉर्डिंग सुरक्षित हैं।"
+    },
     "tray": {
       "openClipy": "Clipy खोलें",
       "openRecordingsFolder": "रिकॉर्डिंग फ़ोल्डर खोलें",

@@ -323,6 +323,10 @@ export default function StopControls() {
     return () => { disposed = true; };
   }, [phase]);
 
+  // One subscription for the life of the window, not one per phase. Tauri
+  // registers a listener in the page a moment after `listen` resolves, and
+  // dropping it before that throws "undefined ... handlerId". Phases
+  // can change that fast when a take starts.
   useEffect(() => {
     let disposed = false;
     const off: (() => void)[] = [];
@@ -330,11 +334,16 @@ export default function StopControls() {
     keep(listen<boolean>("annotation-mode", ({ payload }) => { if (!disposed) setFlareOn(payload); }));
     keep(listen<AnnotationColor>("annotation-color", ({ payload }) => { if (!disposed) setColor(payload); }));
     keep(listen<string>("recorder-action-error", ({ payload }) => { if (!disposed) setActionError(payload); }));
+    return () => { disposed = true; off.forEach((fn) => fn()); };
+  }, []);
+
+  useEffect(() => {
+    let disposed = false;
     void getAnnotationColor().then((color) => { if (!disposed) setColor(color); }).catch(() => {});
     void getAnnotationWidth().then((width) => { if (!disposed) setPenWidth(width); }).catch(() => {});
     void invoke<{ action: string; hotkey: string; registered: boolean }[]>("get_recorder_shortcuts")
       .then((items) => { if (!disposed) setActionShortcuts(Object.fromEntries(items.filter((item) => item.registered).map((item) => [item.action, formatHotkey(item.hotkey)]))); }).catch(() => {});
-    return () => { disposed = true; off.forEach((fn) => fn()); };
+    return () => { disposed = true; };
   }, [phase]);
 
   // This window is sized to the dock, so the document never has anything to

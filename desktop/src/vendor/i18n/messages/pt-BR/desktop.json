@@ -4,6 +4,10 @@
       "dataFolderTitle": "Não foi possível abrir o Clipy",
       "dataFolderBody": "O Windows não permitiu que o Clipy criasse a própria pasta:\n{path}\n\nPermita o Clipy no seu programa de segurança ou verifique quem pode gravar nessa pasta e abra o Clipy de novo."
     },
+    "windowRefused": {
+      "title": "Não foi possível abrir uma janela do Clipy",
+      "body": "O Windows não conseguiu iniciar esta janela. Reinicie o Clipy para tentar de novo. Suas gravações estão seguras."
+    },
     "tray": {
       "openClipy": "Abrir o Clipy",
       "openRecordingsFolder": "Abrir pasta de gravações",

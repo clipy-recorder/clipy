@@ -96,6 +96,7 @@ function renderHighlightedText(
  */
 export default function Viewer() {
   const t = useTranslations("desktop.viewer");
+  const tLibrary = useTranslations("desktop.library");
   const locale = useLocale();
   const params = useMemo(() => new URLSearchParams(window.location.hash.split("?")[1] ?? ""), []);
   const id = useMemo(() => params.get("id") ?? "", [params]);
@@ -605,7 +606,7 @@ export default function Viewer() {
         <button
           type="button"
           onClick={() => void saveVideo()}
-          disabled={saveState === "saving" || !canExportLocal("video", recording)}
+          disabled={saveState === "saving" || !canExportLocal("video", { ...recording, hasVideo: Boolean(recording.videoPath) })}
           title={t("saveVideoHint")}
           className="rounded-full bg-row px-4 py-2 text-[13px] font-semibold hover:bg-row-hover disabled:opacity-50"
         >
@@ -719,14 +720,22 @@ export default function Viewer() {
 
       <div className="flex min-h-0 flex-1">
         <section className="flex min-w-0 flex-1 flex-col bg-[#0a0d16] p-6">
-          <video
-            ref={videoRef}
-            src={videoSrc}
-            controls
-            playsInline
-            onTimeUpdate={(e) => setPosition(e.currentTarget.currentTime * 1000)}
-            className="h-full w-full rounded-xl bg-black object-contain"
-          />
+          {recording.videoPath ? (
+            <video
+              ref={videoRef}
+              src={videoSrc}
+              controls
+              playsInline
+              onTimeUpdate={(e) => setPosition(e.currentTarget.currentTime * 1000)}
+              className="h-full w-full rounded-xl bg-black object-contain"
+            />
+          ) : (
+            <div role="status" className="flex h-full w-full items-center justify-center rounded-xl bg-black px-6 text-center text-[14px] text-white/70">
+              {recording.stage === "ready" || recording.stage === "failed"
+                ? tLibrary("player.missing", { device: deviceName })
+                : tLibrary("player.loading")}
+            </div>
+          )}
         </section>
 
         <aside

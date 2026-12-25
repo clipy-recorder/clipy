@@ -31,7 +31,10 @@ pub struct FrameDto {
 pub struct LocalRecordingDto {
     id: String,
     directory: PathBuf,
-    video_path: PathBuf,
+    /// `None` until the video is written, and after somebody moved or deleted
+    /// it: asking for a file that is not there only logged an error
+    /// over a black player.
+    video_path: Option<PathBuf>,
     arec_path: PathBuf,
     duration_ms: u64,
     recorded_at_ms: u64,
@@ -116,9 +119,11 @@ pub(crate) fn read_in_dir(dir: &Path, id: &str) -> Result<LocalRecordingDto> {
         .map(|events| events.iter().filter(|e| e["kind"] == "down").count())
         .unwrap_or(0);
     let title = super::normalized_title(dir);
+    let video = dir.join("recording.mp4");
+    let video_bytes = std::fs::metadata(&video).map(|m| m.len()).ok();
     Ok(LocalRecordingDto {
         id: id.to_string(),
-        video_path: dir.join("recording.mp4"),
+        video_path: video_bytes.is_some().then_some(video),
         arec_path: dir.join("recording.arec"),
         directory: dir.to_path_buf(),
         duration_ms: metadata["duration_ms"].as_u64().unwrap_or(0),
@@ -131,9 +136,7 @@ pub(crate) fn read_in_dir(dir: &Path, id: &str) -> Result<LocalRecordingDto> {
         frames,
         click_count,
         sealed: super::library::sealed(dir),
-        video_bytes: std::fs::metadata(dir.join("recording.mp4"))
-            .map(|m| m.len())
-            .unwrap_or(0),
+        video_bytes: video_bytes.unwrap_or(0),
     })
 }
 
@@ -398,7 +401,11 @@ mod tests {
 
         let recording = read_in_dir(&dir, "rec").unwrap();
         assert_eq!(recording.id, "rec");
-        assert_eq!(recording.video_path, dir.join("recording.mp4"));
+        assert_eq!(recording.video_path, None, "no video in the folder");
+        std::fs::write(dir.join("recording.mp4"), b"video").unwrap();
+        let with_video = read_in_dir(&dir, "rec").unwrap();
+        assert_eq!(with_video.video_path, Some(dir.join("recording.mp4")));
+        assert_eq!(with_video.video_bytes, 5);
         assert_eq!(recording.duration_ms, 61_000);
         assert_eq!(recording.stage, "ready");
         let texts: Vec<_> = recording

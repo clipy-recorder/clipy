@@ -2423,7 +2423,8 @@ export interface LocalRecordingDto {
   /** The title an agent gave at start, or the name the user gave it. */
   title?: string | null;
   directory: string;
-  videoPath: string;
+  /** Null until the video is written, and once it was moved or deleted. */
+  videoPath: string | null;
   arecPath: string;
   durationMs: number;
   recordedAtMs: number;

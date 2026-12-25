@@ -4,6 +4,10 @@
       "dataFolderTitle": "Clipy could not open",
       "dataFolderBody": "Windows did not let Clipy create its folder:\n{path}\n\nAllow Clipy in your security software, or check who can write to that folder, then open Clipy again."
     },
+    "windowRefused": {
+      "title": "A Clipy window could not open",
+      "body": "Windows could not start this window. Restart Clipy to try again. Your recordings are safe."
+    },
     "tray": {
       "openClipy": "Open Clipy",
       "openRecordingsFolder": "Open Recordings Folder",
@@ -723,7 +727,7 @@
         }
       },
       "introWindows": "While you're signed in, the audio of your recordings is sent to Clipy to be transcribed.",
-      "moreWindows": "Clipy transcribes your Local recordings after you stop, with Deepgram. Signed out, nothing is sent to Clipy. Dictation runs on this {device} with the open-source model Clipy downloads by itself, unless Transcribe with is the cloud.",
+      "moreWindows": "Clipy transcribes your Local recordings after you stop, with Deepgram or ElevenLabs. Signed out, nothing is sent to Clipy. Dictation runs on this {device} with the open-source model Clipy downloads by itself, unless Transcribe with is the cloud.",
       "slowPc": "Clipy cloud is recommended on this {device}.",
       "slowPcMore": "A speech model runs slowly here and holds memory while you work. A model you download is used only when Clipy cloud can't be reached.",
       "recommendedFallback": "Best fallback"
@@ -763,13 +767,13 @@
         "detailCloud": "The audio of Clipy Talk and Clipy Show never leaves this {device}.",
         "detailPc": "A downloaded model keeps your audio on this {device}. Clipy (online) sends recordings to Clipy.",
         "detailPcCloud": "With a downloaded model, the audio of Clipy Talk and Clipy Show stays on this {device}.",
-        "moreCloud": "The model below transcribes them. While you're signed in, recordings send their audio to Clipy, which transcribes them with Deepgram."
+        "moreCloud": "The model below transcribes them. While you're signed in, recordings send their audio to Clipy, which transcribes them with Deepgram or ElevenLabs."
       },
       "clipy": {
         "title": "Clipy cloud",
         "body": "Clipy's cloud speech models. Better with names and accents. Nothing to set up.",
         "detail": "Sends your audio and your dictionary words to Clipy. You need to be signed in.",
-        "more": "This covers Clipy Talk, Clipy Show and recordings. Clipy Talk sends its audio to ElevenLabs, or through Clipy to Microsoft or Deepgram. The rest goes through Clipy to Deepgram. Video and screenshots stay on this {device}."
+        "more": "This covers Clipy Talk, Clipy Show and recordings. Clipy Talk sends its audio to ElevenLabs, or through Clipy to Microsoft or Deepgram. The rest goes through Clipy to Deepgram or ElevenLabs. Video and screenshots stay on this {device}."
       },
       "key": {
         "title": "Your own key",
@@ -1919,7 +1923,7 @@
         "title": "Local AI",
         "label": "Local AI",
         "blurbMac": "Keep a recording on this Mac. Your recording stays local, and Clipy writes the transcript and an AREC your agent can read.",
-        "blurbWindows": "Keep a recording on this PC. The video never leaves it; Clipy transcribes the audio with Deepgram.",
+        "blurbWindows": "Keep a recording on this PC. The video never leaves it; Clipy transcribes the audio with Deepgram or ElevenLabs.",
         "blurbLinux": "Keep a recording on this computer. Your recording stays local, and Clipy writes the transcript and an AREC your agent can read."
       },
       "agent": {

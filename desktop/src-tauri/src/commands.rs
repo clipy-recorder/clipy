@@ -429,6 +429,30 @@ pub fn relaunch_app(app: AppHandle) {
     app.request_restart();
 }
 
+/// Restarts Clipy, or says why it can't now. Same gate as restart-to-update: a
+/// restart must never cut off a recording or an upload (desktop HARD RULE).
+/// `before` runs once nothing stands in the way.
+pub async fn restart_when_idle<R: Runtime>(
+    app: &AppHandle<R>,
+    before: impl FnOnce(),
+) -> Result<(), String> {
+    let rec = app.state::<crate::recording::RecordingController>();
+    let start_gate = rec.start_restart_gate().lock().await;
+    if !matches!(rec.dto().phase, crate::types::RecordingPhase::Idle) {
+        return Err("A recording is in progress. Stop it before restarting.".into());
+    }
+    if rec.upload_in_flight() {
+        return Err("An upload is still finishing. Try again in a moment.".into());
+    }
+    before();
+    app.request_restart();
+    // `request_restart` only queues the exit. Keep the gate held until the
+    // process is gone, as restart-to-update does, so a recording cannot
+    // start in between and be cut off by the restart.
+    std::mem::forget(start_gate);
+    Ok(())
+}
+
 /// Deep screen-capture probe. The TCC preflight can report "granted" while
 /// ScreenCaptureKit itself still refuses with -3801 ("user declined TCCs") —
 /// the stale-grant state after an app update or a mid-session toggle-off.
@@ -2433,6 +2457,11 @@ fn place_cursor_trail_window<R: Runtime>(
         window.set_focusable(false).map_err(|e| e.to_string())?;
         crate::cursor_track::set_ignore_cursor_events(&window, true)
             .map_err(|e| format!("cursor trail cursor events: {e}"))?;
+        // Not on macOS, where the level is set below: tao queues this one for
+        // later on the main thread, so it lands after ours and puts the
+        // overlay on the controls' level. The next click on the overlay then
+        // brings it in front of the dock, and every click there draws.
+        #[cfg(not(target_os = "macos"))]
         window
             .set_always_on_top(true)
             .map_err(|e| format!("cursor trail always-on-top: {e}"))?;
@@ -6544,6 +6573,29 @@ pub fn update_show_in_dock(app: AppHandle, enabled: bool) -> Result<(), String> 
     .map_err(|e| format!("failed to set activation policy: {e}"))?;
 
     Ok(())
+}
+
+#[cfg(test)]
+mod pen_overlay_level_tests {
+    /// Tao queues `set_always_on_top`, so on macOS it would land after the
+    /// overlay's own level and put it on the dock's. One stroke later every
+    /// click on the dock drew instead (Mac beta 1.1.117).
+    #[test]
+    fn the_mac_pen_overlay_only_gets_the_level_below_the_controls() {
+        let source = include_str!("commands.rs").replace("\r\n", "\n");
+        let from = source
+            .find("fn place_cursor_trail_window<R: Runtime>(")
+            .expect("function");
+        let len = source[from..].find("\n}\n").expect("end of function");
+        let body = &source[from..from + len];
+
+        let on_top: Vec<_> = body.match_indices(".set_always_on_top(").collect();
+        assert_eq!(on_top.len(), 1);
+        assert!(body[..on_top[0].0]
+            .trim_end()
+            .ends_with("#[cfg(not(target_os = \"macos\"))]\n        window"));
+        assert!(body.contains("crate::annotation::set_window_level_below_controls(ns_window)"));
+    }
 }
 
 /// Regression cover for the intermittent

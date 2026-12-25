@@ -4,6 +4,10 @@
       "dataFolderTitle": "Clipy を開けませんでした",
       "dataFolderBody": "Windows が Clipy のフォルダーの作成を許可しませんでした：\n{path}\n\nセキュリティソフトで Clipy を許可するか、このフォルダーへの書き込み権限を確認してから、もう一度 Clipy を開いてください。"
     },
+    "windowRefused": {
+      "title": "Clipy のウィンドウを開けませんでした",
+      "body": "Windows がこのウィンドウを起動できませんでした。Clipy を再起動して、もう一度お試しください。録画は安全に保存されています。"
+    },
     "tray": {
       "openClipy": "Clipy を開く",
       "openRecordingsFolder": "録画フォルダを開く",

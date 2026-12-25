@@ -4,6 +4,10 @@
       "dataFolderTitle": "无法打开 Clipy",
       "dataFolderBody": "Windows 不允许 Clipy 创建自己的文件夹：\n{path}\n\n请在安全软件中允许 Clipy，或检查该文件夹的写入权限，然后重新打开 Clipy。"
     },
+    "windowRefused": {
+      "title": "无法打开 Clipy 窗口",
+      "body": "Windows 无法启动此窗口。请重启 Clipy 后重试。你的录制内容不会丢失。"
+    },
     "tray": {
       "openClipy": "打开 Clipy",
       "openRecordingsFolder": "打开录制文件夹",

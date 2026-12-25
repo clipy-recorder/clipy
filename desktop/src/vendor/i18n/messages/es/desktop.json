@@ -4,6 +4,10 @@
       "dataFolderTitle": "No se pudo abrir Clipy",
       "dataFolderBody": "Windows no permitió que Clipy creara su carpeta:\n{path}\n\nPermite Clipy en tu programa de seguridad o revisa quién puede escribir en esa carpeta y vuelve a abrir Clipy."
     },
+    "windowRefused": {
+      "title": "No se pudo abrir una ventana de Clipy",
+      "body": "Windows no pudo iniciar esta ventana. Reinicia Clipy para volver a intentarlo. Tus grabaciones están a salvo."
+    },
     "tray": {
       "openClipy": "Abrir Clipy",
       "openRecordingsFolder": "Abrir carpeta de grabaciones",
