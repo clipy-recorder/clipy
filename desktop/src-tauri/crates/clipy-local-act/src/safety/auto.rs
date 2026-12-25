@@ -30,7 +30,7 @@ patterns_only! {
     // What is in such a window is another computer.
     REMOTE = r"(?-u:\b)(?:screen sharing|remote desktop|windows app|parallels|vmware|utm|virtualbox|virtualbuddy|teamviewer|anydesk|rustdesk|citrix|jump desktop|vnc|screens)(?-u:\b)";
     MONEY_PLACE = r"/(?:check-?out|cart|basket|pay|payments?|billing|orders?|booking|reserve)\w*(?:[/?#]|$)|(?:^|[/.])(?:venmo|paypal|cash\.app|wise|revolut|stripe|polar)(?:\.|$|/)";
-    MONEY = r"[$€£¥₹₽₩]\s?[0-9]|[0-9]\s?[$€£¥₹₽₩]|[0-9]\s?(?:k )?(?:dollars?|bucks|usd|euros?|eur|pounds|gbp|rupees|inr|yen|btc|eth)(?-u:\b)|(?-u:\b)(?:send|transfer|wire|request) (?:the )?(?:money|funds|payment|cash)|(?-u:\b)(?:venmo|paypal|cash app|zelle|revolut|coinbase|robinhood|google pay|apple pay|paytm|phonepe|gpay)(?-u:\b)";
+    MONEY = r"[$€£¥₹₽₩]\s?[0-9]|[0-9]\s?[$€£¥₹₽₩]|[0-9]\s?(?:k )?(?:dollars?|bucks|usd|euros?|eur|pounds|gbp|rupees|inr|yen|btc|eth|xno)(?-u:\b)|(?-u:\b)(?:send|transfer|wire|request) (?:the )?(?:money|funds|payment|cash)|(?-u:\b)(?:venmo|paypal|cash app|zelle|revolut|coinbase|robinhood|google pay|apple pay|paytm|phonepe|gpay)(?-u:\b)";
     SHEETS = r"(?-u:\b)(?:excel|numbers|google sheets|libreoffice calc)(?-u:\b)|docs\.google\.com/spreadsheets";
     FETCHES = r"(?i)import|webservice|hyperlink|image|encodeurl|rtd|dde|call|script|query";
     // It costs, by names too common for the shared rules. In a longer name
@@ -308,6 +308,10 @@ mod tests {
         let unnamed = target("Safari", "Trip", "AXGroup", "");
         assert!(free(&click(), &unnamed, &["Next"]));
         assert!(!free(&click(), &unnamed, &["Pay now"]));
+        for amount in ["Balance 0.5 BTC", "Balance 2 ETH", "Balance 12.5 XNO"] {
+            assert!(!free(&click(), &unnamed, &[amount]), "{amount}");
+        }
+        assert!(free(&click(), &unnamed, &["Gemini 2.5 Nano"]));
         let mut checkout = unnamed.clone();
         checkout.url = Some("https://shop.example/checkout?step=2".into());
         assert!(!free(&click(), &checkout, &[]));
