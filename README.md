@@ -62,7 +62,8 @@
 | Replace Loom for yourself or your team | A browser | [Switch from Loom](#switch-from-loom) |
 
 Prefer a ready-made app? [Get Clipy](#get-clipy) for macOS, Windows, Chrome,
-iPhone or Android.
+iPhone or Android. Hosted Clipy adds share links, search across your recordings
+and a team library: 7-day free trial, no card needed.
 
 ## Table of contents
 
@@ -527,7 +528,8 @@ and a screenshot of each. Details in [plugins/clipy-record](plugins/clipy-record
 
 **Can Claude watch videos?**
 With the [`watch` plugin](plugins/watch/README.md), yes: `/watch` a YouTube link, a Loom link, an X post or a video file
-and Claude answers with timestamps. No account needed.
+and Claude answers with timestamps. No account needed. The guide for each assistant:
+[can AI watch videos](https://clipy.online/learn/can-ai-watch-videos).
 
 **How do I show Claude Code a bug?**
 Press **Record with Clipy**, reproduce the bug while you say what you expected, and press **Stop and send**.
@@ -543,15 +545,19 @@ Yes. `npx @clipy/cli@latest setup codex` (or `cursor`, `windsurf`, `opencode`) i
 `recording.arec`: the transcript, key moments and frames in plain Markdown. See
 [the AREC walkthrough](docs/arec-walkthrough.md).
 
-**Can Clipy replace Loom?**
-Yes. The [hosted app](https://clipy.online) records your screen, camera and voice and gives you a share link
+**Is Clipy an open-source Loom alternative?**
+Clipy Local, the desktop app in this repository, is the open-source edition: it records and transcribes on your own
+computer. For share links and teams, the [hosted app](https://clipy.online) records your screen, camera and voice and gives you a share link
 the moment you stop, with comments, viewer analytics, password and expiring links, team workspaces and a
 transcript you can search. [Migrate from Loom](https://clipy.online/migrate-from-loom) copies your existing
-Loom videos into your library. See [Switch from Loom](#switch-from-loom).
+Loom videos into your library. See [Switch from Loom](#switch-from-loom) and
+[Clipy as a Loom alternative](https://clipy.online/loom-alternative).
 
 **Does my recording leave my computer?**
-Not with Clipy Local or `--local`: the video, screenshots and transcript stay on your machine unless you
-configure a model or transcription provider. See [Where your data goes](#where-your-data-goes) and
+You choose. With Clipy Local, or the CLI in this repository with `--local`, everything can stay: the video, audio,
+screenshots and transcript stay on your machine unless you configure a model or transcription provider. With the
+hosted Clipy app, Local keeps the video and screenshots on your computer and sends the audio to Clipy for the
+transcript, and Cloud uploads the recording so you get a link to share. See [Where your data goes](#where-your-data-goes) and
 [hosted vs. local](docs/hosted-vs-local.md).
 
 ## Contribute
