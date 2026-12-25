@@ -1993,6 +1993,34 @@ pub(crate) fn set_ignore_cursor_events<R: tauri::Runtime>(
     }
 }
 
+/// Where an overlay takes the mouse on Linux. Kept on the GTK window itself, so
+/// it lives and dies with it, and only touched on the GTK main thread.
+#[cfg(target_os = "linux")]
+#[derive(Default)]
+struct LinuxInput {
+    /// Every click falls through to the window below.
+    click_through: std::cell::Cell<bool>,
+    /// What `linux_pass_controls_through` last left out of the input shape,
+    /// after the overlay's size. `None` when the shape is not one of its own.
+    passed: std::cell::RefCell<Option<((i32, i32), Vec<InputHole>)>>,
+}
+
+#[cfg(target_os = "linux")]
+const LINUX_INPUT: &str = "clipy-linux-input";
+
+/// GTK main thread. `None` until `linux_set_click_through` has run for it.
+#[cfg(target_os = "linux")]
+fn linux_input(window: &gtk::ApplicationWindow) -> Option<std::rc::Rc<LinuxInput>> {
+    use gtk::prelude::*;
+    // SAFETY: only this module reads or writes `LINUX_INPUT`, always as an
+    // `Rc<LinuxInput>`, and only on the GTK main thread.
+    unsafe {
+        window
+            .data::<std::rc::Rc<LinuxInput>>(LINUX_INPUT)
+            .map(|input| input.as_ref().clone())
+    }
+}
+
 /// Click-through on Linux: an empty X input shape lets every click fall
 /// through to the window below; no shape takes clicks again. Runs on the GTK
 /// main thread, queued behind any show/hide sent before it, and realizes the
@@ -2007,26 +2035,25 @@ fn linux_set_click_through<R: tauri::Runtime>(
     window.run_on_main_thread(move || {
         use gtk::prelude::*;
         use linux_apply_click_through as apply;
-        use std::{cell::Cell, rc::Rc};
-        /// On the window itself, so it lives and dies with it.
-        const SWITCH: &str = "clipy-click-through";
+        use std::rc::Rc;
         let Ok(gtk_window) = target.gtk_window() else {
             return;
         };
-        // SAFETY: only this function reads or writes `SWITCH`, always as an
-        // `Rc<Cell<bool>>`, and only on the GTK main thread.
-        let known = unsafe { gtk_window.data::<Rc<Cell<bool>>>(SWITCH).map(|switch| switch.as_ref().clone()) };
-        match known {
-            Some(switch) => switch.set(ignore),
+        match linux_input(&gtk_window) {
+            Some(input) => {
+                input.click_through.set(ignore);
+                input.passed.replace(None);
+            }
             None => {
-                let switch = Rc::new(Cell::new(ignore));
-                // SAFETY: as above.
-                unsafe { gtk_window.set_data(SWITCH, switch.clone()) };
+                let input = Rc::new(LinuxInput::default());
+                input.click_through.set(ignore);
+                // SAFETY: as in `linux_input`.
+                unsafe { gtk_window.set_data(LINUX_INPUT, input.clone()) };
                 // A window manager that puts its own frame around the window
                 // (Xfce) only learns a shape set while the window is shown,
                 // and otherwise keeps a frame that takes every click.
                 gtk_window.connect_map_event(move |window, _| {
-                    if switch.get() {
+                    if input.click_through.get() {
                         apply(window, true);
                     }
                     gtk::glib::Propagation::Proceed
@@ -2051,6 +2078,81 @@ fn linux_apply_click_through(window: &gtk::ApplicationWindow, ignore: bool) {
     } else {
         window.input_shape_combine_region(None);
     }
+}
+
+/// Lets clicks on Clipy's own `controls` through `overlay` while it takes the
+/// mouse, by leaving their frames out of its input shape.
+///
+/// Both are always on top, and a click brings the overlay in front of the
+/// controls on KDE, Xfce and most other desktops, so after one pen stroke
+/// every click on the dock drew instead. Raising the controls again, as
+/// Windows does, depends on the window manager: Openbox keeps a window as
+/// large as the display above them whatever is raised. The input shape does
+/// not depend on which window is in front.
+///
+/// Call it repeatedly: the dock moves and grows when its palette opens. The
+/// shape is only sent when something changed. GTK main thread.
+#[cfg(target_os = "linux")]
+pub(crate) fn linux_pass_controls_through<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    overlay: &str,
+    controls: &[&str],
+) {
+    use gtk::cairo::{RectangleInt, Region};
+    use gtk::prelude::*;
+    use tauri::Manager;
+
+    // Both in GDK units, so a scaled display needs no conversion.
+    let frame = |label: &str| -> Option<(gtk::ApplicationWindow, gtk::gdk::Window, InputHole)> {
+        let window = app.get_webview_window(label)?.gtk_window().ok()?;
+        let gdk_window = window.window().filter(|w| w.is_visible())?;
+        let (_, x, y) = gdk_window.origin();
+        let hole = (x, y, gdk_window.width(), gdk_window.height());
+        Some((window, gdk_window, hole))
+    };
+    let Some((window, gdk_window, area)) = frame(overlay) else {
+        return;
+    };
+    // Wayland does not say where a window is, so there is nothing to leave out.
+    if !gdk_window.display().backend().is_x11() {
+        return;
+    }
+    let Some(input) = linux_input(&window).filter(|input| !input.click_through.get()) else {
+        return;
+    };
+    let frames: Vec<InputHole> = controls
+        .iter()
+        .filter_map(|label| frame(label).map(|(_, _, hole)| hole))
+        .collect();
+    let next = ((area.2, area.3), input_holes(area, &frames));
+    if input.passed.borrow().as_ref() == Some(&next) {
+        return;
+    }
+    let region = Region::create_rectangle(&RectangleInt::new(0, 0, area.2, area.3));
+    for &(x, y, width, height) in &next.1 {
+        let _ = region.subtract_rectangle(&RectangleInt::new(x, y, width, height));
+    }
+    gdk_window.input_shape_combine_region(&region, 0, 0);
+    input.passed.replace(Some(next));
+}
+
+/// A rectangle as x, y, width, height.
+#[cfg(any(target_os = "linux", test))]
+type InputHole = (i32, i32, i32, i32);
+
+/// The parts of `controls` that lie over `overlay`, from the overlay's own
+/// corner.
+#[cfg(any(target_os = "linux", test))]
+fn input_holes(overlay: InputHole, controls: &[InputHole]) -> Vec<InputHole> {
+    let (left, top, width, height) = overlay;
+    controls
+        .iter()
+        .filter_map(|&(x, y, w, h)| {
+            let (x1, y1) = ((x - left).max(0), (y - top).max(0));
+            let (x2, y2) = ((x + w - left).min(width), (y + h - top).min(height));
+            (x2 > x1 && y2 > y1).then_some((x1, y1, x2 - x1, y2 - y1))
+        })
+        .collect()
 }
 
 /// The accessibility element under (x, y), resolved inside the app that owns
@@ -3248,6 +3350,20 @@ fn current_coord_space() -> CoordSpace {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_pen_overlay_leaves_out_the_controls_it_covers() {
+        let dock = (40, 300, 180, 460);
+        assert_eq!(input_holes((0, 0, 1920, 1080), &[dock]), vec![dock]);
+        // A second display, or a Custom size area.
+        assert_eq!(
+            input_holes((1920, 100, 800, 600), &[(1960, 300, 180, 460)]),
+            vec![(40, 200, 180, 400)]
+        );
+        // Beside the overlay, or only touching its edge.
+        assert!(input_holes((200, 0, 800, 600), &[(0, 300, 200, 460), (1000, 0, 64, 64)]).is_empty());
+        assert!(input_holes((0, 0, 1920, 1080), &[]).is_empty());
+    }
 
     #[test]
     fn device_query_buttons_start_at_the_left_button() {

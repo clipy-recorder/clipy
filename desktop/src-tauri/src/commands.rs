@@ -2669,6 +2669,11 @@ pub(crate) fn show_cursor_trail_overlay<R: tauri::Runtime + 'static>(
             let mut stroke_down = false;
             #[cfg(target_os = "windows")]
             let mut flare_ticks: u32 = 0;
+            #[cfg(target_os = "linux")]
+            let mut pen_ticks: u32 = 0;
+            // A reading of the controls is queued on the main thread.
+            #[cfg(target_os = "linux")]
+            let passing = Arc::new(AtomicBool::new(false));
             while !stop_for_thread.load(Ordering::Relaxed) {
                 if CURSOR_TRAIL_ENABLED.load(Ordering::SeqCst)
                     && crate::cursor_track::current_escape_key_active()
@@ -2691,6 +2696,31 @@ pub(crate) fn show_cursor_trail_overlay<R: tauri::Runtime + 'static>(
                     flare_ticks = flare_ticks.wrapping_add(1);
                 } else {
                     flare_ticks = 0;
+                }
+                // Linux: which of the overlay and the dock is in front is up
+                // to the window manager, so the pen lets clicks on Clipy's
+                // own windows through instead. Read again a few times a
+                // second, because the palette widens the dock after the pen
+                // comes on and the dock can be moved.
+                #[cfg(target_os = "linux")]
+                if CURSOR_TRAIL_ENABLED.load(Ordering::SeqCst) {
+                    if pen_ticks % 4 == 0 && !passing.swap(true, Ordering::AcqRel) {
+                        let (app, done) = (setup_app.clone(), passing.clone());
+                        let posted = setup_app.run_on_main_thread(move || {
+                            crate::cursor_track::linux_pass_controls_through(
+                                &app,
+                                "cursor-trail",
+                                &["webcam", "webcam-controls", "notes", "stop-controls"],
+                            );
+                            done.store(false, Ordering::Release);
+                        });
+                        if posted.is_err() {
+                            passing.store(false, Ordering::Release);
+                        }
+                    }
+                    pen_ticks = pen_ticks.wrapping_add(1);
+                } else {
+                    pen_ticks = 0;
                 }
                 // Holding Control IS annotating: the pen comes on for the
                 // hold (dock shows it, palette colour and width apply) and
