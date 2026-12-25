@@ -49,7 +49,15 @@ export interface FuseInput {
     readonly maxMoments: number;
     readonly generousInteractions?: boolean;
     readonly maxAnnotationMoments?: number;
+    readonly maxStandaloneClicks?: number;
     readonly normalizeAt: NormalizeAt;
+}
+function spreadOver<T>(items: readonly T[], max: number): T[] {
+    if (items.length <= max)
+        return [...items];
+    if (max <= 1)
+        return items.slice(0, Math.max(0, max));
+    return Array.from({ length: max }, (_, i) => items[Math.floor((i * (items.length - 1)) / (max - 1))]);
 }
 interface PointerAnchor {
     readonly x: number;
@@ -423,15 +431,17 @@ export function fuseMoments(input: FuseInput): FusedMoment[] {
             interaction: true,
         });
     }
-    const clickBudget = budgetFor(MAX_STANDALONE_CLICKS);
-    const standaloneClicks = clicks
+    const clickBudget = budgetFor(input.maxStandaloneClicks ?? MAX_STANDALONE_CLICKS);
+    const eligibleClicks = clicks
         .filter((click) => !usedClicks.has(click.tMs))
         .flatMap((click) => {
         const norm = normalizeAt(click.x, click.y, click.tMs);
         return norm ? [{ click, norm }] : [];
     })
-        .sort((a, b) => b.click.count - a.click.count || a.click.tMs - b.click.tMs)
-        .slice(0, clickBudget);
+        .sort((a, b) => b.click.count - a.click.count || a.click.tMs - b.click.tMs);
+    const standaloneClicks = input.maxStandaloneClicks === undefined
+        ? eligibleClicks.slice(0, clickBudget)
+        : spreadOver([...eligibleClicks].sort((a, b) => a.click.tMs - b.click.tMs), clickBudget);
     for (const { click, norm } of standaloneClicks) {
         const countText = click.count >= 2 ? ` ${click.count} times` : '';
         const target = clickTargetPhrase(click.label, click.selector, MAX_CAPTION_CHARS - 'Clicks '.length - countText.length) ?? 'here';

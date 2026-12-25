@@ -739,12 +739,100 @@
         "y": 0.6111
       },
       {
+        "timestamp_ms": 12600,
+        "frame_at_ms": 12600,
+        "reason": "Clicks 'Row 8' (no narration at this moment)",
+        "source": "click",
+        "x": 0.4861,
+        "y": 0.1111
+      },
+      {
+        "timestamp_ms": 13800,
+        "frame_at_ms": 13800,
+        "reason": "Clicks here (no narration at this moment)",
+        "source": "click",
+        "x": 0.5417,
+        "y": 0.2778
+      },
+      {
+        "timestamp_ms": 15000,
+        "frame_at_ms": 15000,
+        "reason": "Clicks 'Row 10' (no narration at this moment)",
+        "source": "click",
+        "x": 0.5972,
+        "y": 0.4444
+      },
+      {
+        "timestamp_ms": 16200,
+        "frame_at_ms": 16200,
+        "reason": "Clicks 'Row 11' (no narration at this moment)",
+        "source": "click",
+        "x": 0.6528,
+        "y": 0.6111
+      },
+      {
+        "timestamp_ms": 17400,
+        "frame_at_ms": 17400,
+        "reason": "Clicks here (no narration at this moment)",
+        "source": "click",
+        "x": 0.7083,
+        "y": 0.1111
+      },
+      {
+        "timestamp_ms": 18600,
+        "frame_at_ms": 18600,
+        "reason": "Clicks 'Row 13' (no narration at this moment)",
+        "source": "click",
+        "x": 0.7639,
+        "y": 0.2778
+      },
+      {
+        "timestamp_ms": 19800,
+        "frame_at_ms": 19800,
+        "reason": "Clicks 'Row 14' (no narration at this moment)",
+        "source": "click",
+        "x": 0.8194,
+        "y": 0.4444
+      },
+      {
+        "timestamp_ms": 21000,
+        "frame_at_ms": 21000,
+        "reason": "Clicks here (no narration at this moment)",
+        "source": "click",
+        "x": 0.875,
+        "y": 0.6111
+      },
+      {
+        "timestamp_ms": 26000,
+        "frame_at_ms": 26000,
+        "reason": "Clicks 'Pause recording' (no narration at this moment)",
+        "source": "click",
+        "x": 0.9028,
+        "y": 0.9444
+      },
+      {
+        "timestamp_ms": 30000,
+        "frame_at_ms": 30000,
+        "reason": "Clicks 'Annotation canvas' (no narration at this moment)",
+        "source": "click",
+        "x": 0.9028,
+        "y": 0.9444
+      },
+      {
         "timestamp_ms": 40500,
         "frame_at_ms": 41200,
         "reason": "Draws over this area, while saying: \"And this one is circled.\"",
         "source": "draw",
         "x": 0.3958,
         "y": 0.4889
+      },
+      {
+        "timestamp_ms": 44000,
+        "frame_at_ms": 44000,
+        "reason": "Clicks 'Stop recording', while saying: \"And this one is circled.\"",
+        "source": "click",
+        "x": 0.4861,
+        "y": 0.2222
       }
     ]
   },

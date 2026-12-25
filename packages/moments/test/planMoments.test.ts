@@ -67,15 +67,31 @@ describe("standalone click selection", () => {
     expect(await planClicks(capture, [...outside, visible])).toEqual(control);
   });
 
-  it("fills the eight slots by count then time using only in-window clusters", async () => {
+  it("keeps every in-window cluster, and only those, when nothing was said", async () => {
     const capture = { x: 100, y: 50, width: 200, height: 200 };
     const outsideTriple = [2000, 2100, 2200].map((t) => down(t, 301, 250));
     const singles = Array.from({ length: 8 }, (_, i) => down(4000 + i * 2000, 100, 50));
     const visibleDouble = [20_000, 20_100].map((t) => down(t, 300, 250));
     const clicks = await planClicks(capture, [...outsideTriple, ...singles, ...visibleDouble]);
-    expect(clicks.map((m) => m.frame_at_ms)).toEqual([4000, 6000, 8000, 10_000, 12_000, 14_000, 16_000, 20_000]);
+    expect(clicks.map((m) => m.frame_at_ms)).toEqual([4000, 6000, 8000, 10_000, 12_000, 14_000, 16_000, 18_000, 20_000]);
     expect(clicks[0]).toMatchObject({ x: 0, y: 0 });
     expect(clicks.at(-1)).toMatchObject({ x: 1, y: 1 });
+  });
+
+  it("thins more than forty clicks evenly, so the end of a long recording keeps its frames", async () => {
+    const at = Array.from({ length: 100 }, (_, i) => 1000 + i * 3000);
+    const { plan } = await planMoments({
+      schemaVersion: 2, durationMs: 301_000, transcript: [], clickElements: [],
+      interactionSelection: "bounded sample; full stream retained locally",
+      capture: { x: 0, y: 0, width: 200, height: 200 },
+      interactions: at.map((t, i) => down(t, 10 + (i % 10) * 18, 20)),
+    });
+    const frames = v2(plan).filter((m) => m.source === "click").map((m) => m.frame_at_ms);
+    expect(frames).toHaveLength(40);
+    expect(frames[0]).toBe(at[0]);
+    expect(frames.at(-1)).toBe(at.at(-1));
+    const gaps = frames.slice(1).map((t, i) => t - frames[i]);
+    expect(Math.max(...gaps)).toBeLessThanOrEqual(9000);
   });
 });
 

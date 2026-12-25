@@ -77,11 +77,28 @@ pub(crate) struct FuseInput<'a> {
     pub duration_ms: f64,
     pub max_moments: usize,
     pub max_annotation_moments: usize,
+    /// Cap on standalone clicks in place of `MAX_STANDALONE_CLICKS`; clicks
+    /// over it are thinned evenly over the recording.
+    pub max_standalone_clicks: Option<usize>,
     pub normalize_at: &'a dyn Fn(f64, f64, f64) -> Option<(f64, f64)>,
 }
 
 fn cmp(a: f64, b: f64) -> Ordering {
     a.partial_cmp(&b).unwrap_or(Ordering::Equal)
+}
+
+/// At most `max` of `items`, evenly spaced through the list, first and last
+/// included.
+fn spread_over<T: Clone>(items: Vec<T>, max: usize) -> Vec<T> {
+    if items.len() <= max {
+        return items;
+    }
+    if max <= 1 {
+        return items.into_iter().take(max).collect();
+    }
+    (0..max)
+        .map(|i| items[i * (items.len() - 1) / (max - 1)].clone())
+        .collect()
 }
 
 fn contains(set: &[f64], value: f64) -> bool {
@@ -477,14 +494,22 @@ pub(crate) fn fuse(input: &FuseInput) -> Vec<FusedMoment> {
         });
     }
 
-    let click_budget = budget_for(&moments, MAX_STANDALONE_CLICKS);
+    let click_budget = budget_for(
+        &moments,
+        input.max_standalone_clicks.unwrap_or(MAX_STANDALONE_CLICKS),
+    );
     let mut standalone_clicks: Vec<_> = clicks
         .iter()
         .filter(|c| !contains(&used_clicks, c.t_ms))
         .filter_map(|c| normalize_at(c.x, c.y, c.t_ms).map(|coords| (c, coords)))
         .collect();
     standalone_clicks.sort_by(|(a, _), (b, _)| b.count.cmp(&a.count).then(cmp(a.t_ms, b.t_ms)));
-    standalone_clicks.truncate(click_budget);
+    if input.max_standalone_clicks.is_some() {
+        standalone_clicks.sort_by(|(a, _), (b, _)| cmp(a.t_ms, b.t_ms));
+        standalone_clicks = spread_over(standalone_clicks, click_budget);
+    } else {
+        standalone_clicks.truncate(click_budget);
+    }
     for (click, (x, y)) in standalone_clicks {
         let target = click
             .label

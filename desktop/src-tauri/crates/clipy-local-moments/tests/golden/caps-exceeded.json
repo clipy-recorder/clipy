@@ -3298,6 +3298,262 @@
         "y": 0.0556
       },
       {
+        "timestamp_ms": 8500,
+        "frame_at_ms": 8500,
+        "reason": "Clicks 'Item 8' (no narration at this moment)",
+        "source": "click",
+        "x": 0.7014,
+        "y": 0.0556
+      },
+      {
+        "timestamp_ms": 9500,
+        "frame_at_ms": 9500,
+        "reason": "Clicks 'Item 9' (no narration at this moment)",
+        "source": "click",
+        "x": 0.7847,
+        "y": 0.0556
+      },
+      {
+        "timestamp_ms": 10500,
+        "frame_at_ms": 10500,
+        "reason": "Clicks 'Item 10' (no narration at this moment)",
+        "source": "click",
+        "x": 0.0347,
+        "y": 0.2222
+      },
+      {
+        "timestamp_ms": 11500,
+        "frame_at_ms": 11500,
+        "reason": "Clicks 'Item 11' (no narration at this moment)",
+        "source": "click",
+        "x": 0.1181,
+        "y": 0.2222
+      },
+      {
+        "timestamp_ms": 12500,
+        "frame_at_ms": 12500,
+        "reason": "Clicks 'Item 12' (no narration at this moment)",
+        "source": "click",
+        "x": 0.2014,
+        "y": 0.2222
+      },
+      {
+        "timestamp_ms": 13500,
+        "frame_at_ms": 13500,
+        "reason": "Clicks 'Item 13' (no narration at this moment)",
+        "source": "click",
+        "x": 0.2847,
+        "y": 0.2222
+      },
+      {
+        "timestamp_ms": 14500,
+        "frame_at_ms": 14500,
+        "reason": "Clicks 'Item 14' (no narration at this moment)",
+        "source": "click",
+        "x": 0.3681,
+        "y": 0.2222
+      },
+      {
+        "timestamp_ms": 15500,
+        "frame_at_ms": 15500,
+        "reason": "Clicks 'Item 15' (no narration at this moment)",
+        "source": "click",
+        "x": 0.4514,
+        "y": 0.2222
+      },
+      {
+        "timestamp_ms": 16500,
+        "frame_at_ms": 16500,
+        "reason": "Clicks 'Item 16' (no narration at this moment)",
+        "source": "click",
+        "x": 0.5347,
+        "y": 0.2222
+      },
+      {
+        "timestamp_ms": 17500,
+        "frame_at_ms": 17500,
+        "reason": "Clicks 'Item 17' (no narration at this moment)",
+        "source": "click",
+        "x": 0.6181,
+        "y": 0.2222
+      },
+      {
+        "timestamp_ms": 18500,
+        "frame_at_ms": 18500,
+        "reason": "Clicks 'Item 18' (no narration at this moment)",
+        "source": "click",
+        "x": 0.7014,
+        "y": 0.2222
+      },
+      {
+        "timestamp_ms": 19500,
+        "frame_at_ms": 19500,
+        "reason": "Clicks 'Item 19' (no narration at this moment)",
+        "source": "click",
+        "x": 0.7847,
+        "y": 0.2222
+      },
+      {
+        "timestamp_ms": 20500,
+        "frame_at_ms": 20500,
+        "reason": "Clicks 'Item 20' (no narration at this moment)",
+        "source": "click",
+        "x": 0.0347,
+        "y": 0.3889
+      },
+      {
+        "timestamp_ms": 21500,
+        "frame_at_ms": 21500,
+        "reason": "Clicks 'Item 21' (no narration at this moment)",
+        "source": "click",
+        "x": 0.1181,
+        "y": 0.3889
+      },
+      {
+        "timestamp_ms": 22500,
+        "frame_at_ms": 22500,
+        "reason": "Clicks 'Item 22' (no narration at this moment)",
+        "source": "click",
+        "x": 0.2014,
+        "y": 0.3889
+      },
+      {
+        "timestamp_ms": 23500,
+        "frame_at_ms": 23500,
+        "reason": "Clicks 'Item 23' (no narration at this moment)",
+        "source": "click",
+        "x": 0.2847,
+        "y": 0.3889
+      },
+      {
+        "timestamp_ms": 24500,
+        "frame_at_ms": 24500,
+        "reason": "Clicks 'Item 24' (no narration at this moment)",
+        "source": "click",
+        "x": 0.3681,
+        "y": 0.3889
+      },
+      {
+        "timestamp_ms": 25500,
+        "frame_at_ms": 25500,
+        "reason": "Clicks 'Item 25' (no narration at this moment)",
+        "source": "click",
+        "x": 0.4514,
+        "y": 0.3889
+      },
+      {
+        "timestamp_ms": 26500,
+        "frame_at_ms": 26500,
+        "reason": "Clicks 'Item 26' (no narration at this moment)",
+        "source": "click",
+        "x": 0.5347,
+        "y": 0.3889
+      },
+      {
+        "timestamp_ms": 27500,
+        "frame_at_ms": 27500,
+        "reason": "Clicks 'Item 27' (no narration at this moment)",
+        "source": "click",
+        "x": 0.6181,
+        "y": 0.3889
+      },
+      {
+        "timestamp_ms": 28500,
+        "frame_at_ms": 28500,
+        "reason": "Clicks 'Item 28' (no narration at this moment)",
+        "source": "click",
+        "x": 0.7014,
+        "y": 0.3889
+      },
+      {
+        "timestamp_ms": 29500,
+        "frame_at_ms": 29500,
+        "reason": "Clicks 'Item 29' (no narration at this moment)",
+        "source": "click",
+        "x": 0.7847,
+        "y": 0.3889
+      },
+      {
+        "timestamp_ms": 30500,
+        "frame_at_ms": 30500,
+        "reason": "Clicks 'Item 30' (no narration at this moment)",
+        "source": "click",
+        "x": 0.0347,
+        "y": 0.5556
+      },
+      {
+        "timestamp_ms": 31500,
+        "frame_at_ms": 31500,
+        "reason": "Clicks 'Item 31' (no narration at this moment)",
+        "source": "click",
+        "x": 0.1181,
+        "y": 0.5556
+      },
+      {
+        "timestamp_ms": 32500,
+        "frame_at_ms": 32500,
+        "reason": "Clicks 'Item 32' (no narration at this moment)",
+        "source": "click",
+        "x": 0.2014,
+        "y": 0.5556
+      },
+      {
+        "timestamp_ms": 33500,
+        "frame_at_ms": 33500,
+        "reason": "Clicks 'Item 33' (no narration at this moment)",
+        "source": "click",
+        "x": 0.2847,
+        "y": 0.5556
+      },
+      {
+        "timestamp_ms": 34500,
+        "frame_at_ms": 34500,
+        "reason": "Clicks 'Item 34' (no narration at this moment)",
+        "source": "click",
+        "x": 0.3681,
+        "y": 0.5556
+      },
+      {
+        "timestamp_ms": 35500,
+        "frame_at_ms": 35500,
+        "reason": "Clicks 'Item 35' (no narration at this moment)",
+        "source": "click",
+        "x": 0.4514,
+        "y": 0.5556
+      },
+      {
+        "timestamp_ms": 36500,
+        "frame_at_ms": 36500,
+        "reason": "Clicks 'Item 36' (no narration at this moment)",
+        "source": "click",
+        "x": 0.5347,
+        "y": 0.5556
+      },
+      {
+        "timestamp_ms": 37500,
+        "frame_at_ms": 37500,
+        "reason": "Clicks 'Item 37' (no narration at this moment)",
+        "source": "click",
+        "x": 0.6181,
+        "y": 0.5556
+      },
+      {
+        "timestamp_ms": 38500,
+        "frame_at_ms": 38500,
+        "reason": "Clicks 'Item 38' (no narration at this moment)",
+        "source": "click",
+        "x": 0.7014,
+        "y": 0.5556
+      },
+      {
+        "timestamp_ms": 39500,
+        "frame_at_ms": 39500,
+        "reason": "Clicks 'Item 39' (no narration at this moment)",
+        "source": "click",
+        "x": 0.7847,
+        "y": 0.5556
+      },
+      {
         "timestamp_ms": 42620,
         "frame_at_ms": 43080,
         "reason": "Highlights this spot with Flare for 0.6s (no narration at this moment)",

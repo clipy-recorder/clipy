@@ -6,7 +6,7 @@ It is the same planner Clipy's hosted service runs, packaged to run on your mach
 
 ## Rules alone, and what a model adds
 
-**Rules** always run, offline, with no key. They read only the interactions:
+**Rules** always run, offline, with no key. They read only the interactions. Up to 40 clicks get a screenshot, spread evenly over the recording when there are more (8 when a model has added spoken moments, which use the rest of the room):
 
 | `source` | What the rule finds |
 |---|---|

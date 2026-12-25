@@ -13,6 +13,9 @@ pub const SPOKEN_MOMENTS_MAX: usize = 52;
 /// Spoken moments, clicks and pointer rests together: the spoken ones plus 8
 /// clicks and 6 rests.
 const FUSED_MOMENTS_MAX: usize = 66;
+/// Clicks kept when there are no spoken moments: they use the room those would
+/// have had, so every page a recording visits keeps a screenshot.
+const RULES_CLICKS_MAX: usize = 40;
 /// Flares and drawings kept outside that budget.
 pub const GESTURE_MOMENTS_MAX: usize = 30;
 /// Most moments in one plan.
@@ -119,6 +122,7 @@ pub(crate) fn project(input: &Input, evidence: &Evidence, cues: &[Cue]) -> Vec<M
         duration_ms: duration,
         max_moments: FUSED_MOMENTS_MAX,
         max_annotation_moments: GESTURE_MOMENTS_MAX,
+        max_standalone_clicks: cues.is_empty().then_some(RULES_CLICKS_MAX),
         normalize_at: &normalize_at,
     });
 

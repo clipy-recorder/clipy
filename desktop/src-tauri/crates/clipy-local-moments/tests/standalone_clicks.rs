@@ -47,7 +47,7 @@ fn keeps_the_visible_frame_after_eight_off_window_clicks() {
 }
 
 #[test]
-fn ranks_in_window_clusters_by_count_then_time() {
+fn keeps_every_in_window_cluster_when_nothing_was_said() {
     let mut clicks = vec![
         down(2000, 301.0, 250.0),
         down(2100, 301.0, 250.0),
@@ -59,8 +59,8 @@ fn ranks_in_window_clusters_by_count_then_time() {
     let kept = plan_clicks(100.0, 50.0, clicks);
     assert_eq!(
         kept.iter().map(|m| m.frame_at_ms).collect::<Vec<_>>(),
-        [4000, 6000, 8000, 10_000, 12_000, 14_000, 16_000, 20_000]
+        [4000, 6000, 8000, 10_000, 12_000, 14_000, 16_000, 18_000, 20_000]
     );
     assert_eq!((kept[0].x, kept[0].y), (Some(0.0), Some(0.0)));
-    assert_eq!((kept[7].x, kept[7].y), (Some(1.0), Some(1.0)));
+    assert_eq!((kept[8].x, kept[8].y), (Some(1.0), Some(1.0)));
 }

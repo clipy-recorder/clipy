@@ -8,6 +8,7 @@ import { fuseMoments, type FusedMoment } from './keyMomentsFusion.js';
 import { MomentIndexAnswerError, readIndexAnswer, runMomentIndex, type IndexAnswer, type IndexMessage, } from './momentIndex.js';
 export const LOCAL_SPOKEN_MOMENTS_MAX = 52;
 export const LOCAL_FUSED_MOMENTS_MAX = 66;
+export const LOCAL_RULES_CLICKS_MAX = 40;
 export const LOCAL_GESTURE_MOMENTS_MAX = 30;
 export const LOCAL_V1_MOMENTS_MAX = 12;
 export const LOCAL_V2_MOMENTS_MAX = 96;
@@ -197,6 +198,7 @@ export async function planLocalMoments(input: LocalMomentInput, signal: AbortSig
         durationMs: input.durationMs,
         maxMoments: LOCAL_FUSED_MOMENTS_MAX,
         maxAnnotationMoments: LOCAL_GESTURE_MOMENTS_MAX,
+        maxStandaloneClicks: input.schemaVersion === 2 && deixis.length === 0 ? LOCAL_RULES_CLICKS_MAX : undefined,
         normalizeAt: coordsTrusted
             ? (x, y, tMs) => normalizeClick(x, y, frameWidth, frameHeight, captureRectAt(evidence.captureRect, evidence.captureTimeline, tMs))
             : (x, y) => ({ x, y }),

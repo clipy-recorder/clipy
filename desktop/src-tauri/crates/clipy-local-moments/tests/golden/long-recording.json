@@ -2496,6 +2496,22 @@
         "source": "click",
         "x": 0.5556,
         "y": 0.3333
+      },
+      {
+        "timestamp_ms": 825000,
+        "frame_at_ms": 825000,
+        "reason": "Clicks 'Part 40', while saying: \"now part 40 of the page needs another look.\"",
+        "source": "click",
+        "x": 0.625,
+        "y": 0.3333
+      },
+      {
+        "timestamp_ms": 927500,
+        "frame_at_ms": 927500,
+        "reason": "Clicks 'Part 45', while saying: \"now part 45 of the page needs another look.\"",
+        "source": "click",
+        "x": 0.6944,
+        "y": 0.3333
       }
     ]
   },

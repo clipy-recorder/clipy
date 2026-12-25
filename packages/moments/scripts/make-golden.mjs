@@ -56,7 +56,7 @@ const { buildCursorEvidenceFromTrack, captureRectAt, normalizeClick } = await im
   pathToFileURL(join(pkg, "dist", "generated", "keyMomentsCursorContext.js")).href
 );
 const { fuseMoments } = await import(pathToFileURL(join(pkg, "dist", "generated", "keyMomentsFusion.js")).href);
-const { LOCAL_FUSED_MOMENTS_MAX, LOCAL_GESTURE_MOMENTS_MAX, LOCAL_V2_MOMENTS_MAX, localPlannerRetry } = await import(
+const { LOCAL_FUSED_MOMENTS_MAX, LOCAL_GESTURE_MOMENTS_MAX, LOCAL_RULES_CLICKS_MAX, LOCAL_V2_MOMENTS_MAX, localPlannerRetry } = await import(
   pathToFileURL(join(pkg, "dist", "generated", "localMomentPlan.js")).href
 );
 const { buildIndexLines } = await import(pathToFileURL(join(pkg, "dist", "generated", "momentIndex.js")).href);
@@ -778,6 +778,7 @@ function rulesWithTimeline(inp, captureTimeline) {
     durationMs: inp.durationMs,
     maxMoments: LOCAL_FUSED_MOMENTS_MAX,
     maxAnnotationMoments: LOCAL_GESTURE_MOMENTS_MAX,
+    maxStandaloneClicks: LOCAL_RULES_CLICKS_MAX,
     normalizeAt: coordsTrusted
       ? (x, y, tMs) => normalizeClick(x, y, frameWidth, frameHeight, captureRectAt(evidence.captureRect, evidence.captureTimeline, tMs))
       : (x, y) => ({ x, y }),
