@@ -540,8 +540,8 @@ fn is_none_line(item: &str) -> bool {
 // than a commitment lost.
 fn same_action(a: &ActionItem, b: &ActionItem) -> bool {
     let normalise = |s: &str| one_line(s).to_lowercase();
-    a.owner.as_deref().map(&normalise) == b.owner.as_deref().map(&normalise)
-        && a.due.as_deref().map(&normalise) == b.due.as_deref().map(&normalise)
+    a.owner.as_deref().map(normalise) == b.owner.as_deref().map(normalise)
+        && a.due.as_deref().map(normalise) == b.due.as_deref().map(normalise)
         && same_item(&a.task, &b.task)
 }
 

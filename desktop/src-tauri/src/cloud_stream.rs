@@ -1686,13 +1686,18 @@ mod tests {
 
     #[tokio::test]
     async fn a_stream_that_cannot_open_sends_the_whole_dictation() {
+        // Hangs up on every connection. A port nobody listens on is no test of
+        // this on Windows, which retries it for two seconds, past SCRIBE_WAIT.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}/", listener.local_addr().unwrap());
+        tokio::spawn(async move { while listener.accept().await.is_ok() {} });
         let (base, seen) = fake_clipy("200 OK").await;
         let (tx, rx) = mpsc::unbounded_channel();
         tx.send(vec![0.2; 8_000]).unwrap();
         drop(tx);
         let (usage, progress) = (test_usage(), Progress::default());
         let clip = Clip { opus: true, ..clip_at(base) };
-        let scribed = scribe_or_whole("ws://127.0.0.1:1/".into(), rx, &usage, &progress, clip, &[]).await;
+        let scribed = scribe_or_whole(url, rx, &usage, &progress, clip, &[]).await;
         assert!(matches!(scribed.unwrap(), Scribed::Whole(_)));
         let seen = seen.lock().unwrap();
         assert!(seen[0].0.contains("failed=closed"));
