@@ -91,7 +91,7 @@ export function supportsAmixNormalize(amixHelpText: string): boolean {
 }
 
 /**
- * Filtergraph that mixes input 1 (`audio`) and input 2 (`systemAudio`).
+ * Filtergraph that mixes input 0 (`audio`) and input 1 (`systemAudio`).
  *
  * - `aresample=async=1:first_pts=0` absorbs clock drift between two independent PulseAudio inputs.
  * - `aformat=sample_rates=48000:channel_layouts=stereo` ensures both branches match before mixing.
@@ -112,7 +112,7 @@ export function audioMixFilter(supportsNormalize: boolean, micGain = 1, systemGa
   const mix = supportsNormalize
     ? "amix=inputs=2:duration=longest:normalize=0:dropout_transition=0"
     : "amix=inputs=2:duration=longest:dropout_transition=0,volume=2";
-  return `${branch(1, "mic", micGain)};${branch(2, "sys", systemGain)};[mic][sys]${mix}[aout]`;
+  return `${branch(0, "mic", micGain)};${branch(1, "sys", systemGain)};[mic][sys]${mix}[aout]`;
 }
 
 /** H.264 and yuv420p both need even dimensions. */
@@ -234,31 +234,24 @@ export function buildFfmpegArgs(plan: CapturePlan): string[] {
     const audio = plan.audio?.backend === "avfoundation" ? plan.audio.device : "none";
     args.push("-i", `${plan.video.device}:${audio}`);
     if (plan.audio?.backend === "avfoundation") audioMap = "0:a:0";
-  } else if (plan.audio?.backend === "dshow" && !plan.systemAudio) {
-    // ffmpeg opens its inputs in order and starts recording once every one is
-    // open. A DirectShow microphone can take seconds to open, and a screen
-    // grabber opened before it puts those seconds at the start of the video,
-    // so the video would run behind the pointer events, which are timed from
-    // the start of recording. Opened last, the screen starts with the take.
-    args.push(...audioInputArgs(plan.audio, plan.inputThreadQueue), ...video);
-    videoMap = "1:v:0";
-    audioMap = "0:a:0";
-  } else if (plan.audio && plan.systemAudio) {
-    if (plan.audio.backend === "avfoundation" || plan.systemAudio.backend === "avfoundation") {
-      throw new Error("avfoundation audio needs the avfoundation video backend");
-    }
-    args.push(...video);
-    args.push(...audioInputArgs(plan.audio, plan.inputThreadQueue));
-    args.push(...audioInputArgs(plan.systemAudio, plan.inputThreadQueue));
-    filterComplex = audioMixFilter(plan.amixNormalize ?? true, plan.micGain ?? 1, plan.systemGain ?? 1);
-    audioMap = "[aout]";
   } else {
+    // ffmpeg opens its inputs in order and starts recording once every one is
+    // open. A microphone or system audio input can take seconds to open: a
+    // DirectShow device does, and so does PulseAudio, which hands over nothing
+    // until its first buffer is full. A screen grabber opened before it puts
+    // those seconds at the start of the video, so the video would run behind
+    // the sound and the pointer events, which are timed from the start of
+    // recording. Opened last, the screen starts with the take.
+    const audio = [plan.audio, plan.systemAudio].filter((a): a is AudioInput => a !== undefined);
+    if (audio.some((a) => a.backend === "avfoundation")) throw new Error("avfoundation audio needs the avfoundation video backend");
+    for (const a of audio) args.push(...audioInputArgs(a, plan.inputThreadQueue));
     args.push(...video);
-    const singleAudio = plan.audio ?? plan.systemAudio;
-    if (singleAudio) {
-      if (singleAudio.backend === "avfoundation") throw new Error("avfoundation audio needs the avfoundation video backend");
-      args.push(...audioInputArgs(singleAudio, plan.inputThreadQueue));
-      audioMap = "1:a:0";
+    videoMap = `${audio.length}:v:0`;
+    if (audio.length === 2) {
+      filterComplex = audioMixFilter(plan.amixNormalize ?? true, plan.micGain ?? 1, plan.systemGain ?? 1);
+      audioMap = "[aout]";
+    } else if (audio.length === 1) {
+      audioMap = "0:a:0";
     }
   }
   if (filterComplex) args.push("-filter_complex", filterComplex);
