@@ -391,7 +391,7 @@ mod native {
         super::read_whole(|| {
             // SAFETY: returns a +1 reference or NULL.
             let saved = unsafe { clipy_pasteboard_save(super::MAX_SAVED_BYTES) };
-            (!saved.is_null()).then_some(Saved(saved))
+            (!saved.is_null()).then(|| Saved(saved))
         })
     }
 

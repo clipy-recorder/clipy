@@ -738,7 +738,8 @@ mod mac {
     #[cfg(target_os = "macos")]
     impl Owned {
         fn new(ptr: *mut c_void) -> Option<Self> {
-            (!ptr.is_null()).then_some(Self(ptr))
+            // Not `then_some`: it builds and drops `Self` even when null.
+            (!ptr.is_null()).then(|| Self(ptr))
         }
     }
 
@@ -828,6 +829,13 @@ mod mac {
             .0
             .is_some();
         classify_field(0, role.as_deref(), has_selection)
+    }
+
+    // Releasing a null reference ends the process.
+    #[cfg(all(test, target_os = "macos"))]
+    #[test]
+    fn a_null_reference_is_none() {
+        assert!(Owned::new(std::ptr::null_mut()).is_none());
     }
 }
 

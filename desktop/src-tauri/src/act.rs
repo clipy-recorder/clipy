@@ -289,7 +289,8 @@ struct Starting;
 
 impl Starting {
     fn take() -> Option<Self> {
-        (!STARTING.swap(true, Ordering::SeqCst)).then_some(Self)
+        // Not `then_some`: a refused `Self` would be dropped and clear the flag.
+        (!STARTING.swap(true, Ordering::SeqCst)).then(|| Self)
     }
 }
 
@@ -1203,6 +1204,16 @@ pub async fn act_open_settings(app: AppHandle) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_refused_start_leaves_the_first_one_holding() {
+        let first = Starting::take();
+        assert!(first.is_some());
+        assert!(Starting::take().is_none());
+        assert!(Starting::take().is_none());
+        drop(first);
+        assert!(Starting::take().is_some());
+    }
 
     fn line(n: u32, label: &str, status: StepStatus) -> (u32, StepLine) {
         (

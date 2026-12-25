@@ -301,7 +301,8 @@ pub(crate) mod macos {
     impl Owned {
         /// SAFETY: `ptr` is null or a +1 reference the caller gives up.
         pub(crate) unsafe fn new(ptr: *mut c_void) -> Option<Self> {
-            (!ptr.is_null()).then_some(Self(ptr))
+            // Not `then_some`: it builds and drops `Self` even when null.
+            (!ptr.is_null()).then(|| Self(ptr))
         }
     }
 
@@ -535,6 +536,27 @@ pub(crate) mod macos {
         unsafe {
             let value = if on { kCFBooleanTrue } else { kCFBooleanFalse };
             AXUIElementSetAttributeValue(app.0, name.0, value) == SUCCESS
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        /// Releasing a null reference ends the process, so these fail by
+        /// taking the whole test run down.
+        #[test]
+        fn a_null_reference_is_none() {
+            // SAFETY: null is allowed.
+            assert!(unsafe { Owned::new(std::ptr::null_mut()) }.is_none());
+        }
+
+        #[test]
+        fn an_attribute_the_element_does_not_have_is_none() {
+            // No app has this pid, so every question comes back empty.
+            let app = application(i32::MAX).unwrap();
+            assert!(attribute(&app, "AXTitle").is_none());
+            assert_eq!(app.title(), None);
         }
     }
 }

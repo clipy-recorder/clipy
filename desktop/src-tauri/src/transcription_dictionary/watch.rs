@@ -270,7 +270,8 @@ struct Owned(*mut c_void);
 
 impl Owned {
     fn new(ptr: *mut c_void) -> Option<Self> {
-        (!ptr.is_null()).then_some(Self(ptr))
+        // Not `then_some`: it builds and drops `Self` even when null.
+        (!ptr.is_null()).then(|| Self(ptr))
     }
 }
 
@@ -459,5 +460,16 @@ impl Field {
         };
         // SAFETY: both references are live.
         unsafe { CFEqual(now.0 as *const c_void, self.element.0 as *const c_void) != 0 }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Releasing a null reference ends the process.
+    #[test]
+    fn a_null_reference_is_none() {
+        assert!(Owned::new(std::ptr::null_mut()).is_none());
     }
 }
