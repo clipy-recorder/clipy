@@ -57,10 +57,12 @@ take that app's largest window, find the display that holds its centre, and add
 not clear, leave `--display` out.
 
 - `--local` keeps the recording files on this computer: the video and
-  screenshots stay here. If a hosted transcription provider is configured,
-  audio goes to that provider; if a hosted model provider is configured,
-  transcript and interaction data go to that provider. Never drop `--local`,
-  and never upload the recording unless the user asks.
+  screenshots are not uploaded. With the Clipy app signed in, the audio goes
+  through Clipy to its speech provider for the transcript, and the transcript
+  and interaction data go through Clipy to its model provider to pick the key
+  moments. With Clipy Local they
+  go only to a provider the user configured. Never drop `--local`, and never
+  upload the recording unless the user asks.
 - `--mic` records the user's voice. They asked to record and will talk you
   through it, so their microphone is part of what they asked for. System audio
   is on too.

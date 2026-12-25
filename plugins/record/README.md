@@ -56,7 +56,7 @@ clipy session stop --local
 ```
 
 The Clipy app records your screen, your microphone and system audio, and keeps
-the recording on your Mac. When you stop, it builds `recording.arec` next to
+the recording on your computer. When you stop, it builds `recording.arec` next to
 the video: the transcript with timestamps, the key moments (your clicks,
 highlights and what you said about them) and a screenshot of each. Claude reads
 that file and the screenshots.
@@ -70,20 +70,29 @@ longer (up to 29 minutes).
 
 ## Privacy
 
-- The video and the screenshots stay on your computer, and on a Mac the audio
-  does too. Nothing is uploaded unless you upload it yourself.
-- On Windows, Clipy transcribes the audio on its servers: the audio is sent
-  for transcription and deleted once the transcript is made; the video never
-  leaves your PC.
+- Clipy keeps the video and the screenshots on your computer. It does not
+  upload them unless you upload the recording yourself.
+- With the Clipy app and a signed-in account, on a Mac or a PC, the audio and
+  the words in your Clipy dictionary are sent through Clipy to its speech
+  provider, Deepgram, to make the transcript.
+  Clipy lists every provider at [clipy.online/trust](https://clipy.online/trust).
 - With the Clipy app, the transcript text, the names of what you clicked, a
   sample of your clicks, pointer movements and key presses, and the size of the
-  recorded area go to Clipy to pick the key moments and name the recording.
-  With Clipy Local, the
-  video and screenshots stay on your computer. Audio goes to a transcription
-  provider only if you configure one; transcript and interaction data go to a
-  model provider only if you configure one.
-- The normal Clipy recording indicator is visible the whole time, and only
-  programs running as you on your Mac can ask Clipy to record.
+  recorded area go to Clipy, and through it to its model provider, OpenRouter,
+  to pick the key moments and name the recording.
+  With Clipy Local, audio goes to a transcription provider only if you
+  configure one; transcript and interaction data go to a model provider only
+  if you configure one.
+- Claude reads `recording.arec` and its screenshots, so their contents become
+  part of your Claude Code conversation.
+- Recording starts when you run `/record` or tell Claude you want to show it
+  your screen. The first time, Clipy asks you to allow it. The normal Clipy
+  recording indicator is visible the whole time, and only programs running as
+  you on your computer can ask Clipy to record.
+- What it runs on your computer: the Clipy CLI. On a Mac with more than one
+  screen it also runs the system's `lsappinfo` to learn which app Claude Code
+  is in, and asks Clipy for the list of screens and open windows, only to pick
+  the screen to record. Claude sees that list; Clipy's servers do not.
 - What the plugin downloads, and from where: when the Clipy CLI is not
   installed, `npx -y @clipy/cli@0.26.0` fetches that exact version from the
   npm registry. Nothing else is downloaded by the plugin.
