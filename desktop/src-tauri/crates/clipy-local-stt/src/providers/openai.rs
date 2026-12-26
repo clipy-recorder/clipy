@@ -61,7 +61,10 @@ struct Seg {
 fn supports_verbose_json(model: &str) -> bool {
     let base = model.trim().rsplit('/').next().unwrap_or("");
     let name = base.to_ascii_lowercase();
-    let gpt4o_transcribe = name.starts_with("gpt-4o-") && name.contains("-transcribe");
+    let gpt4o_transcribe = name.starts_with("gpt-4o-")
+        && name
+            .split_once("-transcribe")
+            .is_some_and(|(_, tail)| tail.is_empty() || tail.starts_with('-'));
     let gpt_transcribe = name == "gpt-transcribe" || name.starts_with("gpt-transcribe-");
     let json_only_elsewhere = name == "mai-transcribe-1.5"
         || name.starts_with("chirp-")
@@ -139,8 +142,10 @@ fn trim_whole_piece(text: &str, dur_sec: f64, silences: &[SilenceSpan]) -> Vec<R
     let mut segments = whole_piece_segment(text, dur_sec);
     if let Some(seg) = segments.first_mut() {
         let (start, end) = trim_to_speech(silences, seg.start, seg.end);
-        seg.start = start;
-        seg.end = end.max(start);
+        if end > start {
+            seg.start = start;
+            seg.end = end;
+        }
     }
     segments
 }
@@ -386,5 +391,40 @@ mod tests {
             let actual = trim_to_speech(&edge_silences_from_wav(&wav), 0.0, dur);
             assert_eq!(actual, expected);
         }
+    }
+
+    #[test]
+    fn trim_whole_piece_keeps_full_span_when_entire_chunk_is_quiet() {
+        let all_quiet = vec![SilenceSpan {
+            start_sec: 0.0,
+            end_sec: 5.0,
+        }];
+        let segs = trim_whole_piece("quiet speech", 5.0, &all_quiet);
+        assert_eq!(segs.len(), 1);
+        assert_eq!(segs[0].start, 0.0);
+        assert_eq!(segs[0].end, 5.0);
+        assert_eq!(segs[0].text, "quiet speech");
+
+        // Normal leading/trailing silence is still trimmed.
+        let edges = vec![
+            SilenceSpan {
+                start_sec: 0.0,
+                end_sec: 1.0,
+            },
+            SilenceSpan {
+                start_sec: 4.0,
+                end_sec: 5.0,
+            },
+        ];
+        let trimmed = trim_whole_piece("clear speech", 5.0, &edges);
+        assert_eq!(trimmed[0].start, 1.0);
+        assert_eq!(trimmed[0].end, 4.0);
+    }
+
+    #[test]
+    fn supports_verbose_json_does_not_misclassify_gpt4o_transcriber() {
+        assert!(!supports_verbose_json("gpt-4o-transcribe"));
+        assert!(!supports_verbose_json("gpt-4o-mini-transcribe-2025-12-15"));
+        assert!(supports_verbose_json("gpt-4o-transcriber"));
     }
 }
