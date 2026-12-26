@@ -102,7 +102,7 @@ sets how many frames an import picks, and `--no-frames` keeps it to the words.
   uploaded. Your agents search the library through the Clipy MCP server. The
   plugin never adds `--sync` unless you ask for it.
 - What the plugin downloads, and from where: when the Clipy CLI is not
-  installed, `npx -y @clipy/cli@0.26.0` fetches that exact version from the
+  installed, `npx -y @clipy/cli@0.28.0` fetches that exact version from the
   npm registry. The first YouTube or Loom import fetches Clipy's own copy of
   yt-dlp from yt-dlp's GitHub releases into `~/.clipy/bin`. Screenshots need
   ffmpeg: on Linux, when it is not installed, a static build is fetched from
@@ -132,7 +132,7 @@ recordings, is free to start with a 7-day free trial, no card.
 - Let your AI agents watch videos: [clipy.online/ai-watch-videos](https://clipy.online/ai-watch-videos)
 - The AREC format: [arecformat.org](https://arecformat.org)
 - Something not working? Run `clipy doctor`, or `clipy doctor --local` for a
-  video file. Without the CLI installed, use `npx -y @clipy/cli@0.26.0` in place
+  video file. Without the CLI installed, use `npx -y @clipy/cli@0.28.0` in place
   of `clipy`. The full `clipy doctor` also checks account and recording
   features: without a Clipy account it shows `FAIL auth` and suggests
   `clipy login`. `/watch` does not need that unless you use `--sync`.

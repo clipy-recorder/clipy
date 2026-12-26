@@ -92,7 +92,9 @@ static NSDictionary *Run(NSDictionary *input, NSError **error) {
     if ([op isEqual:@"language"]) {
         NSString *language = [NSLocale preferredLanguages].firstObject;
         if (language.length == 0) language = [NSLocale currentLocale].languageCode;
-        return @{@"language": language ?: @""};
+        // And all of them with the region, for a model that knows more than one.
+        return @{@"language": language ?: @"", @"languages": [NSLocale preferredLanguages] ?: @[],
+                 @"region": [NSLocale currentLocale].countryCode ?: @""};
     }
     if ([op isEqual:@"trash"]) {
         if (![[NSFileManager defaultManager] trashItemAtURL:[NSURL fileURLWithPath:input[@"directory"]] resultingItemURL:nil error:error]) return nil;

@@ -4,6 +4,7 @@ import { onSettingsWindowTab } from "../lib/bridge";
 import { showRecorderFromWhatsNew } from "../lib/whatsNew";
 import { isMacOS } from "../lib/platform";
 import { SettingsSheet, settingsTabOrDefault, type SettingsTab } from "../components/recorder/SettingsSheet";
+import { ReportTab } from "../components/recorder/ReportTab";
 import { useSettingsHostConnection } from "../components/recorder/settingsRemote";
 
 /** `#settings` or `#settings/<tab>`: the tab Rust opened the window on. */
@@ -34,6 +35,23 @@ export default function SettingsWindow() {
       off?.();
     };
   }, []);
+
+  // The popover answers for Settings only while Home is up. Someone who
+  // cannot sign in, or whose popover broke, can still report it.
+  if (!data && waited && tab === "report") {
+    return (
+      <main className="flex h-screen w-screen flex-col bg-surface text-ink-text">
+        <header data-tauri-drag-region className={`shrink-0 select-none border-b border-subtle px-8 pb-3 ${isMacOS ? "pt-9" : "pt-6"}`}>
+          <h1 data-tauri-drag-region className="text-[22px] font-bold tracking-tight">{t("tabs.report")}</h1>
+        </header>
+        <div className="clipy-scroll">
+          <div className="mx-auto w-full max-w-[680px] px-3 pb-8">
+            <ReportTab />
+          </div>
+        </div>
+      </main>
+    );
+  }
 
   if (!data) {
     return (

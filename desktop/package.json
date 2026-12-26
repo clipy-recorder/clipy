@@ -13,7 +13,8 @@
     "test:rust": "bash scripts/test-rust.sh",
     "tauri:build": "pnpm run setup:native-deps && node scripts/tauri-local.mjs build",
     "tauri:icon": "tauri icon src-tauri/app-icon.svg && tauri icon src-tauri/app-icon.svg --png 16,24,48,256 --output src-tauri/icons/hicolor",
-    "setup:native-deps": "node scripts/setup-native-deps.mjs"
+    "setup:native-deps": "node scripts/setup-native-deps.mjs",
+    "bench:do-model": "bash scripts/bench-do-model.sh"
   },
   "dependencies": {
     "@fontsource-variable/gabarito": "5.3.0",

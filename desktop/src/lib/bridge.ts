@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { LOCAL_EDITION } from "./edition";
+import type { ReportFactsDto } from "./problemReport";
 import { isLinux } from "./platform";
 
 /**
@@ -1555,6 +1556,7 @@ export type TalkKey =
   | "right_control"
   | "fn"
   | "right_shift"
+  | "right_command"
   | `f${number}`
   | `${string}+${string}`;
 /** Show pastes words and the recording; dictate pastes words only. */
@@ -2669,6 +2671,8 @@ export interface ActSettingsDto {
   mode: ActMode;
   driveAllowed: boolean;
   brain: ActBrain;
+  /** Goes on when `brain` has reached its limit; null for none. */
+  backup: ActBrain | null;
   pictures: boolean;
   record: boolean;
   localApp: ActLocalApp;
@@ -2678,13 +2682,38 @@ export interface ActSettingsDto {
   destination: ActDestination | null;
   problem: string | null;
   agreed: boolean;
+  /** The same three for the backup. */
+  backupDestination: ActDestination | null;
+  backupProblem: string | null;
+  backupAgreed: boolean;
+  /** What the person taught it; null where it cannot be taught. */
+  taught: ActTaught[] | null;
+  /** The model that picks controls on this Mac. Null in a build without it. */
+  controlModel: ActControlModel | null;
+}
+
+/** `said` empty: it counts for every task. */
+export interface ActTaught {
+  said: string;
+  means: string;
+}
+
+export interface ActControlModel {
+  /** False on a Mac that cannot run it: the page says what it needs. */
+  runs: boolean;
+  on: boolean;
+  installed: boolean;
+  downloading: boolean;
+  /** What a stopped download left, to go on from. */
+  keptBytes: number;
+  sizeBytes: number;
 }
 
 export type ActSettingsChange = Partial<
   Pick<
     ActSettingsDto,
-    "enabled" | "mode" | "driveAllowed" | "brain" | "pictures" | "record" | "localApp" | "localModel"
-  >
+    "enabled" | "mode" | "driveAllowed" | "brain" | "backup" | "pictures" | "record" | "localApp" | "localModel"
+  > & { controlModel: boolean }
 >;
 
 export type ActInstallProgress =
@@ -2706,8 +2735,35 @@ export function agreeAct(destination: ActDestination): Promise<ActSettingsDto> {
   return invoke<ActSettingsDto>("agree_act", { destination });
 }
 
+export function actTeach(taught: ActTaught): Promise<ActSettingsDto> {
+  return invoke<ActSettingsDto>("act_teach", { taught });
+}
+
+export function actForget(taught: ActTaught): Promise<ActSettingsDto> {
+  return invoke<ActSettingsDto>("act_forget", { taught });
+}
+
 export function installActDriver(): Promise<ActSettingsDto> {
   return invoke<ActSettingsDto>("install_act_driver");
+}
+
+/** Downloads the model that picks controls (3.2 GB) and turns it on. */
+export function downloadActControlModel(): Promise<ActSettingsDto> {
+  return invoke<ActSettingsDto>("download_act_control_model");
+}
+
+export function cancelActControlModelDownload(): Promise<void> {
+  return invoke("cancel_act_control_model_download");
+}
+
+export function removeActControlModel(): Promise<ActSettingsDto> {
+  return invoke<ActSettingsDto>("remove_act_control_model");
+}
+
+export function onActControlModelProgress(
+  handler: (progress: { received: number; total: number }) => void,
+): Promise<UnlistenFn> {
+  return listenIfAvailable<{ received: number; total: number }>("act-control-model-progress", (event) => handler(event.payload));
 }
 
 export function onActSettingsChanged(handler: () => void): Promise<UnlistenFn> {
@@ -2732,15 +2788,37 @@ export type ActCard =
       totalMs: number;
     }
   | { kind: "paused"; byPerson: boolean }
-  | { kind: "step"; n: number; text: string }
+  /** `at` of `of`: the step of a tutorial. */
+  | { kind: "step"; n: number; text: string; at: number | null; of: number | null }
   | {
       kind: "ended";
-      how: "done" | "question" | "limit" | "stopped" | "failed";
+      how: "done" | "question" | "limit" | "stopped" | "failed" | "lost" | "taught" | "notTaught";
       summary: string;
       steps: Array<{ n: number; label: string; status: ActStepStatus }>;
       recording: boolean;
       guide: boolean;
+      /** That the backup went on, when it did. */
+      note: string | null;
+      /** It failed at a usage limit that is over then. */
+      againAtMs: number | null;
+      /** Whether it can be saved to repeat, or why not. */
+      saving: "no" | "offer" | { cannot: ActUnsaveable };
+      /** A saved task that did not fit any more: an AI can do the rest. */
+      finish: boolean;
     };
+
+export type ActUnsaveable = "place" | "drag" | "text" | "address" | "other";
+
+/** What the window of a saved task asks for: its name, or the texts it needs. */
+export type ActTaskForm =
+  | { kind: "save"; name: string; texts: Array<{ field: string; text: string; secret: boolean }> }
+  | { kind: "fill"; id: string; name: string; fields: string[] };
+
+export interface SavedTasksDto {
+  tasks: Array<{ id: string; name: string; steps: number; asks: string[] }>;
+  /** The last task, while it can still be saved. */
+  last: string | null;
+}
 
 export interface ActUi {
   phase: "listening" | "hearing" | "thinking" | "working" | "paused" | "done" | "failed" | "stopped";
@@ -2831,6 +2909,84 @@ export function actOpenSettings(): Promise<void> {
   return invoke<void>("act_open_settings");
 }
 
+// Saved tasks (`act/saved.rs`): files on this computer, done again without AI.
+
+export function getSavedTasks(): Promise<SavedTasksDto> {
+  return invoke<SavedTasksDto>("get_saved_tasks");
+}
+
+export function runSavedTask(id: string): Promise<void> {
+  return invoke<void>("run_saved_task", { id });
+}
+
+export function renameSavedTask(id: string, name: string): Promise<SavedTasksDto> {
+  return invoke<SavedTasksDto>("rename_saved_task", { id, name });
+}
+
+export function deleteSavedTask(id: string): Promise<SavedTasksDto> {
+  return invoke<SavedTasksDto>("delete_saved_task", { id });
+}
+
+/** Opens the window that names the last task. */
+export function actTaskName(): Promise<void> {
+  return invoke<void>("act_task_name");
+}
+
+/** `texts`: the text to keep, or null to ask for it each time. */
+export function actTaskSave(name: string, texts: Array<string | null>): Promise<void> {
+  return invoke<void>("act_task_save", { name, texts });
+}
+
+export function actTaskFill(texts: string[]): Promise<void> {
+  return invoke<void>("act_task_fill", { texts });
+}
+
+export function actTaskClose(): Promise<void> {
+  return invoke<void>("act_task_close");
+}
+
+export function actFinishWithAi(): Promise<void> {
+  return invoke<void>("act_finish_with_ai");
+}
+
+export function getActTaskForm(): Promise<ActTaskForm | null> {
+  return invoke<ActTaskForm | null>("act_task_form");
+}
+
+export function onActTaskForm(handler: (form: ActTaskForm) => void): Promise<UnlistenFn> {
+  return listenIfAvailable<ActTaskForm>("act-task-form", (event) => handler(event.payload));
+}
+
+/** A tutorial or a recording to be guided through (`act/guide.rs`). */
+export interface ActGuideOffer {
+  kind: "recording" | "youtube" | "clipy";
+  title: string | null;
+  link: string | null;
+  destination: ActDestination | null;
+  /** Gets the words too when the first is at its limit. */
+  backup: ActDestination | null;
+  /** yt-dlp has to be downloaded first. */
+  download: boolean;
+}
+
+/** `text`: what is in the field. Null: what the box was opened with. */
+export function actGuideOffer(text: string | null): Promise<ActGuideOffer | null> {
+  return invoke<ActGuideOffer | null>("act_guide_offer", { text });
+}
+
+/** Opens the box for a recording on this computer. */
+export function actGuideRecording(id: string): Promise<void> {
+  return invoke<void>("act_guide_recording", { id });
+}
+
+export function actStartGuide(text: string | null): Promise<void> {
+  return invoke<void>("act_start_guide", { text });
+}
+
+export function actBack(): Promise<void> {
+  return invoke<void>("act_back");
+}
+
 export function onActBoxOpened(handler: () => void): Promise<UnlistenFn> {
   return listenIfAvailable("act-box-opened", () => handler());
 }
@@ -2848,6 +3004,17 @@ export function onActBoxOpened(handler: () => void): Promise<UnlistenFn> {
  *  recording is in progress, like every window that comes forward. */
 export function showSettingsWindow(tab?: string | null): Promise<void> {
   return invoke<void>("show_settings_window", { tab: tab ?? null });
+}
+
+/** What "Report a problem" can say about the app, its log already cleaned. */
+export function getProblemReportFacts(): Promise<ReportFactsDto> {
+  return invoke<ReportFactsDto>("problem_report_facts");
+}
+
+/** Sends `body` as it is. Rejects with a code (`send_problem_report` in Rust). */
+export function sendProblemReport(body: string, withAccount: boolean): Promise<{ acknowledgedTo: string | null }> {
+  if (LOCAL_EDITION) return cloudOnly();
+  return invoke("send_problem_report", { body, withAccount });
 }
 
 /** One handler call from the window: `name` is a sheet handler prop. */
@@ -3138,6 +3305,7 @@ export interface TipDto {
   platform: "mac" | "windows" | "linux";
   showKey: string;
   dictateKey: string;
+  doKey: string;
   /** The key a talk tip names: the key of the take that raised a hands-free tip, else the show key. */
   talkKey: string;
   /** Whether key + Space starts hands-free for `talkKey`. */
@@ -3145,8 +3313,11 @@ export interface TipDto {
   index: number;
   total: number;
   preview: boolean;
-  /** The card's extra button: "openShortcuts", "openDictionary", "openClipboard" or "openLibrary". */
+  /** The card's extra button: "openShortcuts", "openDictionary", "openClipboard", "getLanguages" or "openLibrary". */
   action: string | null;
+  /** doLanguages: the language ("hi") and the size of the model that knows it. */
+  language: string | null;
+  sizeMb: number | null;
 }
 
 export interface TipsSettingsDto {

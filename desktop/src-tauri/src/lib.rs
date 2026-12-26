@@ -58,6 +58,7 @@ mod screenshot_win;
 mod windows_privacy;
 mod native_webcam;
 mod webcam_controls;
+mod mic_echo;
 mod mic_monitor;
 mod avcc;
 mod mp4_avcc_repair;
@@ -114,6 +115,7 @@ mod window_picker;
 mod thumbnails;
 #[cfg(target_os = "windows")]
 mod thumbnails_win;
+mod problem_report;
 mod webview_ended;
 mod webview_scale;
 mod webview_visibility;
@@ -380,6 +382,7 @@ pub fn run() {
     tracing_subscriber::registry()
         .with(EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()))
         .with(tracing_subscriber::fmt::layer())
+        .with(problem_report::Recent)
         .init();
 
     let context = tauri::generate_context!();
@@ -532,6 +535,9 @@ pub fn run() {
             act::set_act_settings,
             act::agree_act,
             act::install_act_driver,
+            act::control_model::download_act_control_model,
+            act::control_model::cancel_act_control_model_download,
+            act::control_model::remove_act_control_model,
             act::act_ui_state,
             act::act_marks_state,
             act::act_card_height,
@@ -543,6 +549,22 @@ pub fn run() {
             act::act_close_box,
             act::act_run_typed,
             act::act_open_settings,
+            act::guide::act_guide_offer,
+            act::guide::act_guide_recording,
+            act::guide::act_start_guide,
+            act::guide::act_back,
+            act::teach::act_teach,
+            act::teach::act_forget,
+            act::saved::act_task_form,
+            act::saved::act_task_close,
+            act::saved::act_task_name,
+            act::saved::act_task_save,
+            act::saved::act_task_fill,
+            act::saved::get_saved_tasks,
+            act::saved::run_saved_task,
+            act::saved::rename_saved_task,
+            act::saved::delete_saved_task,
+            act::saved::act_finish_with_ai,
             talk::capture_talk_key,
             talk::cancel_talk_key_capture,
             dictation::dictation_pill_state,
@@ -620,6 +642,7 @@ pub fn run() {
             whats_new::show_whats_new_window,
             whats_new::show_recorder_from_whats_new,
             settings_window::show_settings_window,
+            problem_report::problem_report_facts,
             screenshot::capture_screenshot,
             screenshot::reveal_screenshot,
             screenshot::screenshot_editor_pending,

@@ -77,6 +77,8 @@ pub enum Command {
     Highlight { x: i32, y: i32, w: i32, h: i32 },
     /// `clear`
     Clear,
+    /// `step N`: which step of a guide's material this answer is about.
+    Step { n: u32 },
 }
 
 impl Command {
@@ -99,6 +101,7 @@ impl Command {
             Command::Arrow { .. } => "arrow",
             Command::Highlight { .. } => "highlight",
             Command::Clear => "clear",
+            Command::Step { .. } => "step",
         }
     }
 
@@ -116,6 +119,7 @@ impl Command {
                 | Command::Arrow { .. }
                 | Command::Highlight { .. }
                 | Command::Clear
+                | Command::Step { .. }
         )
     }
 
@@ -217,6 +221,7 @@ impl fmt::Display for Command {
             Command::Arrow { x1, y1, x2, y2 } => write!(f, "arrow {x1} {y1} {x2} {y2}"),
             Command::Highlight { x, y, w, h } => write!(f, "highlight {x} {y} {w} {h}"),
             Command::Clear => write!(f, "clear"),
+            Command::Step { n } => write!(f, "step {n}"),
         }
     }
 }

@@ -1,8 +1,8 @@
 //! OpenAI-compatible endpoints (Ollama and LM Studio included) and
 //! Anthropic's Messages API, streamed.
 //!
-//! Nothing here logs. A provider's error body can echo the request, so it is
-//! never read into an error, and keys never appear in one.
+//! Nothing here logs. A provider's error body can echo the request, so only
+//! what kind of error it is gets read, and keys never appear in one.
 
 use std::time::{Duration, Instant};
 
@@ -12,15 +12,27 @@ use reqwest::header::{HeaderMap, HeaderName, HeaderValue, AUTHORIZATION, CONTENT
 use reqwest::{Client, Url};
 use serde_json::{json, Value};
 
-use super::{Message, PlanError, Reply, Role, Sink};
+use super::{Message, PlanError, Reply, Role, Short, Sink};
 use crate::config::AnthropicConfig;
 use crate::picture::to_send;
 
 const ANTHROPIC_URL: &str = "https://api.anthropic.com";
+/// `code` or `type` of an error when the account is used up. The same status,
+/// 429, can also only mean that it was asked too often.
+const USED_UP: &[&str] = &[
+    "billing_error",
+    "billing_hard_limit_reached",
+    "credit_balance_exhausted",
+    "insufficient_quota",
+    "organization_usage_limit_exceeded",
+    "spend_limit_reached",
+    "usage_limit_reached",
+];
 /// Twelve command lines are far shorter. Reasoning models spend most of it.
 const MAX_TOKENS: u32 = 4096;
 /// One answer, or one line of a stream.
 const MAX_ANSWER: usize = 1024 * 1024;
+const MAX_ERROR: usize = 64 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Api {
@@ -260,9 +272,41 @@ async fn send(request: reqwest::RequestBuilder) -> Result<reqwest::Response, Pla
     request.send().await.map_err(|e| broken(&e))
 }
 
+fn short(status: u64, error: &Value) -> Option<Short> {
+    let is = |key: &str| error[key].as_str().is_some_and(|c| USED_UP.contains(&c));
+    // Anthropic has no code for it.
+    let empty = error["message"]
+        .as_str()
+        .is_some_and(|m| m.starts_with("Your credit balance is too low"));
+    if status == 402 || is("code") || is("type") || empty {
+        return Some(Short::Limit(None));
+    }
+    (status == 429).then_some(Short::Busy)
+}
+
+/// The error in a refusal. Null when it has none that can be read.
+async fn refusal(response: &mut reqwest::Response) -> Value {
+    let mut body = Vec::new();
+    let read = async {
+        while let Ok(Some(chunk)) = response.chunk().await {
+            body.extend_from_slice(&chunk);
+            if body.len() > MAX_ERROR {
+                break;
+            }
+        }
+    };
+    let _ = tokio::time::timeout(Duration::from_secs(5), read).await;
+    let body: Value = serde_json::from_slice(&body).unwrap_or_default();
+    // Google puts it in a list.
+    let error = body.get("error").or_else(|| body.get(0)?.get("error"));
+    error.cloned().unwrap_or_default()
+}
+
 async fn read(mut response: reqwest::Response, api: Api, sink: Sink) -> Result<(), PlanError> {
     let status = response.status().as_u16();
     if !response.status().is_success() {
+        let error = refusal(&mut response).await;
+        sink.short(short(status.into(), &error));
         return Err(PlanError(match status {
             401 | 403 => "The model provider did not accept the key.".into(),
             402 => "The model provider says the account has no credit.".into(),
@@ -333,6 +377,8 @@ impl Events {
 
     fn event(&mut self, event: &Value, sink: &Sink) -> Result<(), PlanError> {
         if !event["error"].is_null() {
+            let error = &event["error"];
+            sink.short(short(error["code"].as_u64().unwrap_or(0), error));
             return Err(PlanError("The model provider reported an error.".into()));
         }
         let (text, reason) = match self.api {
@@ -523,6 +569,58 @@ mod tests {
         let seen = seen.lock().unwrap();
         assert!(seen[0].contains("\"max_tokens\"") && seen[1].contains("max_completion_tokens"));
         assert!(!seen[1].contains("image"));
+    }
+
+    #[tokio::test]
+    async fn a_used_up_account_is_told_from_a_busy_one() {
+        let limit = Some(Short::Limit(None));
+        let refusal = |status: &str, body: &str| {
+            format!(
+                "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+        };
+        for (answer, wanted) in [
+            (refusal("402 Payment Required", ""), limit),
+            (
+                refusal("429 No", r#"{"error":{"code":"insufficient_quota"}}"#),
+                limit,
+            ),
+            (
+                refusal("429 No", r#"{"error":{"type":"usage_limit_reached"}}"#),
+                limit,
+            ),
+            (
+                refusal(
+                    "400 No",
+                    r#"{"error":{"message":"Your credit balance is too low to access the API."}}"#,
+                ),
+                limit,
+            ),
+            (
+                refusal("429 No", r#"{"error":{"code":"rate_limit_exceeded"}}"#),
+                Some(Short::Busy),
+            ),
+            (
+                refusal(
+                    "429 No",
+                    r#"[{"error":{"code":429,"status":"RESOURCE_EXHAUSTED"}}]"#,
+                ),
+                Some(Short::Busy),
+            ),
+            (refusal("429 No", "not json"), Some(Short::Busy)),
+            (refusal("401 No", r#"{"error":"no"}"#), None),
+            (sse(&[r#"{"error":{"code":402,"message":"x"}}"#]), limit),
+            (sse(&[r#"{"error":{"code":"server_error"}}"#]), None),
+        ] {
+            // The second question is the one for reasoning models.
+            let (url, _) = serve(vec![answer.clone(), answer.clone()]).await;
+            let mut http =
+                Http::openai(&ProviderConfig::new(url, "m"), false, "rules".into()).unwrap();
+            let mut reply = http.ask(&ask());
+            assert!(reply.next().await.unwrap().is_err());
+            assert_eq!(reply.short(), wanted, "{answer}");
+        }
     }
 
     #[tokio::test]

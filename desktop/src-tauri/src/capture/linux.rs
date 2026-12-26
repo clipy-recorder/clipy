@@ -479,8 +479,19 @@ pub struct AudioChunk {
     pub sample_rate: u32,
     pub channels: u16,
     pub captured_at: Instant,
+    /// When its first sample was recorded, as exactly as the system knows.
+    pub recorded_at: Instant,
     /// Stream generation; counts up on each `MicSupervisor` rebuild.
     pub generation: u32,
+}
+
+/// When the first sample of this buffer was recorded, by the device's clock.
+/// `captured_at` is when the buffer came, which is later and uneven.
+pub(crate) fn recorded_at(info: &cpal::InputCallbackInfo) -> Instant {
+    let stamp = info.timestamp();
+    let ago = stamp.callback.duration_since(&stamp.capture).unwrap_or_default();
+    let now = Instant::now();
+    now.checked_sub(ago.min(std::time::Duration::from_secs(1))).unwrap_or(now)
 }
 
 /// Sub-rectangle of a frame to keep. The X11 capturer already reads only the
@@ -2663,6 +2674,12 @@ fn read_monitor(
         let Some(data) = packet.data() else { continue };
         let captured_at = Instant::now();
         let samples = s16le_to_f32(data);
+        // The input stamps a packet with the clock on the wall, less how long
+        // the sound server had it.
+        // SAFETY: reads a clock.
+        let wall = unsafe { ffmpeg::ffi::av_gettime() };
+        let ago = packet.pts().map_or(0, |pts| (wall - pts).clamp(0, 1_000_000));
+        let recorded_at = captured_at.checked_sub(Duration::from_micros(ago as u64)).unwrap_or(captured_at);
         if samples.is_empty() {
             continue;
         }
@@ -2671,6 +2688,7 @@ fn read_monitor(
             sample_rate,
             channels,
             captured_at,
+            recorded_at,
             generation: 0,
         }) {
             Ok(()) => chunks += 1,
@@ -2793,11 +2811,12 @@ where
             device
                 .build_input_stream(
                     config,
-                    move |data: &[$t], _info: &cpal::InputCallbackInfo| {
+                    move |data: &[$t], info: &cpal::InputCallbackInfo| {
                         if stop_flag.load(Ordering::Acquire) {
                             return;
                         }
                         let captured_at = Instant::now();
+                        let recorded_at = recorded_at(info);
                         let samples: Vec<f32> = data.iter().map(|s| f32::from_sample(*s)).collect();
                         if let Some(signal) = signal.as_ref() {
                             signal.note(&samples);
@@ -2807,6 +2826,7 @@ where
                             sample_rate,
                             channels,
                             captured_at,
+                            recorded_at,
                             generation,
                         });
                         if let Some(delivered) = delivered.as_ref() {

@@ -119,7 +119,8 @@ fn work(app: &AppHandle, starting: bool) -> Work {
         talk_take: crate::talk::take_in_progress(),
         local_processing: crate::local::processing(app),
         meeting_processing: crate::meetings::any_running(),
-        model_download: crate::transcription_models::download_in_progress(),
+        model_download: crate::transcription_models::download_in_progress()
+            || crate::act::control_model::downloading(),
         starting,
     }
 }
@@ -197,6 +198,11 @@ pub async fn reset_to_fresh_install(app: AppHandle) -> Result<(), String> {
     if let Err(err) = crate::tips::reset_tips(app.clone()) {
         tracing::warn!("fresh reset: tips not reset: {err}");
         failed.push("freshReset.parts.tips");
+    }
+
+    if !crate::act::saved::forget(&app) {
+        tracing::warn!("fresh reset: saved tasks not removed");
+        failed.push("freshReset.parts.savedFiles");
     }
 
     let mut removed_files = 0usize;

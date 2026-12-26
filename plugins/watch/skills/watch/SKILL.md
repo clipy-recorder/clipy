@@ -27,7 +27,7 @@ plain Markdown, written to a folder on this machine. AREC is an open format
 ## 1. Find the CLI
 
 Run `command -v clipy`. If it prints a path, use `clipy` in the commands
-below. If it prints nothing, use `npx -y @clipy/cli@0.26.0` in place of
+below. If it prints nothing, use `npx -y @clipy/cli@0.28.0` in place of
 `clipy` (it needs Node.js 18.17 or later). Do not install anything globally
 without asking; mention that `npm i -g @clipy/cli` makes later runs faster.
 
@@ -97,7 +97,7 @@ instead. Do not add `--sync`, `--language`, `--tag`, `--folder` or
 
 If a global `clipy` answers with `invalid_url` and says direct media URLs are
 not supported yet, it is older than 0.23.0 and cannot read X posts. Use
-`npx -y @clipy/cli@0.26.0` in its place, or ask the user before running
+`npx -y @clipy/cli@0.28.0` in its place, or ask the user before running
 `npm i -g @clipy/cli`.
 
 ### A video file on this machine
@@ -111,7 +111,7 @@ clipy local status
 
 If it prints `unknown command: local`, this copy of the Clipy CLI has no
 on-device transcription. If `clipy` is a global install, ask the user before
-running `npm i -g @clipy/cli`, or use `npx -y @clipy/cli@0.26.0` in
+running `npm i -g @clipy/cli`, or use `npx -y @clipy/cli@0.28.0` in
 its place, and check again. If a current CLI says the same, do not try the
 `--local` import. Ask for a caption file and run
 `clipy context import '<path to the file>' --transcript '<file.vtt>' --json`

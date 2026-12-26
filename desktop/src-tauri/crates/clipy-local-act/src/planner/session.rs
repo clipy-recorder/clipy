@@ -4,7 +4,7 @@
 //! before anything is sent. When it cannot be used, `exec` is.
 
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use base64::prelude::{Engine as _, BASE64_STANDARD};
 use serde_json::{json, Map, Value};
@@ -12,8 +12,8 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
 use tokio::process::{ChildStdin, ChildStdout};
 use tokio::time::timeout;
 
-use super::cli::{flat, has_tools, start, Known, Running, Tool};
-use super::{Message, PlanError, Role, Sink};
+use super::cli::{failed, flat, has_tools, start, Known, Running, Tool};
+use super::{at, Message, PlanError, Role, Short, Sink};
 use crate::picture::to_send;
 
 /// Quick, and enough for one click at a time.
@@ -34,6 +34,15 @@ const THEIRS: &[&str] = &[
 const FINISH_IN: Duration = Duration::from_millis(1500);
 /// Then the thread is left for a new one with only what is still needed.
 const MAX_TOKENS: u64 = 100_000;
+
+/// `codexErrorInfo` of a plan, a workspace or a key that is used up.
+const LIMITS: &[&str] = &[
+    "usageLimitExceeded",
+    "apiKeySpendLimitExceeded",
+    "projectSpendLimitExceeded",
+    "organizationSpendLimitExceeded",
+    "gatewaySpendLimitExceeded",
+];
 
 /// Why a question got no answer here.
 pub(super) enum Trouble {
@@ -67,6 +76,13 @@ pub(super) struct Session {
     /// All it wrote last, which can be more than was waited for.
     wrote: String,
     tokens: u64,
+    /// When what is used up of the plan can be used again.
+    resets: Option<SystemTime>,
+}
+
+fn limit(error: &Value) -> bool {
+    let info = error["codexErrorInfo"].as_str();
+    info.is_some_and(|info| LIMITS.contains(&info))
 }
 
 fn empty(value: &Value) -> bool {
@@ -133,6 +149,7 @@ impl Session {
             turn: None,
             wrote: String::new(),
             tokens: 0,
+            resets: None,
         };
         let client =
             json!({"name": "clipy", "title": "Clipy", "version": env!("CARGO_PKG_VERSION")});
@@ -301,6 +318,12 @@ impl Session {
                     let last = &params["tokenUsage"]["last"];
                     self.tokens = last["totalTokens"].as_u64().unwrap_or(self.tokens);
                 }
+                Some("account/rateLimits/updated") => {
+                    let windows = ["primary", "secondary"].map(|w| &params["rateLimits"][w]);
+                    let full = |w: &&Value| w["usedPercent"].as_f64().is_some_and(|p| p >= 100.0);
+                    let full = windows.into_iter().filter(full);
+                    self.resets = full.filter_map(|w| at(&w["resetsAt"])).max();
+                }
                 _ => {}
             }
             return Ok(message);
@@ -358,7 +381,7 @@ impl Session {
             .unwrap_or_else(|Broken| {
                 Err(if said {
                     // Its first lines are being carried out.
-                    Trouble::Tell(super::cli::failed(Tool::Codex))
+                    Trouble::Tell(failed(Tool::Codex))
                 } else {
                     Trouble::Ask
                 })
@@ -429,6 +452,11 @@ impl Session {
                     let text = params["delta"].as_str().unwrap_or("");
                     *said |= !text.is_empty();
                     sink.text(text);
+                }
+                "turn/completed" if limit(&params["turn"]["error"]) => {
+                    // `exec` would only hear the same.
+                    sink.short(Some(Short::Limit(self.resets)));
+                    return Ok(Err(Trouble::Tell(failed(Tool::Codex))));
                 }
                 "turn/completed" => {
                     if params["turn"]["status"] != "completed" || !*said {
@@ -659,6 +687,47 @@ item completed '"type":"agentMessage","phase":"final_answer","text":"press"'; ov
             let told = std::fs::read_to_string(path.with_extension("exec")).unwrap();
             assert!(told.starts_with("the rules\n\nthe task"));
         }
+    }
+
+    #[tokio::test]
+    async fn a_plan_that_is_used_up_is_not_asked_for_again() {
+        let limits = |primary: u8, secondary: u8| {
+            format!(
+                r#"say '{{"method":"account/rateLimits/updated","params":{{"rateLimits":{{"primary":{{"usedPercent":{primary},"resetsAt":1798266347}},"secondary":{{"usedPercent":{secondary},"resetsAt":1798866347}}}}}}}}'"#
+            )
+        };
+        let failed = |info: &str| {
+            format!(
+                r#"say '{{"method":"turn/completed","params":{{"threadId":"t'$t'","turn":{{"id":"u","status":"failed","error":{{"message":"x","codexErrorInfo":{info}}}}}}}}}'"#
+            )
+        };
+        let until = |s: u64| Some(Short::Limit(at(&json!(s))));
+        for (turn, wanted) in [
+            (
+                limits(100, 40) + "\n" + &failed(r#""usageLimitExceeded""#),
+                until(1798266347),
+            ),
+            (
+                limits(100, 100) + "\n" + &failed(r#""usageLimitExceeded""#),
+                until(1798866347),
+            ),
+            (
+                failed(r#""organizationSpendLimitExceeded""#),
+                Some(Short::Limit(None)),
+            ),
+        ] {
+            let (_dir, path) = codex("", &turn);
+            let mut cli = cli(&path, None);
+            let mut reply = cli.ask(first());
+            assert!(reply.next().await.unwrap().is_err());
+            assert_eq!(reply.short(), wanted);
+            assert!(!path.with_extension("exec").exists());
+        }
+        // Anything else is still tried the other way.
+        let info = r#"{"responseTooManyFailedAttempts":{"httpStatusCode":500}}"#;
+        let (_dir, path) = codex("", &failed(info));
+        let said = collect(cli(&path, None).ask(first())).await;
+        assert_eq!(said.unwrap(), "wait 1");
     }
 
     #[tokio::test]

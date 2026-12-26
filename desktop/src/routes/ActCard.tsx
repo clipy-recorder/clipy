@@ -1,12 +1,15 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { useTranslations } from "use-intl";
+import { useFormatter, useTranslations } from "use-intl";
 import {
   actAnswer,
+  actBack,
   actCardHeight,
   actContinue,
   actDismiss,
+  actFinishWithAi,
   actOpenRun,
   actStop,
+  actTaskName,
   type ActCard as Card,
 } from "../lib/bridge";
 import { LOCAL_EDITION } from "../lib/edition";
@@ -63,7 +66,7 @@ export default function ActCard() {
       <div ref={panel} className="act-panel act-card" role="dialog" aria-label={ui.task || undefined}>
         {card.kind === "confirm" && <Confirm key={card.id} card={card} />}
         {card.kind === "paused" && <Paused byPerson={card.byPerson} />}
-        {card.kind === "step" && <GuideStep key={card.n} text={card.text} />}
+        {card.kind === "step" && <GuideStep key={card.n} card={card} />}
         {card.kind === "ended" && <Ended key={ui.task} card={card} />}
       </div>
     </main>
@@ -143,13 +146,16 @@ function Paused({ byPerson }: { byPerson: boolean }) {
   );
 }
 
-function GuideStep({ text }: { text: string }) {
+function GuideStep({ card: { text, at, of } }: { card: Extract<Card, { kind: "step" }> }) {
   const t = useTranslations("desktop.act.guide");
   return (
     <>
-      <span className="text-[11px] font-semibold uppercase tracking-[0.06em] text-white/60">{t("title")}</span>
+      <span className="text-[11px] font-semibold uppercase tracking-[0.06em] text-white/60">
+        {at && of ? t("step", { at, of }) : t("title")}
+      </span>
       <p className="text-[15px] font-semibold leading-5">{text}</p>
       <div className="mt-1 flex justify-end gap-2">
+        {at && at > 1 && <Action onClick={() => void actBack()}>{t("back")}</Action>}
         <Action onClick={() => void actStop()}>{t("stop")}</Action>
         <Action strong onClick={() => void actContinue()}>{t("next")}</Action>
       </div>
@@ -159,6 +165,7 @@ function GuideStep({ text }: { text: string }) {
 
 function Ended({ card }: { card: Extract<Card, { kind: "ended" }> }) {
   const t = useTranslations("desktop.act.ended");
+  const format = useFormatter();
   const [opening, setOpening] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const over = useRef(false);
@@ -180,14 +187,29 @@ function Ended({ card }: { card: Extract<Card, { kind: "ended" }> }) {
       .catch((err) => setError(errorText(err)))
       .finally(() => setOpening(false));
   };
+  const start = (action: () => Promise<void>) => {
+    setOpening(true);
+    setError(null);
+    action()
+      .catch((err) => setError(errorText(err)))
+      .finally(() => setOpening(false));
+  };
   // "Stopped" needs no second line that says so again.
   const summary = card.how === "stopped" ? "" : card.summary || (card.how === "failed" ? t("failedFallback") : "");
+  const again = card.againAtMs === null ? null : new Date(card.againAtMs);
+  const today = again?.toDateString() === new Date().toDateString();
   // Clipy Local has no Generate tab to make a guide with.
   const guide = card.guide && card.recording && !LOCAL_EDITION;
   return (
     <div className="contents" onMouseEnter={() => (over.current = true)} onMouseLeave={() => (over.current = false)}>
       <h1 className="text-[15px] font-bold leading-5">{card.guide ? t("title.guide") : t(`title.${card.how}`)}</h1>
       {summary && <p className="act-summary">{summary}</p>}
+      {again && (
+        <p className="text-[12px] leading-4 text-white/70">
+          {t("again", { time: format.dateTime(again, today ? { timeStyle: "short" } : { dateStyle: "medium", timeStyle: "short" }) })}
+        </p>
+      )}
+      {card.note && <p className="text-[12px] leading-4 text-white/70">{card.note}</p>}
       {!card.recording && card.steps.length > 0 && (
         <ol className="act-steps">
           {card.steps.map((step) => (
@@ -198,17 +220,32 @@ function Ended({ card }: { card: Extract<Card, { kind: "ended" }> }) {
           ))}
         </ol>
       )}
+      {typeof card.saving === "object" && (
+        <p className="text-[11px] leading-4 text-white/60">{t(`cannotSave.${card.saving.cannot}`)}</p>
+      )}
       {error && <p role="alert" className="text-[12px] leading-4 text-[#ffb199]">{error}</p>}
-      <div className="mt-1 flex items-center gap-2">
-        <span className="min-w-0 flex-1 text-[11px] text-white/60">{t("steps", { count: card.steps.length })}</span>
+      <div className="mt-1 flex flex-wrap items-center justify-end gap-2">
+        <span className="min-w-0 flex-1 text-[11px] text-white/60">
+          {card.how !== "taught" && card.how !== "notTaught" && t("steps", { count: card.steps.length })}
+        </span>
         <Action onClick={() => void actDismiss()}>{t("close")}</Action>
         {guide && (
           <Action onClick={() => see(true)} disabled={opening}>
             {t("saveGuide")}
           </Action>
         )}
+        {card.saving === "offer" && (
+          <Action onClick={() => start(actTaskName)} disabled={opening}>
+            {t("saveToRepeat")}
+          </Action>
+        )}
+        {card.finish && (
+          <Action strong onClick={() => start(actFinishWithAi)} disabled={opening}>
+            {t("finishWithAi")}
+          </Action>
+        )}
         {card.recording && (
-          <Action strong onClick={() => see(false)} disabled={opening}>
+          <Action strong={!card.finish} onClick={() => see(false)} disabled={opening}>
             {opening ? t("opening") : t("see")}
           </Action>
         )}

@@ -34,7 +34,8 @@
       "signedInAs": "Signed in as {email}",
       "signOut": "Sign Out",
       "doTask": "Do a Task (Beta)…",
-      "clipboardHistory": "Clipboard History…"
+      "clipboardHistory": "Clipboard History…",
+      "reportProblem": "Report a Problem…"
     },
     "appMenu": {
       "checkForUpdates": "Check for Updates…",
@@ -97,6 +98,9 @@
       "doDone": "Your task is done. See what Clipy did in the card on your screen.",
       "doQuestion": "Clipy has a question about your task. It is in the card on your screen.",
       "doNotFinished": "Your task is not finished. The card on your screen says why.",
+      "doCarriesOn": "{name}'s limit is reached. Carrying on with {next}.",
+      "doTookOver": "{name}'s limit was reached, so {next} went on.",
+      "doPointed": "“{word}” is {name}",
       "doStartFailed": "Clipy could not listen for your task: {reason}",
       "doEndingSoon": "Still listening. Your task starts by itself in 30 seconds. Tap your Do key to start it now.",
       "doNoWords": "No speech was heard, so nothing was done.",
@@ -207,16 +211,37 @@
       "doNoLocalModel": "Type the name of a model on this computer in Clipy Settings, Do.",
       "doCloudModel": "That is a cloud model: it does not run on this computer. Choose a model you downloaded.",
       "doNotAgreed": "Clipy asks before a task sends anything to a model. Read and agree in Clipy Settings, Do.",
+      "doLimit": "{name}'s limit is reached.",
+      "doChooseBackup": "You can choose a backup in Clipy Settings, Do.",
+      "doBackupNotReady": "Your backup is not ready yet. Look in Clipy Settings, Do.",
       "doNoStopKey": "Clipy could not watch for Esc, so the task was not started. Close other apps that take over the keyboard and try again.",
       "doInstalling": "The helper app is already being installed.",
       "doInstallFailed": "The helper app was not installed: {reason}",
+      "doControlModelUnsupported": "The model that chooses controls cannot run on this computer.",
+      "doControlModelFailed": "The model was not downloaded: {reason}",
+      "doControlModelRoom": "There is not enough free space for the model. Free up {gigabytes} GB more.",
       "doNotYourClick": "Click Allow with your own mouse. Clicks sent by other apps do not count.",
       "doNoRecording": "This task has no recording in your library.",
       "talkComboInUse": "Clipy already uses that combination. Pick another one, or clear it there first.",
       "talkComboTypes": "Shift with a letter or number types it. Add Control, Option, Command or Alt, or use Shift with F1 to F20.",
       "talkComboPoints": "Holding Control points at things while you show. Pick a combination without Control for Clipy Show.",
       "talkComboTaken": "Another app already uses that combination. Pick another one.",
-      "shortcutsBusy": "Finish talking first, then reset the shortcuts."
+      "shortcutsBusy": "Finish talking first, then reset the shortcuts.",
+      "doSavedMode": "Saved tasks run in Background or Drive. Choose one in Clipy Settings, Do.",
+      "doSavedText": "Fill in every text first.",
+      "doSavedName": "Give the task a name with letters or numbers in it.",
+      "doSavedNameTaken": "Another saved task has this name. Choose a different one.",
+      "doSavedSecret": "That looks like a password, a code or a key. Clipy does not keep those. Let it ask each time.",
+      "doSavedGone": "That task is not there any more.",
+      "doSavedFailed": "The task was not saved: {reason}",
+      "guideNoLink": "That is not a link to a tutorial Clipy can read. Paste the link of one video.",
+      "guideHelper": "yt-dlp, which reads the captions, could not be downloaded. Check your connection and try again.",
+      "guideOffline": "The tutorial could not be read. Check your connection and try again.",
+      "guideSignIn": "YouTube does not share the captions with this computer right now. Wait a few minutes and try again.",
+      "guideNotShared": "YouTube did not share that video. Check that the link is right and the video is public.",
+      "guideNoCaptions": "This video has no captions, so there are no words to make steps from. Try another tutorial.",
+      "guideNotOpen": "That recording is gone, or you cannot open it with this account.",
+      "guideNoWords": "Nothing is said or clicked in that recording, so there are no steps to show."
     },
     "sources": {
       "chooseInSystemDialogLinux": "Choose in the system dialog"
@@ -253,6 +278,25 @@
     },
     "tips": {
       "previewDuringRecording": "Finish the recording first."
+    },
+    "doTeach": {
+      "saved": "When you say “{said}”, Clipy takes it as “{means}”. Say “forget that” to undo.",
+      "savedNote": "Clipy keeps this in mind for every task: “{means}”. Say “forget that” to undo.",
+      "forgot": "Forgotten: “{what}”.",
+      "nothing": "Nothing is saved yet. Try “Remember, my mail means Gmail.”",
+      "listed": "What you taught Clipy is in Clipy Settings, Do. You can remove it there.",
+      "empty": "Say or type what it means, for example “Remember, my mail means Gmail.”",
+      "secret": "That looks like a password, a code or a card number. Keep it in a password manager.",
+      "stop": "Those words always stop a task, so they cannot mean anything else.",
+      "full": "There is no more room. Remove something in Clipy Settings, Do."
+    },
+    "guide": {
+      "name": "Live guide",
+      "title": "Guide: {title}",
+      "untitled": "Untitled",
+      "reading": "Reading the tutorial",
+      "gettingHelper": "Downloading yt-dlp, which reads the captions",
+      "making": "Working out the steps"
     }
   },
   "app": {
@@ -444,7 +488,8 @@
       "advanced": "Advanced",
       "do": "Do",
       "show": "Show and Tell",
-      "clipboard": "Clipboard"
+      "clipboard": "Clipboard",
+      "report": "Report a problem"
     },
     "transcriptionTab": {
       "modelTitle": "Models on this {device}",
@@ -932,6 +977,33 @@
         "localModelPlaceholder": "The name shown in the app, for example qwen3:8b",
         "save": "Save"
       },
+      "controlModel": {
+        "title": "Gemma model for Do (optional)",
+        "choice": "You choose: Do works without it. Nothing is downloaded or used until you press Download, and you can turn it off or remove it at any time.",
+        "what": "When you ask for one press and your words nearly name a button or link, a small model on this Mac picks which one is meant. That is quicker than asking the model above, which still decides when this one is not sure. Clipy asks before anything risky as before.",
+        "facts": "The download is {size} GB, from Hugging Face. The model stays on this Mac and works without internet, and nothing it reads is sent anywhere. It understands English best and uses about 3 GB of memory while you use Do. The first start takes about half a minute.",
+        "licence": "Gemma 4 E2B Skyfall by Kamil Pyć, made from Google's Gemma 4. Apache License 2.0.",
+        "about": "About the model and its licence",
+        "needs": "This Mac cannot run it. It needs macOS 27 or later and 16 GB of memory.",
+        "download": "Download ({size} GB)",
+        "goOn": "Continue the download",
+        "starting": "Starting…",
+        "downloading": "Downloading… {percent}%",
+        "stop": "Stop",
+        "ready": "Downloaded.",
+        "remove": "Remove",
+        "removing": "Removing…"
+      },
+      "backup": {
+        "title": "When it runs out, use",
+        "none": "Nothing",
+        "noneHint": "A task ends when the limit is reached.",
+        "claudeHint": "Runs on your own Claude plan and counts toward its limits.",
+        "codexHint": "Runs on your own ChatGPT plan and counts toward its limits.",
+        "providerHint": "What it does costs money on your key.",
+        "localHint": "Runs on this computer and costs nothing.",
+        "when": "Only after the limit above is reached. The same task then carries on here."
+      },
       "pictures": {
         "title": "Send pictures too",
         "subtitle": "Also sends a picture of the window at each step, for apps whose text cannot be read. The model must accept pictures."
@@ -952,7 +1024,9 @@
         "agreeWith": "Agree and use {name}",
         "agreed": "You agreed to this.",
         "saving": "Saving…",
-        "problem": "Not ready yet: {reason}"
+        "problem": "Not ready yet: {reason}",
+        "taught": "What you teach Clipy goes along: the phrases your task uses, and what you said counts for every task.",
+        "guide": "When you start a guide from a recording or a tutorial, its title and its words go along too. Clipy says so before each one."
       },
       "driver": {
         "title": "Helper app",
@@ -980,6 +1054,32 @@
         "title": "Record each task",
         "subtitle": "Adds a video of the part of the screen it worked in to Local recordings, with every step.",
         "how": "While a task runs, Clipy records your main display on this computer, then keeps only that part and deletes the rest. If no window is open at the start, it keeps the whole screen and says so. This needs ffmpeg on this computer; without it you get the list of steps. The steps and pictures of the window also stay in .config/clipy/runs in your home folder."
+      },
+      "taught": {
+        "title": "What you taught Clipy",
+        "subtitle": "Say “Remember, my mail means Gmail” to the Do key, or add it here. The list stays on this computer.",
+        "always": "For every task",
+        "said": "When I say",
+        "means": "it means",
+        "add": "Add",
+        "remove": "Remove",
+        "removeItem": "Remove {what}",
+        "hint": "Leave the first box empty for something that counts for every task. It never lets a task skip a question."
+      },
+      "saved": {
+        "title": "Saved tasks",
+        "hint": "Clipy does these again step by step, without AI. Say or type the name, or press Run. They stay on this computer.",
+        "last": "Last task",
+        "saveLast": "Save to repeat",
+        "steps": "{count, plural, one {# step.} other {# steps.}}",
+        "asks": "Asks for: {fields}",
+        "run": "Run",
+        "runNamed": "Run {name}",
+        "rename": "Rename",
+        "delete": "Delete",
+        "name": "Name",
+        "save": "Save",
+        "cancel": "Cancel"
       }
     },
     "clipboardTab": {
@@ -1046,6 +1146,55 @@
       "changeKeysHint": "Pick any key that is easy to hold while you talk.",
       "openShortcuts": "Open Shortcuts",
       "unsupported": "Clipy Show needs an X11 session. Choose one when you log in to your computer, then open Clipy again."
+    },
+    "report": {
+      "intro": "Tell the Clipy team what went wrong. The report stays on this {device} until you press Send.",
+      "introLocal": "Nothing is sent from here. Copy the report, or open an issue on GitHub.",
+      "message": {
+        "label": "What happened?",
+        "placeholder": "What you did, what you expected, and what happened instead."
+      },
+      "email": {
+        "label": "Your email (optional)",
+        "hint": "Only so we can answer you."
+      },
+      "items": {
+        "title": "What we send",
+        "titleLocal": "What the report holds",
+        "intro": "What you wrote above, and each item below that is on. Nothing else. Recordings, your screen, dictation and Do runs are never part of it.",
+        "account": "Your Clipy account",
+        "app": "App version",
+        "system": "Your system",
+        "unknown": "Could not be read"
+      },
+      "log": {
+        "title": "Recent app log",
+        "subtitle": "What the app did since it started, times in UTC. It helps most in finding the cause. Names, file paths, links and anything else the app does not recognise show as [hidden]. Read it, then turn it on.",
+        "empty": "Nothing in the log yet.",
+        "refresh": "Read the log again"
+      },
+      "exact": "See the exact report",
+      "send": "Send report",
+      "sending": "Sending…",
+      "copy": "Copy report",
+      "copied": "Copied",
+      "openIssue": "Open a public issue",
+      "publicNote": "Issues on GitHub are public: anyone can read them. Only the app version and your system are filled in for you.",
+      "errors": {
+        "email": "That email address does not look right. Fix it, or leave it empty.",
+        "sign_in": "It was not sent: your sign-in has ended. Sign in again, or turn off Your Clipy account above and send it without.",
+        "busy": "It was not sent: too many reports in the last hour. Your text is still here. Try again later.",
+        "offline": "It was not sent: Clipy could not be reached. Your text is still here. Try again when you are online, or copy it and email {support}.",
+        "unconfirmed": "We could not confirm that it arrived. Your text is still here. Try again, or copy it and email {support}.",
+        "failed": "It was not sent. Your text is still here. Try again, or copy it and email {support}."
+      },
+      "sent": {
+        "title": "Sent. Thank you.",
+        "confirmed": "We sent a confirmation to {email} and will answer in that email thread.",
+        "typed": "We will write to {email} if we need to know more.",
+        "noAnswer": "You left no email, so we cannot write back.",
+        "again": "Send another report"
+      }
     }
   },
   "ui": {
@@ -1158,6 +1307,7 @@
         "control": "⌃",
         "fn": "fn",
         "right_shift": "Right ⇧",
+        "right_command": "Right ⌘",
         "right_control": "Right Ctrl"
       },
       "keysWindows": {
@@ -1786,7 +1936,9 @@
       "confirmDeleteWindows": "Move this recording to the Recycle Bin?",
       "moveToTrash": "Move to Trash",
       "moveToRecycleBin": "Move to Recycle Bin",
-      "cancel": "Cancel"
+      "cancel": "Cancel",
+      "guideMe": "Guide me",
+      "guideMeHint": "Do it yourself: Clipy shows each step of this recording on your screen and waits for you."
     },
     "saved": "Saved {name}",
     "player": {
@@ -2095,7 +2247,9 @@
       "signedInAs": "Signed in as <b>{email}</b>.",
       "signedIn": "You're signed in.",
       "waiting": "Finish signing in in your browser. This window moves on by itself.",
-      "body": "Your recordings, links and transcripts live in your Clipy account. We'll open your browser to sign in with Google, then bring you straight back here."
+      "body": "Your recordings, links and transcripts live in your Clipy account. We'll open your browser to sign in with Google, then bring you straight back here.",
+      "withoutAccount": "Use without an account",
+      "withoutAccountHint": "Record and transcribe on this {device}. Sign in any time for share links."
     },
     "screen": {
       "title": "Let Clipy see your screen",
@@ -2486,7 +2640,8 @@
       "openShortcuts": "Open Shortcuts",
       "openDictionary": "Open Dictionary",
       "openClipboard": "Open clipboard",
-      "openLibrary": "Open Library"
+      "openLibrary": "Open Library",
+      "getLanguages": "Get it"
     },
     "device": {
       "mac": "Mac",
@@ -2499,6 +2654,7 @@
       "control": "Control",
       "right_control": "Right Control",
       "right_shift": "Right Shift",
+      "right_command": "Right Command",
       "fn": "fn",
       "esc": "Esc",
       "escMac": "esc",
@@ -2576,6 +2732,17 @@
       "body": "Every take is saved in Transcribe and in your clipboard history. Press <shortcut></shortcut> to open it.",
       "bodyNoShortcut": "Every take is saved in Transcribe and in your clipboard history.",
       "note": "Paste an older take again in two clicks."
+    },
+    "doLanguages": {
+      "title": "Do can learn more languages",
+      "body": "With the model for several languages, you can give Do tasks in {language} and in English.",
+      "note": "A one-time download, about {size} MB. Do turns your voice into words on this {device}."
+    },
+    "doKey": {
+      "title": "Do has a new key",
+      "body": "Press <doKey></doKey> and say your task. Press it again when you are done.",
+      "bodyOff": "Pick a Do key in Settings, Shortcuts. Then press it and say your task.",
+      "note": "You can pick another key in Settings, Shortcuts."
     },
     "recordStart": {
       "title": "You're recording",
@@ -2694,7 +2861,9 @@
     "guide": {
       "title": "Your turn",
       "next": "Done, next",
-      "stop": "Stop"
+      "stop": "Stop",
+      "step": "Step {at} of {of}",
+      "back": "Back"
     },
     "ended": {
       "title": {
@@ -2703,9 +2872,13 @@
         "question": "Clipy needs to know something",
         "limit": "Stopped at the limit",
         "stopped": "Stopped",
-        "failed": "It did not work"
+        "failed": "It did not work",
+        "taught": "Got it",
+        "notTaught": "Not saved",
+        "lost": "A step no longer fits"
       },
       "failedFallback": "The task ended early.",
+      "again": "It can be used again from {time}.",
       "see": "See what it did",
       "saveGuide": "Save as a guide",
       "opening": "Opening…",
@@ -2719,14 +2892,44 @@
         "planned": "planned",
         "running": "started",
         "waiting": "shown"
+      },
+      "saveToRepeat": "Save to repeat",
+      "finishWithAi": "Finish with AI",
+      "cannotSave": {
+        "place": "This one cannot be saved to repeat: it clicked a place without a name.",
+        "drag": "This one cannot be saved to repeat: it dragged something.",
+        "text": "This one cannot be saved to repeat: it typed where no field has a name.",
+        "address": "This one cannot be saved to repeat: it opened a private address.",
+        "other": "This one cannot be saved to repeat."
       }
     },
     "box": {
       "label": "What should Clipy do?",
       "placeholder": "What should Clipy do?",
       "beta": "Beta",
-      "hint": "Enter to start, Esc to close",
-      "starting": "Starting…"
+      "hint": "Enter to start, Esc to close. Paste a YouTube link to be guided through it.",
+      "starting": "Starting…",
+      "guide": {
+        "what": "Clipy shows each click on your screen and waits until you did it. The words of this tutorial go to {name}, which makes the steps.",
+        "whatLocal": "Clipy shows each click on your screen and waits until you did it. {name} on this computer reads the words of this tutorial and makes the steps.",
+        "backup": "If its limit is reached, they go to {name} too.",
+        "download": "Clipy first downloads yt-dlp from GitHub, which reads the captions.",
+        "start": "Guide me"
+      }
+    },
+    "saved": {
+      "title": "Save to repeat",
+      "name": "Name",
+      "textFor": "Text for \"{field}\"",
+      "textToType": "Text to type",
+      "asked": "You type it when the task runs",
+      "ask": "Ask me each time",
+      "secret": "Asked each time. Clipy never keeps codes and sign-ins.",
+      "hint": "Say or type this name to do it again. It stays on this computer and needs no AI.",
+      "fillHint": "Used for this time only.",
+      "save": "Save",
+      "run": "Run",
+      "cancel": "Cancel"
     }
   }
 }

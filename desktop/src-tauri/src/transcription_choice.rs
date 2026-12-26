@@ -400,6 +400,47 @@ fn list(default_model: Option<&str>, others: &[&str], in_use: Option<&str>) -> V
     out
 }
 
+/// What most people speak where somebody's computer is set to English, by
+/// region. Only regions whose language a model here transcribes.
+const REGION_LANGUAGES: [(&str, &str); 31] = [
+    ("AE", "ar"), ("AT", "de"), ("BR", "pt"), ("CN", "zh"), ("CZ", "cs"), ("DE", "de"),
+    ("DK", "da"), ("EG", "ar"), ("ES", "es"), ("FI", "fi"), ("FR", "fr"), ("GR", "el"),
+    ("HK", "zh"), ("HU", "hu"), ("IL", "he"), ("IN", "hi"), ("IT", "it"), ("JP", "ja"),
+    ("KR", "ko"), ("MX", "es"), ("NL", "nl"), ("NO", "nb"), ("PL", "pl"), ("PT", "pt"),
+    ("RO", "ro"), ("SA", "ar"), ("SE", "sv"), ("TH", "th"), ("TR", "tr"), ("TW", "zh"),
+    ("VN", "vi"),
+];
+
+/// A language that somebody probably speaks to Do and that `in_use` does not
+/// transcribe, as a primary subtag. An English model turns Hindi into English
+/// nonsense, which nobody would take for a missing model. `dictation`: the
+/// Dictation language chosen in Settings (`hi+en`). `preferred`: the system's
+/// languages, the first first. `region`: where it is. What the person chose
+/// counts before where they are.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn missing_language(
+    in_use: &str,
+    dictation: &str,
+    preferred: &[String],
+    region: Option<&str>,
+) -> Option<String> {
+    let covered = |language: &str| match scope(in_use) {
+        "english" => language == "en",
+        "languages25" => PARAKEET_V3_LANGUAGES.contains(&language),
+        _ => true,
+    };
+    let region = region.and_then(|region| {
+        let known = |(place, _): &&(&str, &str)| place.eq_ignore_ascii_case(region);
+        REGION_LANGUAGES.iter().find(known).map(|(_, language)| *language)
+    });
+    let chosen = dictation.split('+');
+    chosen
+        .chain(preferred.iter().map(String::as_str))
+        .chain(region)
+        .filter_map(|tag| primary_subtag(Some(tag)))
+        .find(|language| NEMOTRON_LANGUAGES.contains(&language.as_str()) && !covered(language))
+}
+
 /// What a model transcribes, for its one-line description in Settings:
 /// `english`, `languages25`, `languages40` or `languages99`.
 pub fn scope(model: &str) -> &'static str {
@@ -429,6 +470,34 @@ mod tests {
 
     /// An English Mac.
     const EN: Option<&str> = Some("en-US");
+
+    #[test]
+    fn a_language_that_the_model_in_use_does_not_know_is_found() {
+        let langs = |tags: &[&str]| tags.iter().map(|t| t.to_string()).collect::<Vec<_>>();
+        let missing = |model, dictation, preferred: &[&str], region| {
+            missing_language(model, dictation, &langs(preferred), region)
+        };
+        let english = PARAKEET_ANE_EN;
+        // An English Mac in India, and one that lists Hindi second.
+        assert_eq!(missing(english, "auto", &["en-IN"], Some("IN")).as_deref(), Some("hi"));
+        assert_eq!(missing(english, "auto", &["en-US", "hi-IN"], Some("US")).as_deref(), Some("hi"));
+        // What was chosen comes first.
+        assert_eq!(missing(english, "ja", &["en-IN"], Some("IN")).as_deref(), Some("ja"));
+        assert_eq!(missing(english, "hi+en", &["en-US"], Some("US")).as_deref(), Some("hi"));
+        assert_eq!(missing(english, "auto", &["en-US"], Some("US")), None);
+        assert_eq!(missing(english, "auto", &["en-GB"], None), None);
+        // German is known to one model and not to the other.
+        assert_eq!(missing(english, "auto", &["en-US", "de-DE"], None).as_deref(), Some("de"));
+        assert_eq!(missing(PARAKEET_ANE_ULTRA, "auto", &["en-US", "de-DE"], Some("DE")), None);
+        for all in [NEMOTRON_ANE, WHISPER_TURBO, WHISPER_SMALL] {
+            assert_eq!(missing(all, "auto", &["en-IN", "hi-IN"], Some("IN")), None, "{all}");
+        }
+        // No model here knows it.
+        assert_eq!(missing(english, "auto", &["en-US", "ta-IN"], None), None);
+        for (_, language) in REGION_LANGUAGES {
+            assert!(NEMOTRON_LANGUAGES.contains(&language), "{language}");
+        }
+    }
 
     /// An Apple silicon release build on macOS 14 or later.
     const APPLE_SILICON: Engines = Engines {

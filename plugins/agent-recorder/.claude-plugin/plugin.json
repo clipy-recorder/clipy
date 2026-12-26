@@ -1,0 +1,19 @@
+{
+  "name": "agent-recorder",
+  "displayName": "Agent Recorder",
+  "version": "1.0.2",
+  "description": "Let Claude Code record its own screen while it works on Linux, and hand you a short video of what it did. Made for t3os, where each agent has a private screen. Open source, no account, and the video stays on your computer.",
+  "author": {
+    "name": "Clipy",
+    "url": "https://clipy.online"
+  },
+  "homepage": "https://github.com/clipy-recorder/clipy/tree/main/plugins/agent-recorder",
+  "repository": "https://github.com/clipy-recorder/clipy",
+  "license": "Apache-2.0",
+  "icon": "./.claude-plugin/icon.png",
+  "documentationUrl": "https://github.com/clipy-recorder/clipy/tree/main/plugins/agent-recorder#readme",
+  "privacyPolicyUrl": "https://clipy.online/privacy",
+  "termsOfServiceUrl": "https://clipy.online/terms",
+  "supportUrl": "https://clipy.online/support",
+  "keywords": ["screen-recording", "agent", "proof", "video", "linux", "t3os", "arec"]
+}

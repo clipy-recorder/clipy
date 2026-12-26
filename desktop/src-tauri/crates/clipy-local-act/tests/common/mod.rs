@@ -166,7 +166,8 @@ fn tool_call(dir: &Path, tool: &str, args: &Value, snapshot: &mut u32) -> Option
                     std::fs::write(turn.join("action.json"), args.to_string()).unwrap();
                 }
             }
-            ok(json!({"effect": "confirmed"}))
+            let effect = state["effect"][tool].as_str();
+            ok(json!({"effect": effect.unwrap_or("confirmed")}))
         }
         "launch_app" => ok(json!({"pid": 77})),
         _ => {

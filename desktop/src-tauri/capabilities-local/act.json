@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "act",
-  "description": "Do and Guide: the companion, the marks on screen, the card and the typed box only listen for their state",
-  "windows": ["act-companion", "act-marks", "act-card", "act-box"],
+  "description": "Do and Guide: the companion, the marks on screen, the card, the typed box and the saved task only listen for their state",
+  "windows": ["act-companion", "act-marks", "act-card", "act-box", "act-task"],
   "permissions": ["core:event:default"]
 }

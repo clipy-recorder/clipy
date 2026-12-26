@@ -73,7 +73,7 @@ import { useSignInFailure } from "../lib/useSignInFailure";
 const STEPS: StepId[] = onboardingSteps(hostPlatform, LOCAL_EDITION);
 
 /** Talk keys with a name in `shortcuts.talk.keys`; F-keys print as themselves. */
-const NAMED_TALK_KEYS = ["option", "right_option", "control", "right_control", "fn", "right_shift"] as const;
+const NAMED_TALK_KEYS = ["option", "right_option", "control", "right_control", "fn", "right_shift", "right_command"] as const;
 type NamedTalkKey = (typeof NAMED_TALK_KEYS)[number];
 /** Keys Windows names in words (`shortcuts.talk.keysWindows`). */
 const WINDOWS_TALK_KEYS = ["control", "right_control", "right_shift"] as const;
@@ -119,11 +119,11 @@ function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T | undefined>
 const isGranted = (status: PermissionStatus | undefined) => status === "granted" || status === "notNeeded";
 
 function firstStepFor(
-  auth: AuthStateDto,
+  accountReady: boolean,
   permissions: DesktopPermissionsDto | null,
   screenBlocked: boolean,
 ): StepId {
-  if (!auth.signed_in) return "welcome";
+  if (!accountReady) return "welcome";
   if (isLinux) return "session";
   if (!isMacOS) return "media";
   if (!permissions) return "screen";
@@ -160,7 +160,14 @@ function navigate(state: Nav, action: NavAction): Nav {
   };
 }
 
-export default function Onboarding() {
+interface OnboardingProps {
+  /** Chose "Use without an account" and has not signed in since. */
+  guest?: boolean;
+  /** Set where using Clipy without an account is offered (`guestModeAvailable`). */
+  onUseWithoutAccount?: () => void;
+}
+
+export default function Onboarding({ guest = false, onUseWithoutAccount }: OnboardingProps) {
   const t = useDesktopT();
   // The checks below are memoised once; they read the current words here.
   const tRef = useRef(t);
@@ -383,9 +390,9 @@ export default function Onboarding() {
   const permissionsKnown = checked || checkError !== null;
   useEffect(() => {
     if (step !== null || !auth || !permissionsKnown) return;
-    const first = firstStepFor(auth, permissions, screenStale || screenPending);
+    const first = firstStepFor(auth.signed_in || guest, permissions, screenStale || screenPending);
     dispatch({ type: "go", to: first });
-  }, [auth, permissions, permissionsKnown, screenStale, screenPending, step]);
+  }, [auth, guest, permissions, permissionsKnown, screenStale, screenPending, step]);
 
   const goTo = useCallback((to: StepId) => dispatch({ type: "go", to }), []);
   const next = useCallback(() => dispatch({ type: "next" }), []);
@@ -415,7 +422,7 @@ export default function Onboarding() {
       <Sidebar
         current={stepIndex}
         furthest={furthest}
-        satisfied={(id) => stepSatisfied(id, auth, permissions, screenStale || screenPending)}
+        satisfied={(id) => stepSatisfied(id, signedIn || guest, permissions, screenStale || screenPending)}
         onSelect={(i) => goTo(STEPS[i])}
       />
       <section className="relative flex min-w-0 flex-1 flex-col">
@@ -431,7 +438,21 @@ export default function Onboarding() {
             className={`flex min-h-0 flex-1 flex-col px-10 pb-7 pt-10 ${direction === "back" ? "animate-slide-back" : "animate-slide-in"}`}
           >
             {step === "welcome" && <WelcomeStep onNext={next} />}
-            {!LOCAL_EDITION && step === "signin" && <SignInStep auth={auth} onBack={back} onNext={next} />}
+            {!LOCAL_EDITION && step === "signin" && (
+              <SignInStep
+                auth={auth}
+                onBack={back}
+                onNext={next}
+                onUseWithoutAccount={
+                  onUseWithoutAccount
+                    ? () => {
+                        onUseWithoutAccount();
+                        next();
+                      }
+                    : undefined
+                }
+              />
+            )}
             {(step === "screen" || step === "accessibility") && (
               <MacPermissionStep
                 permission={step === "screen" ? "screen" : "accessibility"}
@@ -464,6 +485,7 @@ export default function Onboarding() {
             {step === "done" && (
               <DoneStep
                 auth={auth}
+                guest={guest}
                 permissions={permissions}
                 screenStale={screenStale}
                 verify={verify}
@@ -483,13 +505,13 @@ export default function Onboarding() {
 /** Whether a step's requirement is met right now, independent of visits. */
 function stepSatisfied(
   id: StepId,
-  auth: AuthStateDto | null,
+  accountReady: boolean,
   permissions: DesktopPermissionsDto | null,
   screenStale: boolean,
 ): boolean {
   switch (id) {
     case "signin":
-      return Boolean(auth?.signed_in);
+      return accountReady;
     case "screen":
       return isGranted(permissions?.screenRecording) && !screenStale;
     case "accessibility":
@@ -734,7 +756,17 @@ function WelcomeStep({ onNext }: { onNext: () => void }) {
   );
 }
 
-function SignInStep({ auth, onBack, onNext }: { auth: AuthStateDto | null; onBack: () => void; onNext: () => void }) {
+function SignInStep({
+  auth,
+  onBack,
+  onNext,
+  onUseWithoutAccount,
+}: {
+  auth: AuthStateDto | null;
+  onBack: () => void;
+  onNext: () => void;
+  onUseWithoutAccount?: () => void;
+}) {
   const t = useDesktopT();
   const rich = useTranslations("desktop");
   const [waiting, setWaiting] = useState(false);
@@ -763,6 +795,9 @@ function SignInStep({ auth, onBack, onNext }: { auth: AuthStateDto | null; onBac
       footer={
         <>
           <BackButton onClick={onBack} />
+          {onUseWithoutAccount && !signedIn && (
+            <SecondaryButton onClick={onUseWithoutAccount}>{t("onboarding.signIn.withoutAccount")}</SecondaryButton>
+          )}
           {signedIn ? (
             <PrimaryButton onClick={onNext} autoFocus>
               {t("onboarding.continue")}
@@ -801,6 +836,12 @@ function SignInStep({ auth, onBack, onNext }: { auth: AuthStateDto | null; onBac
         </p>
       )}
       <PasteSignInLink waiting={waiting && !signedIn} attempts={attempts} />
+      {onUseWithoutAccount && !signedIn && (
+        <p className="mt-3">
+          <span className="font-medium text-ink-text">{t("onboarding.signIn.withoutAccount")}:</span>{" "}
+          {t("onboarding.signIn.withoutAccountHint", { device: deviceName })}
+        </p>
+      )}
     </StepLayout>
   );
 }
@@ -1737,6 +1778,7 @@ function FindStep({ onBack, onNext }: { onBack: () => void; onNext: () => void }
 
 function DoneStep({
   auth,
+  guest,
   permissions,
   screenStale,
   verify,
@@ -1744,6 +1786,7 @@ function DoneStep({
   onFix,
 }: {
   auth: AuthStateDto | null;
+  guest: boolean;
   permissions: DesktopPermissionsDto | null;
   screenStale: boolean;
   verify: () => Promise<boolean>;
@@ -1793,13 +1836,14 @@ function DoneStep({
       .catch(() => setLoginItem("unavailable"));
   }, []);
 
-  const signedIn = LOCAL_EDITION || Boolean(auth?.signed_in);
+  const signedIn = Boolean(auth?.signed_in);
+  const accountReady = LOCAL_EDITION || signedIn || guest;
   // Only the Mac has screen and click grants. Linux has nothing to grant at
   // all, so it never waits on the permission read either.
   const screenReady = !isMacOS || (isGranted(permissions?.screenRecording) && !screenStale);
   const clicksReady = !isMacOS || isGranted(permissions?.accessibility);
   const permissionsReady = isLinux || (permissions?.ready ?? false);
-  const ready = rechecked && screenConfirmed && signedIn && screenReady && clicksReady && permissionsReady;
+  const ready = rechecked && screenConfirmed && accountReady && screenReady && clicksReady && permissionsReady;
 
   const rows: Array<{ id: string; label: string; ok: boolean; optional?: boolean; fix: StepId; detail?: string }> = [
     { id: "signedIn", label: t("onboarding.done.rows.signedIn"), ok: signedIn, fix: "signin", detail: auth?.user?.email },
@@ -1830,8 +1874,8 @@ function DoneStep({
           },
         ]),
   ];
-  // No account in the local edition: drop the "Signed in" row.
-  if (LOCAL_EDITION) rows.shift();
+  // No account in the local edition, or none wanted: drop the "Signed in" row.
+  if (accountReady && !signedIn) rows.shift();
 
   // Missing rows decide the heading straight away; the re-check can only
   // turn "ready" into "almost there", never the other way round.

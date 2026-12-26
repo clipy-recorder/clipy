@@ -32,6 +32,8 @@ struct Fixture {
     kind_order: Vec<RiskKind>,
     words: serde_json::Map<String, serde_json::Value>,
     words_plain: serde_json::Map<String, serde_json::Value>,
+    dialog_words: serde_json::Map<String, serde_json::Value>,
+    dialog_words_plain: serde_json::Map<String, serde_json::Value>,
     modes: Vec<ModeCase>,
     cases: Vec<Case>,
 }
@@ -44,6 +46,7 @@ fn fixture() -> Fixture {
 fn every_pattern_compiles() {
     prepare();
     assert_eq!(WORD_PATTERNS.len(), 8);
+    assert_eq!(DIALOG_PATTERNS.len(), 2);
 }
 
 #[test]
@@ -78,6 +81,8 @@ fn the_word_lists_are_the_shared_ones() {
     for (ours, shared) in [
         (words::WORDS, &f.words),
         (words::WORDS_PLAIN, &f.words_plain),
+        (words::DIALOG_WORDS, &f.dialog_words),
+        (words::DIALOG_WORDS_PLAIN, &f.dialog_words_plain),
     ] {
         assert_eq!(ours.len(), shared.len());
         for (kind, list) in ours {
@@ -103,6 +108,27 @@ fn every_word_asks_as_the_name_of_a_button() {
             let got = classify(&click, Some(&target));
             assert_eq!(got.risk, Risk::Confirm, "{word}");
             assert!(rank(got.kind.unwrap()) <= rank(*kind), "{word}: {got:?}");
+        }
+    }
+}
+
+#[test]
+fn every_word_asks_in_a_dialog() {
+    let lists = words::WORDS.iter().chain(words::WORDS_PLAIN);
+    let dialog = words::DIALOG_WORDS.iter().chain(words::DIALOG_WORDS_PLAIN);
+    for word in lists.chain(dialog).flat_map(|(_, list)| *list) {
+        for (name, risk) in [("OK", Risk::Confirm), ("Cancel", Risk::None)] {
+            let target = Target {
+                app: Some("Example".into()),
+                role: Some("button".into()),
+                name: Some(name.into()),
+                dialog: Some(format!("Example: {word}?")),
+                ..Target::default()
+            };
+            let click = Action::Click {
+                button: Default::default(),
+            };
+            assert_eq!(classify(&click, Some(&target)).risk, risk, "{word} {name}");
         }
     }
 }

@@ -42,6 +42,7 @@ import ActCompanion from "./routes/ActCompanion";
 import ActMarks from "./routes/ActMarks";
 import ActCard from "./routes/ActCard";
 import ActBox from "./routes/ActBox";
+import ActTask from "./routes/ActTask";
 import { LOCAL_EDITION } from "./lib/edition";
 import {
   cachedDesktopConfig,
@@ -236,7 +237,12 @@ function AppRoutes() {
 
     onAuthStateChanged((next) => {
       receivedAuthEvent = true;
-      if (active) setState(next);
+      if (!active) return;
+      setState(next);
+      // Also sent when another window chooses "Use without an account"
+      // (`set_guest_mode`): the setup window does, and this one then opens
+      // Home. Nothing else saves that choice while signed out.
+      if (!next.signed_in && readGuestChoice()) setLocalGuestState(true);
     })
       .then((fn) => {
         unlisten = fn;
@@ -289,7 +295,10 @@ function AppRoutes() {
   if (hash === "#act-marks") return <ActMarks />;
   if (hash === "#act-card") return <ActCard />;
   if (hash === "#act-box") return <ActBox />;
-  if (hash === "#onboarding") return <Onboarding />;
+  if (hash === "#act-task") return <ActTask />;
+  if (hash === "#onboarding") {
+    return <Onboarding guest={guestMode && localGuest} onUseWithoutAccount={guestMode ? () => setLocalGuest(true) : undefined} />;
+  }
   if (hash.startsWith("#whats-new")) return <WhatsNew />;
   if (hash.startsWith("#settings")) return <SettingsWindow />;
   if (hash === "#notes") return <Notes />;

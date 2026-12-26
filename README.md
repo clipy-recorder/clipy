@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-	<a href="#give-your-ai-agent-eyes-in-30-seconds">Quick start</a>
+	<a href="#set-up-everything-with-one-command">Quick start</a>
 	 |
 	<a href="https://clipy.online/docs/clipy-local">Clipy Local docs</a>
 	 |
@@ -21,6 +21,36 @@
 	 |
 	<a href="https://clipy.online">Website</a>
 </p>
+
+## Set up everything with one command
+
+```bash
+npx -y @clipy/cli@latest setup
+```
+
+Then show your AI agent how it's done: record your screen, talk it through,
+press Enter, and Claude Code opens with the recording and gets to work. No
+account needed.
+
+> **Show and tell.** Rename one invoice while you say *"this is how I name
+> these, do the rest of the folder the same way."* Claude reads what you said,
+> what you clicked and a screenshot of each step, then does the rest.
+
+It says what it will install, waits for your Enter, and sets up the Clipy app,
+the `clipy` command, ffmpeg, on-device speech, and the agents it finds on your
+computer: `/record`, `/watch` and a Record button in Claude Code, and the Clipy
+skill in Codex, Cursor, Windsurf and OpenCode. Run it again any time, and take
+it all out with `npx -y @clipy/cli@latest setup --undo`.
+[What it does on each system](#what-setup-does).
+
+Want less than everything?
+
+| Command | What it installs | Account |
+| --- | --- | --- |
+| `npx -y @clipy/cli@latest setup` | Everything above, the Clipy app included | Not needed |
+| `npx -y @clipy/cli@latest setup --no-app` | Everything but the app | Not needed |
+| `npx -y @clipy/cli@latest setup claude` | Claude Code's connection to your Clipy account: plugins, skill and MCP server. Also `codex`, `cursor`, `windsurf`, `opencode` | Signs you in |
+| `npm i -g @clipy/cli` | The `clipy` command only | Not needed to [record locally](#record-locally) |
 
 <p align="center">
 	<a href="https://www.npmjs.com/package/@clipy/cli"><img src="https://img.shields.io/npm/v/@clipy/cli?label=%40clipy%2Fcli" alt="npm"></a>
@@ -56,6 +86,7 @@
 
 | You want to | You need | Go to |
 | --- | --- | --- |
+| Get all of it at once | Node.js 18.17 or newer | [Set up everything](#set-up-everything-with-one-command) |
 | Let your AI agent watch a video or your screen | Claude Code, Codex, Cursor or any agent that reads files | [Give your AI agent eyes](#give-your-ai-agent-eyes-in-30-seconds) |
 | Record on your own machine from the command line | Node.js 18.17 or newer and ffmpeg | [Record locally](#record-locally) |
 | Build the desktop app | Rust, Node.js 20.19 or newer and pnpm | [Build the desktop app](#build-the-desktop-app) |
@@ -67,7 +98,9 @@ and a team library: 7-day free trial, no card needed.
 
 ## Table of contents
 
+- [Set up everything with one command](#set-up-everything-with-one-command)
 - [Start here](#start-here)
+- [What setup does](#what-setup-does)
 - [Give your AI agent eyes in 30 seconds](#give-your-ai-agent-eyes-in-30-seconds)
 - [How it works](#how-it-works)
 - [What Clipy is](#what-clipy-is)
@@ -90,6 +123,36 @@ and a team library: 7-day free trial, no card needed.
 - [FAQ](#faq)
 - [Contribute](#contribute)
 - [License](#license)
+
+## What setup does
+
+`npx -y @clipy/cli@latest setup` needs Node.js 18.17 or newer. It lists every
+step before it starts, leaves alone what you already have, and carries on when
+one step can't be done on your computer.
+
+| | macOS 13 or newer | Windows 10 or newer | Linux |
+| --- | --- | --- | --- |
+| Clipy app | In Applications | For your user, no administrator needed | The AppImage, on an x86_64 desktop |
+| `clipy` command | With npm | With npm | With npm |
+| ffmpeg, if missing | With Homebrew, if you have it | With winget, which asks you to accept its terms | With apt, dnf or pacman, which asks for your password |
+| On-device speech | About 139 MB | About 139 MB | About 139 MB |
+| Your coding agents | Plugins or skill | Plugins or skill | Plugins or skill |
+| First recording | Through the Clipy app | Through the Clipy app | With the CLI, on X11 |
+
+- **The app** is the released build. Setup checks Clipy's signature on the
+  download before it runs any of it, and on a Mac Apple's signature too. Setup
+  shows its version and size first, and `--no-app` leaves it out.
+- **Your clicks:** the app opens its own short setup. Sign in, or choose
+  **Use without an account** to keep every recording on your computer. macOS
+  then asks you to allow Screen Recording, Accessibility and Microphone.
+- **An agent can run it for you:** ask Claude Code, Codex or Cursor to run
+  `npx -y @clipy/cli@latest setup --yes`.
+- **Undo:** `npx -y @clipy/cli@latest setup --undo` removes what setup
+  installed and nothing that was there before. Your recordings stay.
+- **Share links and your library:** `npx -y @clipy/cli@latest setup claude`
+  signs you in and connects Claude Code to your Clipy account.
+
+Prefer to do it step by step? Every part is below.
 
 ## Give your AI agent eyes in 30 seconds
 
@@ -130,11 +193,23 @@ work. No prompt to write, no screenshots to paste.
 The button records through **Clipy Local**, the desktop app in this
 repository ([build it](#build-the-desktop-app), no account needed), or
 through the [Clipy app](https://clipy.online/download) for Mac and Windows,
-where `npx @clipy/cli@latest setup claude` sets everything up in one line.
+which [one command](#set-up-everything-with-one-command) installs with the rest.
 Details in [plugins/clipy-record](plugins/clipy-record/README.md) and
 [plugins/record](plugins/record/README.md).
 
 <a href="https://clipy.online/video/jq4rktjwisp4"><img src=".github/assets/claude-setup-video.jpg" alt="Play the 90-second film: set up Clipy for Claude Code, then show Claude your screen with /record or the Record with Clipy button"></a>
+
+### Let your agent show you what it did
+
+```text
+/plugin install agent-recorder@clipy   # Linux, made for t3os
+```
+
+An agent that works on its own screen records it and hands you a short video:
+the waiting cut out, a caption for each step. No account, and nothing leaves
+that computer. It works with Codex too, and is made for
+[t3os](https://github.com/pingdotgg/t3os), where each agent has a private
+screen. Set-up in [plugins/agent-recorder](plugins/agent-recorder/README.md).
 
 ### Codex, Cursor and any other agent
 
@@ -494,6 +569,7 @@ see how `planMoments` is called.
 | `packages/transcribe` | Turns speech into timestamped segments: downloadable on-device models, or your own key for OpenAI, Groq, Deepgram, AssemblyAI, ElevenLabs, Gemini, Rev.ai or Speechmatics. |
 | `plugins/watch` | The Claude Code plugin that lets an agent watch any video. |
 | `plugins/record` | The Claude Code plugin that records your screen through the Clipy app (Mac, Windows) or Clipy Local (also Linux) so you can show an agent what you mean. |
+| `plugins/agent-recorder` | The Claude Code plugin and Codex skill that lets an agent on Linux record its own screen and hand you a short video. Made for t3os. |
 | `plugins/clipy-record` | The Record with Clipy button above the prompt in Claude Code. |
 | `plugins/gemini-watch` | The Gemini CLI extension with the same `/watch` command, generated from the Claude watch skill. |
 
@@ -506,6 +582,7 @@ running on your machine with Ollama or LM Studio.
 | Choice | What leaves your machine |
 |---|---|
 | No model provider and on-device transcription | Nothing from your recordings. |
+| Running `clipy setup` | Requests for the downloads it lists: the app from Clipy, the CLI and speech engine from npm, the plugins and speech model from GitHub, and ffmpeg from your package manager. They carry no recording and no account; like any web request, they show your IP address. |
 | Opening the Clipy Local app | One request to clipy.online for the offer card on the home screen, in the app's language. It carries no recording, account, cookie or device ID; like any web request, it shows your IP address. |
 | Ollama or LM Studio | Nothing: the model runs on your machine. |
 | A model provider (OpenRouter, OpenAI, Gemini, Groq or a custom URL) | The transcript text, the labels of what you clicked, and a bounded sample of pointer and key events go to that provider, under its terms. Video and screenshots do not. With OpenRouter, requests also name the app (`HTTP-Referer: https://clipy.online`, `X-Title: Clipy`), as OpenRouter asks apps to. |
@@ -522,8 +599,8 @@ screenshot of each. Attach it in ChatGPT, Claude or Gemini, or hand it to any ag
 agents get one-line setups below.
 
 **Is there a screen recorder for Claude Code?**
-Yes. `npx @clipy/cli@latest setup claude` adds a **Record with Clipy** button above the Claude Code prompt and
-a `/record` command. Record your screen and talk, press stop, and Claude reads the transcript, the key moments
+Yes. `npx -y @clipy/cli@latest setup` installs Clipy and adds a **Record with Clipy** button above the Claude Code
+prompt and a `/record` command. Record your screen and talk, press stop, and Claude reads the transcript, the key moments
 and a screenshot of each. Details in [plugins/clipy-record](plugins/clipy-record/README.md).
 
 **Can Claude watch videos?**

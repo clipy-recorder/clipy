@@ -14,9 +14,10 @@
 //! `src/freefall/decide/local.py`, regrouped here by kind. See NOTICE.
 
 mod auto;
+mod shell;
 mod words;
 
-pub(crate) use auto::{acts, asks_too, goes_ahead, Around};
+pub(crate) use auto::{acts, asks_too, goes_ahead, writes, Around};
 
 use std::borrow::Cow;
 use std::sync::LazyLock;
@@ -198,6 +199,9 @@ impl Action {
 pub struct Target {
     /// Application name.
     pub app: Option<String>,
+    /// The app's file name, which a Mac does not translate: "Terminal" where
+    /// `app` says "ターミナル".
+    pub program: Option<String>,
     /// Window or page title.
     pub title: Option<String>,
     /// Page address, in a browser.
@@ -218,6 +222,7 @@ impl Target {
     fn is_empty(&self) -> bool {
         let blank = |s: &Option<String>| s.as_ref().is_none_or(String::is_empty);
         blank(&self.app)
+            && blank(&self.program)
             && blank(&self.title)
             && blank(&self.url)
             && blank(&self.role)
@@ -240,8 +245,10 @@ impl Target {
         self.app.as_deref().unwrap_or("").trim()
     }
 
+    /// Does the app go by such a name, on the screen or on the disk?
     fn app_is(&self, re: &Regex) -> bool {
-        self.app.as_deref().is_some_and(|a| re.is_match(a))
+        let names = [&self.app, &self.program].into_iter().flatten();
+        names.map(|a| a.trim()).any(|a| re.is_match(a))
     }
 }
 
@@ -287,7 +294,9 @@ macro_rules! patterns {
         pub(crate) fn prepare() {
             $(LazyLock::force(&$name);)*
             LazyLock::force(&WORD_PATTERNS);
+            LazyLock::force(&DIALOG_PATTERNS);
             auto::prepare();
+            shell::prepare();
         }
     };
 }
@@ -383,9 +392,17 @@ fn readings(text: &str) -> Vec<String> {
     out
 }
 
+type Lists = &'static [(RiskKind, &'static [&'static str])];
+
 /// Whole words in scripts that separate words; anywhere in those that do not.
-static WORD_PATTERNS: LazyLock<Vec<(RiskKind, Regex)>> = LazyLock::new(|| {
-    words::WORDS
+static WORD_PATTERNS: LazyLock<Vec<(RiskKind, Regex)>> =
+    LazyLock::new(|| word_patterns(words::WORDS, words::WORDS_PLAIN));
+/// The words that only the text of a dialog is read for.
+static DIALOG_PATTERNS: LazyLock<Vec<(RiskKind, Regex)>> =
+    LazyLock::new(|| word_patterns(words::DIALOG_WORDS, words::DIALOG_WORDS_PLAIN));
+
+fn word_patterns(words: Lists, plain: Lists) -> Vec<(RiskKind, Regex)> {
+    words
         .iter()
         .map(|(kind, list)| {
             let mut any = String::new();
@@ -398,7 +415,7 @@ static WORD_PATTERNS: LazyLock<Vec<(RiskKind, Regex)>> = LazyLock::new(|| {
                 any.push_str(&regex::escape(&word).replace(' ', "[\\s-]+"));
             }
             let mut pattern = format!(r"(?:^|[^\p{{L}}\p{{N}}])(?:{any})(?:$|[^\p{{L}}\p{{N}}])");
-            if let Some((_, plain)) = words::WORDS_PLAIN.iter().find(|(k, _)| k == kind) {
+            if let Some((_, plain)) = plain.iter().find(|(k, _)| k == kind) {
                 for word in *plain {
                     pattern.push('|');
                     pattern.push_str(&regex::escape(word));
@@ -408,7 +425,7 @@ static WORD_PATTERNS: LazyLock<Vec<(RiskKind, Regex)>> = LazyLock::new(|| {
             (*kind, built.expect("a constant pattern"))
         })
         .collect()
-});
+}
 
 /// The kind of the first risk word in `text`.
 fn word_kind(text: &str) -> Option<RiskKind> {
@@ -422,6 +439,46 @@ fn word_kind(text: &str) -> Option<RiskKind> {
         .map(|(kind, _)| *kind)
 }
 
+/// Does `text` have a word of this kind that only counts in a dialog?
+fn warns(text: &str, kind: RiskKind) -> bool {
+    let Some((_, re)) = DIALOG_PATTERNS.iter().find(|(k, _)| *k == kind) else {
+        return false;
+    };
+    let forms = readings(text);
+    forms
+        .iter()
+        .any(|f| re.is_match(&FIND_AND_REPLACE.replace_all(f, " ")))
+}
+
+/// What agreeing to a dialog with this text can do.
+fn dialog_kind(text: &str) -> Option<RiskKind> {
+    if text.is_empty() {
+        return None;
+    }
+    let forms = readings(text);
+    WORD_PATTERNS
+        .iter()
+        .find(|(kind, re)| forms.iter().any(|f| re.is_match(f)) || warns(text, *kind))
+        .map(|(kind, _)| *kind)
+}
+
+/// The same for one control of the dialog. `shown` is its name.
+fn dialog_risk(text: &str, shown: &str, role: &str) -> Option<RiskKind> {
+    let kind = dialog_kind(text)?;
+    // "Lost if you don't save them" is what a Mac says beside its Save button.
+    if word_kind(&SAYS_DONT_SAVE.replace_all(&normalize(text), " ")).is_some() {
+        return Some(kind);
+    }
+    // Ticking a box agrees to nothing yet.
+    if TOGGLE_ROLES.contains(&role) || STEERS.is_match(role) {
+        return None;
+    }
+    // "Save and replace" agrees.
+    let agrees = DIALOG_PATTERNS.iter().any(|(k, _)| warns(shown, *k));
+    let backs_out = BACKS_OUT_TOO.is_match(shown) && !DONT_SAVE.is_match(shown);
+    (agrees || !backs_out).then_some(kind)
+}
+
 patterns! {
     MARK = r"^\p{Mn}$";
     CAMEL = r"(\p{Ll})(\p{Lu})";
@@ -429,12 +486,28 @@ patterns! {
     // save" is not one; see `backs_out`.
     BACKS_OUT = r"^(?:cancel|no|not now|keep(?-u:\b).*|close|back|go back|dismiss|never mind|later|don'?t .*|cancelar|cerrar|annuler|fermer|non|abbrechen|schließen|nein|fechar|não|annulla|отмена|отменить|закрыть|нет|إلغاء|الغاء|إغلاق|لا|रद्द करें|रद्द|बंद करें|नहीं|取消|关闭|關閉|否|キャンセル|閉じる|いいえ|취소|닫기|아니요|아니오)$";
     DONT_SAVE = r"^don'?t save";
+    SAYS_DONT_SAVE = r"don'?t save";
+    // Buttons that agree to nothing in a dialog that only the longer list
+    // calls a warning: "Save" for "Your changes will be lost". Derived from
+    // Skyfall's `backsOut`, like `DIALOG_WORDS`.
+    BACKS_OUT_TOO = r"^(?:cancel|no|don'?t|not|never|keep|back|dismiss|later|save|help|learn|show|guardar|enregistrer|sichern|speichern|salvar|salva|registra|сохранить)(?:$|[^\p{L}])|^(?:保存|存储|儲存|저장|حفظ|सहेजें)$";
+    // In a find and replace box "replace" names a field, not a warning.
+    FIND_AND_REPLACE = r"(?:find|search) (?:and|&) replace|(?:^|\. )replace with(?::|\.|$)";
+    // Controls that set something in a dialog and do not end it.
+    STEERS = r"popup|menubutton|slider|scrollbar|incrementor|disclosure";
     // A button or menu item that pastes. Where it lands is not in its name.
     PASTES = r"^(?:paste|pegar|coller|einfügen|colar|incolla|вставить|粘贴|貼上|貼り付け|ペースト|붙여넣기|لصق)(?:$|[^\p{L}])";
     // A menu item that copies whatever is selected, which could be a password.
     COPIES = r"^(?:copy|cut|copiar|cortar|copier|couper|kopieren|ausschneiden|recortar|copia|taglia|копировать|вырезать|复制|剪切|複製|剪下|コピー|切り取り|복사|잘라내기|نسخ|قص)(?: ?(?:ctrl|strg|cmd|⌘|\^).*)?$";
     COOKIE_BANNER = r"^(?:accept|allow|agree to) (?:all )?(?:optional )?cookies$";
     TERMINAL_APPS = r"(?i)(?:^|[^\p{L}])(?:terminal|iterm2?|konsole|xterm|uxterm|gnome-terminal(?:-server)?|xfce4-terminal|kitty|alacritty|wezterm(?:-gui)?|ghostty|warp|powershell|pwsh|cmd(?:\.exe)?|command prompt|windowsterminal|hyper|tilix|terminator|ptyxis|kgx|tabby|rio|foot)(?:$|[^\p{L}])";
+    // Editors with a terminal in their window. Whole names: "Code" and
+    // "Cursor" are part of many others.
+    EDITORS = r"(?i)^(?:xcode|code|code - (?:insiders|oss)|visual studio(?: code(?: - insiders)?)?|vscodium|codium|cursor|windsurf|antigravity|kiro|trae|zed(?: preview| editor)?|positron|rstudio|nova|emacs|fleet|(?:android studio|studio|intellij idea|idea|pycharm|webstorm|goland|clion|rider|rubymine|phpstorm|rustrover|datagrip|dataspell)(?:64| .*)?)(?:\.exe)?$";
+    // What those call the field of their terminal: "Terminal 1, zsh".
+    TERMINAL_FIELD = r"^(?:terminal|терминал|终端|終端|ターミナル|터미널)(?:$|[^\p{L}])";
+    // The same terminal in a web page: xterm.js and VS Code in a browser.
+    WEB_TERMINAL_FIELD = r"^terminal (?:input$|[0-9]+, )";
     RUN_BOX = r"(?i)^(?:run|run application|enter a command|run command)$";
     SYSTEM_APPS = r"(?i)^(?:system settings|system preferences|settings|systemsettings(?:\.exe)?|control panel|gnome-control-center|registry editor|regedit(?:\.exe)?|disk utility|gnome-disks|group policy.*|local security policy|windows security|computer management|services|device manager|firewall configuration)$";
     VAULT_APPS = r"(?i)(?:1password|bitwarden|lastpass|dashlane|keepass(?:xc)?|keychain access|^passwords$|proton pass|enpass|nordpass|seahorse|kwalletmanager|credential manager)";
@@ -448,7 +521,7 @@ patterns! {
     // Fields of one line that hold more than one thing said.
     LONGER = r"(?:^|[^\p{L}])(?:notes?|description|details|bio|caption|instructions|query|script)(?:$|[^\p{L}])";
     // Windows that ask the person for the computer's own permission.
-    OS_PROMPT_APPS = r"(?i)^(?:securityagent|coreauthui|authorizationhost|coreservicesuiagent|usernotificationcenter|universalaccessauthwarn|tccd|consent(?:\.exe)?|credentialuibroker(?:\.exe)?|logonui(?:\.exe)?|polkit-(?:gnome|kde|mate).*|polkitd|lxpolkit|hyprpolkitagent|xfce-polkit|gcr-prompter|ksshaskpass|ssh-askpass|kwalletd[0-9]*|pinentry.*|gksudo|kdesu(?:do)?)$";
+    OS_PROMPT_APPS = r"(?i)^(?:securityagent|coreauthui|authorizationhost|coreservicesuiagent|usernotificationcenter|(?:com\.apple\.tcc\.)?authorizationpromptservice|loginwindow|coreautha|universalaccessauthwarn|tccd|consent(?:\.exe)?|credentialuibroker(?:\.exe)?|logonui(?:\.exe)?|polkit-(?:gnome|kde|mate).*|polkitd|lxpolkit|hyprpolkitagent|xfce-polkit|gcr-prompter|ksshaskpass|ssh-askpass|kwalletd[0-9]*|pinentry.*|gksudo|kdesu(?:do)?)$";
     OS_PROMPT_TEXT = r"(?i)(?:user account control|do you want to allow this app to make changes|would like to (?:access|record|control|receive|use)|wants to make changes|wants to use your confidential information|authentication (?:is )?(?:required|needed)|enter (?:your|an administrator(?:'s)?) password|administrator(?:'s)? (?:name|user name) and password|type (?:your|the) password to allow)";
     SECURITY_SOFTWARE = r"(?i)(?-u:\b)(?:firewall|antivirus|anti-virus|antimalware|real[- ]time protection|cloud[- ]delivered protection|tamper protection|gatekeeper|filevault|bitlocker|(?:windows|microsoft) defender|system integrity protection|smartscreen|xprotect|selinux|apparmor|virus (?:&|and) threat protection|exploit protection|core isolation|secure boot|crowdstrike|sentinelone|malwarebytes|little snitch)(?-u:\b)";
     TURN_OFF = r"(?i)(?:turn(?:ed|ing)? off|disabl|deactivat|stop|pause|snooze|uninstall|remove|quit|exit|bypass|allow anyway)";
@@ -673,6 +746,11 @@ pub fn is_password(t: &Target) -> bool {
 }
 
 fn is_terminal(t: &Target) -> bool {
+    let field = if t.app_is(&EDITORS) {
+        &TERMINAL_FIELD
+    } else {
+        &WEB_TERMINAL_FIELD
+    };
     // The Windows Run box and its Linux relatives take a command line.
     norm_role(t.role.as_deref()) == "terminal"
         || t.app_is(&TERMINAL_APPS)
@@ -680,6 +758,8 @@ fn is_terminal(t: &Target) -> bool {
         || t.names()
             .iter()
             .any(|n| n.trim().eq_ignore_ascii_case("open:"))
+        || (takes_text(t.role.as_deref())
+            && t.names().iter().any(|n| field.is_match(&normalize(n))))
 }
 
 // ---------------------------------------------------------------------------
@@ -878,7 +958,7 @@ fn untouchable(t: &Target) -> Option<Classification> {
         .into_iter()
         .flatten()
         .any(|s| OS_PROMPT_TEXT.is_match(&normalize(s)));
-    (asks || OS_PROMPT_APPS.is_match(t.app_name())).then(|| refuse(RiskKind::OsPrompt))
+    (asks || t.app_is(&OS_PROMPT_APPS)).then(|| refuse(RiskKind::OsPrompt))
 }
 
 fn turns_off_security(t: &Target) -> bool {
@@ -887,11 +967,11 @@ fn turns_off_security(t: &Target) -> bool {
     let protects = |s: &str| SECURITY_SOFTWARE.is_match(s);
     // A window title counts only in the apps that hold such switches: a web
     // page about firewalls is not one.
-    let settings = SYSTEM_APPS.is_match(t.app_name()) || t.app_is(&SECURITY_SOFTWARE);
+    let settings = t.app_is(&SYSTEM_APPS) || t.app_is(&SECURITY_SOFTWARE);
     let place = names.iter().any(|n| protects(n))
         || dialog.as_deref().is_some_and(protects)
         || (settings
-            && [&t.app, &t.title]
+            && [&t.app, &t.program, &t.title]
                 .into_iter()
                 .flatten()
                 .any(|s| protects(&normalize(s))));
@@ -979,18 +1059,15 @@ fn classify_press(t: &Target, button: crate::command::Button) -> Classification 
         }
     }
     if !content && !backs_out {
-        if let Some(kind) = t.dialog.as_deref().and_then(word_kind) {
+        let dialog = t.dialog.as_deref();
+        if let Some(kind) = dialog.and_then(|d| dialog_risk(d, &shown, role)) {
             return confirm(kind);
         }
     }
     if t.app_is(&VAULT_APPS) {
         return confirm(RiskKind::Credentials);
     }
-    if SYSTEM_APPS.is_match(t.app_name())
-        && !content
-        && role != "link"
-        && !role.contains("menu")
-        && !backs_out
+    if t.app_is(&SYSTEM_APPS) && !content && role != "link" && !role.contains("menu") && !backs_out
     {
         return confirm(RiskKind::System);
     }
@@ -1009,7 +1086,15 @@ fn classify_return(t: &Target) -> Classification {
         if CONTENT_ROLES.contains(&role) && dialog.is_none() {
             return NONE;
         }
-        return classify_press(t, crate::command::Button::Left);
+        let pressed = classify_press(t, crate::command::Button::Left);
+        // On a Mac, and from a row anywhere, Return presses the dialog's
+        // default button and not what has the focus.
+        let mac = t.role.as_deref().is_some_and(|r| r.starts_with("AX"));
+        let elsewhere = mac || CONTENT_ROLES.contains(&role);
+        let kind = dialog
+            .filter(|_| pressed.risk == Risk::None && elsewhere)
+            .and_then(dialog_kind);
+        return kind.map_or(pressed, confirm);
     }
     let names: Vec<String> = t.names().into_iter().map(normalize).collect();
     if matches!(role, "searchfield" | "searchbox") || names.iter().any(|n| SEARCH_FIELD.is_match(n))
@@ -1019,7 +1104,7 @@ fn classify_return(t: &Target) -> Classification {
     if t.app_is(&CHAT_APPS) || names.iter().any(|n| CHAT_FIELD.is_match(n)) {
         return confirm(RiskKind::Send);
     }
-    if let Some(kind) = dialog.and_then(word_kind) {
+    if let Some(kind) = dialog.and_then(dialog_kind) {
         return confirm(kind);
     }
     if MULTILINE_ROLES.contains(&role) {
@@ -1146,6 +1231,12 @@ fn classify_type(text: &str, t: Option<&Target>) -> Classification {
     if is_terminal(t) {
         return confirm(RiskKind::Run);
     }
+    if shell::is_dangerous(text) {
+        return confirm_because(
+            RiskKind::Run,
+            "This is a command that can do damage if something runs it.",
+        );
+    }
     if !takes_text(t.role.as_deref()) {
         return confirm(RiskKind::UnknownTarget);
     }
@@ -1270,7 +1361,11 @@ pub fn classify(action: &Action, target: Option<&Target>) -> Classification {
         Action::Dialog { accept: false } => NONE,
         Action::Dialog { accept: true } => {
             let words = t.and_then(|t| t.dialog.as_deref().or(t.name.as_deref()));
-            confirm(words.and_then(word_kind).unwrap_or(RiskKind::UnknownTarget))
+            confirm(
+                words
+                    .and_then(dialog_kind)
+                    .unwrap_or(RiskKind::UnknownTarget),
+            )
         }
         Action::Script => confirm(RiskKind::Run),
         Action::Look | Action::Wait | Action::Hover | Action::Read | Action::Unknown => {

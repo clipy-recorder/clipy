@@ -17,7 +17,7 @@ use tokio::task::JoinHandle;
 
 use super::http::anthropic_message;
 use super::session::{Session, Trouble};
-use super::{Message, PlanError, Reply, Role, Sink};
+use super::{at, Message, PlanError, Reply, Role, Short, Sink};
 use crate::config::find_program;
 use crate::picture::to_send;
 
@@ -337,6 +337,61 @@ pub(super) fn start(program: &Path, args: &[String], dir: &Path) -> std::io::Res
     Ok(Running { child, stdin })
 }
 
+/// What versions without `api_error` begin their message with.
+const CLAUDE_LIMITS: &[&str] = &[
+    "You've hit your ",
+    "You're out of extra usage",
+    "You're out of usage credits",
+    "Claude AI usage limit reached",
+    "5-hour limit reached",
+    "Weekly limit reached",
+    "Credit balance is too low",
+];
+
+/// `result` is an error of its own. A model's words are never in one.
+fn claude_short(
+    result: &Value,
+    error: &str,
+    limit: Option<Option<std::time::SystemTime>>,
+) -> Option<Short> {
+    let words = result["result"].as_str().unwrap_or("");
+    let refused = error == "rate_limit" || result["api_error_status"] == 429;
+    let used_up = result["api_error"] == "usage_limit_reached"
+        || error == "billing_error"
+        || CLAUDE_LIMITS.iter().any(|l| words.starts_with(l));
+    match limit {
+        Some(until) if refused || used_up => Some(Short::Limit(until)),
+        _ if used_up => Some(Short::Limit(None)),
+        _ => refused.then_some(Short::Busy),
+    }
+}
+
+/// `exec` only has a sentence. These are the ones of a plan, a workspace or a
+/// key that is used up.
+const CODEX_LIMITS: &[&str] = &[
+    "You've hit your usage limit",
+    "You've reached your spend limit",
+    "You hit your spend cap",
+    "Your workspace is out of credits",
+    "Your API key has reached its spend limit",
+    "Your API project has reached its spend limit",
+    "Your API organization has reached its spend limit",
+    "Quota exceeded.",
+    "To use Codex with your ChatGPT plan, upgrade",
+];
+
+fn codex_short(event: &Value) -> Option<Short> {
+    let words = event["error"]["message"].as_str();
+    let words = words
+        .or(event["message"].as_str())?
+        .replace('\u{2019}', "'");
+    if CODEX_LIMITS.iter().any(|l| words.starts_with(l)) {
+        return Some(Short::Limit(None));
+    }
+    let busy = words.starts_with("exceeded retry limit, last status: 429");
+    busy.then_some(Short::Busy)
+}
+
 async fn claude(mut running: Running, line: String, sink: Sink) -> Result<(), PlanError> {
     let gone = || failed(Tool::Claude);
     let mut stdin = running.stdin.take().ok_or_else(gone)?;
@@ -346,11 +401,24 @@ async fn claude(mut running: Running, line: String, sink: Sink) -> Result<(), Pl
     drop(stdin);
     let mut lines = BufReader::new(out).lines();
     let mut said = false;
+    // The plan's limit when it was refused, and the kind of the error.
+    let (mut limit, mut error) = (None, String::new());
     while let Ok(Some(line)) = lines.next_line().await {
         let Ok(event) = serde_json::from_str::<Value>(&line) else {
             continue;
         };
         match event["type"].as_str() {
+            Some("system") if event["usage_limit"].is_object() => {
+                // It would wait for hours until the limit is over.
+                sink.short(Some(Short::Limit(at(&event["usage_limit"]["resets_at"]))));
+                return Err(gone());
+            }
+            // No error yet: it can go on with usage that is paid for extra.
+            Some("rate_limit_event") => {
+                let info = &event["rate_limit_info"];
+                limit = (info["status"] == "rejected").then(|| at(&info["resetsAt"]));
+            }
+            Some("assistant") => error = event["error"].as_str().unwrap_or("").to_string(),
             Some("system") if event["subtype"] == "init" => {
                 let none = |list: &Value| list.as_array().is_some_and(Vec::is_empty);
                 if !none(&event["tools"]) || !none(&event["mcp_servers"]) {
@@ -382,6 +450,7 @@ async fn claude(mut running: Running, line: String, sink: Sink) -> Result<(), Pl
             }
             Some("result") => {
                 if event["is_error"].as_bool() != Some(false) {
+                    sink.short(claude_short(&event, &error, limit));
                     return Err(gone());
                 }
                 if !said {
@@ -573,7 +642,10 @@ impl Codex {
                     sink.whole(&answer.ok_or_else(gone)?);
                     return Ok(());
                 }
-                Some("turn.failed" | "error") => return Err(gone()),
+                Some("turn.failed" | "error") => {
+                    sink.short(codex_short(&event));
+                    return Err(gone());
+                }
                 Some(kind) if kind.starts_with("item.") => {
                     let item = &event["item"];
                     match item["type"].as_str() {
@@ -658,6 +730,124 @@ echo '{"type":"result","is_error":false,"result":"press #1"}'"#,
         let mut cli = Cli::claude(Some(&path), None, String::new()).unwrap();
         let error = collect(cli.ask(ask())).await.unwrap_err();
         assert!(error.0.contains("its own tools"));
+    }
+
+    async fn short(reply: &mut Reply) -> Option<Short> {
+        while let Some(piece) = reply.next().await {
+            if let Err(why) = piece {
+                assert!(why.0.contains("did not answer"), "{why}");
+                return reply.short();
+            }
+        }
+        panic!("it answered");
+    }
+
+    #[tokio::test]
+    async fn claude_at_its_limit_says_until_when() {
+        let until = |s: u64| Some(Short::Limit(at(&json!(s))));
+        let rejected = r#"{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","resetsAt":1798266347}}"#;
+        let warning = r#"{"type":"rate_limit_event","rate_limit_info":{"status":"allowed_warning","resetsAt":1798266347}}"#;
+        let result = |more: &str| format!(r#"{{"type":"result","is_error":true,{more}}}"#);
+        let assistant = |error: &str| format!(r#"{{"type":"assistant","error":"{error}"}}"#);
+        for (lines, wanted) in [
+            // As 2.1.358 says it.
+            (
+                vec![
+                    rejected.to_string(),
+                    assistant("rate_limit"),
+                    result(
+                        r#""api_error_status":429,"api_error":"usage_limit_reached","result":"You'"'"'ve hit your 5-hour limit""#,
+                    ),
+                ],
+                until(1798266347),
+            ),
+            (
+                vec![
+                    r#"{"type":"system","subtype":"api_retry","usage_limit":{"resets_at":5}}"#
+                        .into(),
+                ],
+                until(5),
+            ),
+            (
+                vec![
+                    assistant("billing_error"),
+                    result(r#""result":"Credit balance is too low""#),
+                ],
+                Some(Short::Limit(None)),
+            ),
+            // Older versions only have words.
+            (
+                vec![result(
+                    r#""result":"Claude AI usage limit reached|1798266347""#,
+                )],
+                Some(Short::Limit(None)),
+            ),
+            // Too many at once, with the plan far from used up.
+            (
+                vec![
+                    warning.into(),
+                    assistant("rate_limit"),
+                    result(r#""api_error_status":429,"result":"API Error""#),
+                ],
+                Some(Short::Busy),
+            ),
+            // Paid extra usage went on, and something else went wrong.
+            (
+                vec![
+                    rejected.into(),
+                    assistant("server_error"),
+                    result(r#""api_error_status":500,"result":"API Error""#),
+                ],
+                None,
+            ),
+            (
+                vec![
+                    assistant("authentication_failed"),
+                    result(r#""api_error_status":401,"result":"Please run /login""#),
+                ],
+                None,
+            ),
+        ] {
+            let lines: String = lines.iter().map(|l| format!("echo '{l}'\n")).collect();
+            let (_dir, path) = tool(&format!("read -r line\n{INIT}\n{lines}"));
+            let mut cli = Cli::claude(Some(&path), None, String::new()).unwrap();
+            assert_eq!(short(&mut cli.ask(ask())).await, wanted, "{lines}");
+        }
+    }
+
+    #[tokio::test]
+    async fn codex_exec_at_its_limit() {
+        let limit = Some(Short::Limit(None));
+        for (words, wanted) in [
+            (
+                "You\u{2019}ve hit your usage limit. Try again later.",
+                limit,
+            ),
+            (
+                "Quota exceeded. Check your plan and billing details.",
+                limit,
+            ),
+            (
+                "Your workspace is out of credits. Add credits to continue.",
+                limit,
+            ),
+            (
+                "exceeded retry limit, last status: 429 Too Many Requests",
+                Some(Short::Busy),
+            ),
+            ("unexpected status 401 Unauthorized", None),
+            ("The task says: You've hit your usage limit", None),
+        ] {
+            for event in [
+                json!({"type": "error", "message": words}),
+                json!({"type": "turn.failed", "error": {"message": words}}),
+            ] {
+                let event = event.to_string().replace('\'', "'\"'\"'");
+                let (_dir, path) = tool(&format!("{CODEX}\necho '{event}'"));
+                let mut cli = Cli::codex(Some(&path), None, String::new()).unwrap();
+                assert_eq!(short(&mut cli.ask(ask())).await, wanted, "{words}");
+            }
+        }
     }
 
     const CODEX: &str = r##"if [ "$1" = features ]; then

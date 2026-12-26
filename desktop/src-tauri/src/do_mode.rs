@@ -6,11 +6,19 @@
 //! The microphone is closed while a task runs. The key loop in `talk.rs`
 //! drives this; the capture threads feed [`Ear`].
 
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
+
+use clipy_local_act::Ending;
+use parking_lot::Mutex;
 
 /// A pause this long ends a task. People stop for less between words.
 const END_PAUSE: usize = RATE * 7 / 10;
+/// After "open the" people look for the word.
+const OPEN_PAUSE: usize = RATE * 16 / 10;
+/// A pause shorter than this is none: what was thought about the words before
+/// it no longer holds.
+const GOES_ON: usize = RATE * 2 / 10;
 /// Without a word for this long, Do mode is over.
 const NOBODY_TALKS: Duration = Duration::from_secs(15);
 /// When no pause can be made out, a task starts after this long.
@@ -22,6 +30,8 @@ const LOOK_EVERY: usize = RATE / 10;
 const LOOK_BACK: usize = RATE * 20;
 
 static ON: AtomicBool = AtomicBool::new(false);
+/// Off only while the key is held to say something to the task that runs.
+static LENT: AtomicBool = AtomicBool::new(false);
 /// A task was handed over and has not ended.
 static BUSY: AtomicBool = AtomicBool::new(false);
 /// Do mode was just turned on: its first take has not begun.
@@ -33,6 +43,12 @@ static DROPPED: AtomicBool = AtomicBool::new(false);
 /// The take that is starting is for a task.
 static FOR_A_TASK: AtomicBool = AtomicBool::new(false);
 static HEARD: AtomicU8 = AtomicU8::new(NOTHING);
+/// The pause that ends the task, in samples, by how its words end so far.
+static PAUSE: AtomicUsize = AtomicUsize::new(END_PAUSE);
+/// When the last word of the take was said, for the timings of its run.
+static LAST_WORD: Mutex<Option<Instant>> = parking_lot::const_mutex(None);
+/// This take follows a task that got done, so nothing was asked.
+static AFTER_DONE: AtomicBool = AtomicBool::new(false);
 
 const NOTHING: u8 = 0;
 const TALKING: u8 = 1;
@@ -45,15 +61,26 @@ pub(crate) fn on() -> bool {
 pub(crate) fn turn_on() {
     if !ON.swap(true, Ordering::SeqCst) {
         FIRST.store(true, Ordering::SeqCst);
+        AFTER_DONE.store(false, Ordering::SeqCst);
         EMPTY.store(0, Ordering::SeqCst);
         tracing::info!("Do mode on");
     }
 }
 
 pub(crate) fn off() {
+    LENT.store(false, Ordering::SeqCst);
     if ON.swap(false, Ordering::SeqCst) {
         tracing::info!("Do mode off");
     }
+}
+
+/// The key is held during a task, to say something to it. A held key ends its
+/// take itself, so Do mode is off for that, and on again after the task.
+pub(crate) fn lend() {
+    // It can be lent already: a task can be told more than one thing.
+    let on = on() || LENT.load(Ordering::SeqCst);
+    off();
+    LENT.store(on, Ordering::SeqCst);
 }
 
 /// Esc while the words become text: they are not done, and Do mode is over.
@@ -84,8 +111,11 @@ pub(crate) fn heard_no_words() {
 
 /// It is over. Anything but done is for the person to read first.
 pub(crate) fn task_over(done: bool) {
+    AFTER_DONE.store(done, Ordering::SeqCst);
     if !done {
         off();
+    } else if LENT.swap(false, Ordering::SeqCst) {
+        ON.store(true, Ordering::SeqCst);
     }
     BUSY.store(false, Ordering::SeqCst);
 }
@@ -100,8 +130,35 @@ pub(crate) fn may_listen() -> bool {
 pub(crate) fn take_begins(for_a_task: bool) -> bool {
     FOR_A_TASK.store(for_a_task, Ordering::SeqCst);
     HEARD.store(NOTHING, Ordering::SeqCst);
+    PAUSE.store(END_PAUSE, Ordering::SeqCst);
+    *LAST_WORD.lock() = None;
     DROPPED.store(false, Ordering::SeqCst);
     !for_a_task || !on() || FIRST.swap(false, Ordering::SeqCst)
+}
+
+/// This take listens by itself after a task that got done.
+pub(crate) fn after_a_done_task() -> bool {
+    on() && AFTER_DONE.load(Ordering::SeqCst)
+}
+
+/// The words so far, at a short pause that still lasts: they say how long it
+/// has to be to end the task.
+pub(crate) fn words_end(ending: Ending) {
+    PAUSE.store(pause_after(ending), Ordering::SeqCst);
+}
+
+fn pause_after(ending: Ending) -> usize {
+    match ending {
+        // The words are here, and that took a pause.
+        Ending::Whole => GOES_ON,
+        Ending::Open => OPEN_PAUSE,
+        Ending::Unsure => END_PAUSE,
+    }
+}
+
+/// When the last word of the take was said, as far as is known.
+pub(crate) fn last_word() -> Option<Instant> {
+    *LAST_WORD.lock()
 }
 
 /// Nothing was said in this take so far.
@@ -138,25 +195,42 @@ pub(crate) struct Ear {
 }
 
 impl Ear {
-    /// Called with the whole take so far, 16 kHz mono; cheap between looks.
-    pub(crate) fn offer(&mut self, pcm: &[f32]) {
+    /// Called with the whole take so far, 16 kHz mono, which is `behind_ms`
+    /// behind the microphone; cheap between looks.
+    pub(crate) fn offer(&mut self, pcm: &[f32], behind_ms: u64) {
+        crate::act::pointing::audio(pcm.len() as u64 * 1000 / u64::from(crate::dictation::PCM_RATE) + behind_ms);
         if pcm.len() < self.looked + LOOK_EVERY || !FOR_A_TASK.load(Ordering::SeqCst) {
             return;
         }
         self.looked = pcm.len();
         let before = HEARD.load(Ordering::SeqCst);
-        let now = judge(before, &pcm[pcm.len().saturating_sub(LOOK_BACK)..]);
+        let recent = &pcm[pcm.len().saturating_sub(LOOK_BACK)..];
+        let quiet = quiet(recent);
+        if let Some(quiet) = quiet {
+            let ago = Duration::from_millis(quiet as u64 * 1000 / RATE as u64 + behind_ms);
+            *LAST_WORD.lock() = Instant::now().checked_sub(ago);
+        }
+        if quiet.is_some_and(|quiet| quiet < GOES_ON) {
+            PAUSE.store(END_PAUSE, Ordering::SeqCst);
+        }
+        let now = judge(before, quiet, PAUSE.load(Ordering::SeqCst));
         if now != before {
             HEARD.store(now, Ordering::SeqCst);
         }
     }
 }
 
-fn judge(before: u8, recent: &[f32]) -> u8 {
-    match crate::dictation::speech_end(recent) {
+/// How long nobody has talked, in samples.
+fn quiet(recent: &[f32]) -> Option<usize> {
+    crate::dictation::speech_end(recent).map(|end| recent.len() - end)
+}
+
+/// `quiet`: how long nobody has talked. `pause`: how long that has to be.
+fn judge(before: u8, quiet: Option<usize>, pause: usize) -> u8 {
+    match quiet {
         // Speech from before what is looked at, or a room too loud to tell.
         None => before,
-        Some(end) if recent.len() - end >= END_PAUSE => PAUSED,
+        Some(quiet) if quiet >= pause => PAUSED,
         Some(_) => TALKING,
     }
 }
@@ -183,7 +257,8 @@ mod tests {
         (LOOK_EVERY..=pcm.len())
             .step_by(LOOK_EVERY)
             .map(|end| {
-                heard = judge(heard, &pcm[end.saturating_sub(LOOK_BACK)..end]);
+                let recent = &pcm[end.saturating_sub(LOOK_BACK)..end];
+                heard = judge(heard, quiet(recent), END_PAUSE);
                 heard
             })
             .collect()
@@ -198,6 +273,23 @@ mod tests {
             assert!((1000..=1300).contains(&first(TALKING).unwrap()), "{room} {heard:?}");
             assert!((3700..=4000).contains(&first(PAUSED).unwrap()), "{room} {heard:?}");
         }
+    }
+
+    /// How the words end decides how long the pause has to be.
+    #[test]
+    fn a_whole_command_ends_sooner_and_an_open_one_later() {
+        let said = audio(&[(1.0, 0.0), (0.8, 0.5), (1.8, 0.0)], 0.0);
+        let ended = |ending| {
+            let ends = (LOOK_EVERY..=said.len()).step_by(LOOK_EVERY).find(|&end| {
+                // The words come 0.4 s after the last one was said.
+                let pause = if end < RATE * 22 / 10 { END_PAUSE } else { pause_after(ending) };
+                judge(TALKING, quiet(&said[..end]), pause) == PAUSED
+            });
+            ends.unwrap() * 1000 / RATE
+        };
+        assert!((2200..=2300).contains(&ended(Ending::Whole)));
+        assert!((2400..=2700).contains(&ended(Ending::Unsure)));
+        assert!((3300..=3600).contains(&ended(Ending::Open)));
     }
 
     #[test]
@@ -266,5 +358,24 @@ mod tests {
         task_begins();
         task_over(false);
         assert!(!on() && !may_listen());
+        // Something was said to the task that runs. After it, it goes on.
+        turn_on();
+        task_begins();
+        lend();
+        lend();
+        assert!(!on());
+        task_over(true);
+        assert!(may_listen());
+        // Stopped, or not done: it does not.
+        for stopped in [true, false] {
+            turn_on();
+            task_begins();
+            lend();
+            if stopped {
+                off();
+            }
+            task_over(stopped);
+            assert!(!on());
+        }
     }
 }

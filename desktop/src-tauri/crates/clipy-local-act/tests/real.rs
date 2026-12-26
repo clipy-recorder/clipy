@@ -19,7 +19,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use clipy_local_act::{
-    driver, start, ActConfig, ActEvent, DriverConfig, Mode, Outcome, Shape, StepStatus, WindowRef,
+    driver, repeat, start, ActConfig, ActEvent, DriverConfig, Mode, Outcome, SavedTasks, Shape,
+    StepStatus, WindowRef,
 };
 use common::{collect, endpoint, openai, steps};
 use serde_json::Value;
@@ -255,6 +256,95 @@ async fn calculates() {
     assert!(video.is_some());
 }
 
+/// Two parts of one sentence and a correction, each said after the one before
+/// was done.
+#[tokio::test(flavor = "multi_thread")]
+async fn does_a_sentence_in_parts() {
+    if !on_a_display("does_a_sentence_in_parts") {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let app = App::start("gnome-calculator", &[], dir.path());
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    // Nobody can see that a press of a button worked, so the model looks.
+    let (url, prompts) = planner(&[
+        "done \"Seven.\"",
+        "press {button 9}",
+        "done \"Nine it is.\"",
+    ]);
+    let mut config = config(Mode::Background, &url, dir.path());
+    config.focus = app.window();
+    config.talking = true;
+    let (handle, mut events) = start("Press the button 7".into(), config);
+    let mut seen = Vec::new();
+    let mut presses = 0;
+    while let Some(event) = events.recv().await {
+        if matches!(
+            &event,
+            ActEvent::Step {
+                status: StepStatus::Done,
+                ..
+            }
+        ) {
+            presses += 1;
+            match presses {
+                1 => assert!(handle.goes_on("press the button 8")),
+                2 => {
+                    assert!(handle.instead("no, a nine"));
+                    handle.said_all();
+                }
+                _ => {}
+            }
+        }
+        seen.push(event);
+    }
+    assert_eq!(steps(&seen), ["press done", "press done", "press done"]);
+    let last = prompts.lock().unwrap().last().unwrap().clone();
+    assert!(said(&last).contains("789"), "{}", said(&last));
+}
+
+/// The same sum again from the saved steps, with nobody to ask.
+#[tokio::test(flavor = "multi_thread")]
+async fn repeats_a_saved_task() {
+    if !on_a_display("repeats_a_saved_task") {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let app = App::start("gnome-calculator", &[], dir.path());
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let (url, prompts) = planner(&[
+        "press {button 7}\npress {button ×}\npress {button 6}\npress {button =}",
+        "done \"42\"",
+    ]);
+    let mut c = config(Mode::Background, &url, dir.path());
+    c.focus = app.window();
+    let (handle, mut events) = start("What is 7 times 6?".into(), c);
+    let seen = collect(&handle, &mut events, None).await;
+    let draft = seen.iter().find_map(|e| match e {
+        ActEvent::Repeatable { draft, .. } => draft.clone(),
+        _ => None,
+    });
+    let tasks = SavedTasks::new(dir.path().join("tasks"));
+    let task = tasks.save(&draft.unwrap(), "The sum", vec![]).unwrap();
+    let asked = prompts.lock().unwrap().len();
+
+    // Which window it is, it finds out by itself.
+    let config = config(Mode::Background, &url, dir.path());
+    let (handle, mut events) = repeat(&task, vec![], config).unwrap();
+    let seen = collect(&handle, &mut events, None).await;
+    println!("{:#?}", steps(&seen));
+    show_times("repeated", &seen);
+    assert_eq!(steps(&seen), ["press done"; 4]);
+    assert!(matches!(
+        seen.last(),
+        Some(ActEvent::Finished {
+            outcome: Outcome::Done,
+            ..
+        })
+    ));
+    assert_eq!(prompts.lock().unwrap().len(), asked);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn writes_and_answers_a_dialog() {
     if !on_a_display("writes_and_answers_a_dialog") {
@@ -306,6 +396,51 @@ async fn writes_and_answers_a_dialog() {
             ..
         })
     ));
+}
+
+/// The run ends as soon as the last key is sent, and the driver with it.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_last_key_arrives_although_nobody_waits_for_it() {
+    if !on_a_display("the_last_key_arrives_although_nobody_waits_for_it") {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let _wm = App::start("openbox", &[], dir.path());
+    let file = dir.path().join("note.txt");
+    std::fs::write(&file, "first line\n").unwrap();
+    let app = App::start("mousepad", &[file.to_str().unwrap()], dir.path());
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let (url, prompts) = planner(&[]);
+    let holds = |wanted: &'static str| {
+        let file = file.clone();
+        async move {
+            let start = Instant::now();
+            while start.elapsed() < Duration::from_secs(3) {
+                if std::fs::read_to_string(&file).unwrap_or_default().trim() == wanted {
+                    return true;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            false
+        }
+    };
+    for (task, wanted) in [
+        ("Okay, select all, cut that and save it.", ""),
+        ("paste it here", ""),
+        ("save this, thanks", "first line"),
+        ("undo", "first line"),
+        ("save it", ""),
+    ] {
+        let mut c = config(Mode::Drive, &url, dir.path());
+        c.focus = app.window();
+        let begun = Instant::now();
+        let (handle, mut events) = start(task.into(), c);
+        let seen = collect(&handle, &mut events, Some(true)).await;
+        println!("{task}: {:?} {:?}", begun.elapsed(), steps(&seen));
+        assert!(steps(&seen).iter().all(|s| s == "key done"), "{task}");
+        assert!(holds(wanted).await, "{task}: {:?}", std::fs::read(&file));
+    }
+    assert!(prompts.lock().unwrap().is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -390,7 +525,8 @@ async fn the_driver_talks_to_nobody() {
     use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
     c.driver.path = Some(script);
-    let (handle, mut events) = start("Press the button 7".into(), c);
+    // Not "press the button 7", which needs no model.
+    let (handle, mut events) = start("Enter a seven".into(), c);
     let mut seen = Vec::new();
     while let Some(event) = events.recv().await {
         if matches!(

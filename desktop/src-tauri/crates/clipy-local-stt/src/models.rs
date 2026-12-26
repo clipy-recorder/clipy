@@ -166,6 +166,9 @@ pub struct LocalModel {
     pub version: &'static str,
     /// Total download size in bytes.
     pub size_bytes: u64,
+    /// A stopped or broken download stays and goes on from there. For a model
+    /// of gigabytes; the others start again.
+    pub resume: bool,
     pub files: &'static [ModelFile],
 }
 
@@ -178,6 +181,7 @@ static ENGLISH_FAST: LocalModel = LocalModel {
     attribution: "NVIDIA Parakeet TDT-CTC 110M (https://huggingface.co/nvidia/parakeet-tdt_ctc-110m), CC-BY-4.0, converted to ONNX int8 by the sherpa-onnx project",
     version: "parakeet-tdt-ctc-110m-en-int8-1",
     size_bytes: 104_337_827,
+    resume: false,
     files: &[ModelFile {
         url: "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-nemo-parakeet_tdt_ctc_110m-en-36000-int8.tar.bz2",
         sha256: "17f945007b52ccd8b7200ffc7c5652e9e8e961dfdf479cefcabd06cf5703630b",
@@ -211,6 +215,7 @@ static ENGLISH_WORDS: LocalModel = LocalModel {
     attribution: "NVIDIA Parakeet TDT-CTC 110M (https://huggingface.co/nvidia/parakeet-tdt_ctc-110m), CC-BY-4.0, transducer head converted to ONNX int8 by the sherpa-onnx project",
     version: "parakeet-tdt-transducer-110m-en-int8-1",
     size_bytes: 108_035_095,
+    resume: false,
     files: &[ModelFile {
         url: "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-nemo-parakeet_tdt_transducer_110m-en-36000-int8.tar.bz2",
         sha256: "f628312e9fdf8686374cb01a69425c41732529d540860311f16f37cbc32cfe9b",
@@ -251,6 +256,7 @@ static MULTILINGUAL: LocalModel = LocalModel {
     attribution: "OpenAI Whisper base (https://github.com/openai/whisper), MIT, converted to ONNX int8 by the sherpa-onnx project",
     version: "whisper-base-int8-1",
     size_bytes: 160_609_290,
+    resume: false,
     files: &[
         ModelFile {
             url: "https://huggingface.co/csukuangfj/sherpa-onnx-whisper-base/resolve/bb53ee204431c90d314c1cc08d28d23e5b7927cc/base-encoder.int8.onnx",
@@ -288,6 +294,7 @@ static WHISPER_SMALL: LocalModel = LocalModel {
     attribution: "OpenAI Whisper small (https://github.com/openai/whisper), MIT, converted to ggml q5_1 by the whisper.cpp project (https://huggingface.co/ggerganov/whisper.cpp)",
     version: "whisper-small-q5_1-1",
     size_bytes: 190_085_487,
+    resume: false,
     files: &[ModelFile {
         url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-small-q5_1.bin",
         sha256: "ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb",
@@ -310,6 +317,7 @@ static WHISPER_TURBO: LocalModel = LocalModel {
     attribution: "OpenAI Whisper large-v3-turbo (https://github.com/openai/whisper), MIT, converted to ggml q5_0 by the whisper.cpp project (https://huggingface.co/ggerganov/whisper.cpp)",
     version: "whisper-large-v3-turbo-q5_0-1",
     size_bytes: 574_041_195,
+    resume: false,
     files: &[ModelFile {
         url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-large-v3-turbo-q5_0.bin",
         sha256: "394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2",
@@ -335,6 +343,7 @@ static PARAKEET_EN: LocalModel = LocalModel {
     attribution: "NVIDIA Parakeet TDT 0.6B v2 (https://huggingface.co/nvidia/parakeet-tdt-0.6b-v2), CC-BY-4.0, converted to ONNX int8 by the sherpa-onnx project",
     version: "parakeet-tdt-0.6b-v2-int8-1",
     size_bytes: 482_440_461,
+    resume: false,
     files: &[ModelFile {
         url: "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8.tar.bz2",
         sha256: "6fc4426b54aa549a0019b8a75b8dea59164e71790a37ac56a045ad57f915f714",
@@ -413,7 +422,8 @@ pub fn model_status(model: LocalModelId, root: Option<&Path>) -> ModelStatus {
     spec_status(model.spec(), root)
 }
 
-pub(crate) fn spec_status(spec: &LocalModel, root: Option<&Path>) -> ModelStatus {
+/// [`model_status`] for any model, also one that is not a speech model.
+pub fn spec_status(spec: &LocalModel, root: Option<&Path>) -> ModelStatus {
     let root = root
         .map(Path::to_path_buf)
         .unwrap_or_else(default_model_dir);
@@ -433,6 +443,21 @@ pub(crate) fn spec_status(spec: &LocalModel, root: Option<&Path>) -> ModelStatus
         label: spec.label,
         size_bytes: spec.size_bytes,
     }
+}
+
+/// Where a download that goes on later keeps its files.
+fn kept_stage(spec: &LocalModel, root: &Path) -> PathBuf {
+    root.join(format!(".{}.partial", spec.id))
+}
+
+/// How much of a model a stopped download left (`LocalModel::resume`).
+pub fn partial_bytes(spec: &LocalModel, root: Option<&Path>) -> u64 {
+    let root = root
+        .map(Path::to_path_buf)
+        .unwrap_or_else(default_model_dir);
+    let stage = kept_stage(spec, &root);
+    let size = |f: &ModelFile| fs::metadata(stage.join(f.path)).map_or(0, |m| m.len());
+    spec.files.iter().map(size).sum()
 }
 
 /// Addresses to try before a file's own download address, by that address
@@ -490,7 +515,8 @@ pub fn download_model(
     download_spec(model.spec(), root, progress, cancel)
 }
 
-pub(crate) fn download_spec(
+/// [`download_model`] for any model, also one that is not a speech model.
+pub fn download_spec(
     spec: &LocalModel,
     root: Option<&Path>,
     progress: &mut dyn FnMut(f64),
@@ -510,12 +536,16 @@ pub(crate) fn download_spec(
         .unwrap_or_default();
     fs::create_dir_all(&root)?;
     remove_abandoned_stages(&root);
-    let stage = root.join(format!(
-        ".{}.partial-{}-{}",
-        spec.id,
-        std::process::id(),
-        random_hex()
-    ));
+    let stage = if spec.resume {
+        kept_stage(spec, &root)
+    } else {
+        root.join(format!(
+            ".{}.partial-{}-{}",
+            spec.id,
+            std::process::id(),
+            random_hex()
+        ))
+    };
     fs::create_dir_all(&stage)?;
 
     let result = (|| -> Result<()> {
@@ -530,34 +560,40 @@ pub(crate) fn download_spec(
             let dest = stage.join(f.path);
             let mut failure = None;
             for url in download_candidates(f.url) {
-                cancel.check()?;
-                let mut fetched = 0u64;
-                let result = download_verified(
-                    &client,
-                    &url,
-                    &dest,
-                    f.sha256,
-                    spec.label,
-                    f.bytes,
-                    cancel,
-                    &mut |n| {
-                        fetched += n;
-                        done += n;
-                        progress((done as f64 / total as f64 * share).min(share));
-                    },
-                );
-                match result {
-                    Ok(()) => {
+                let length = || fs::metadata(&dest).map_or(0, |m| m.len());
+                loop {
+                    cancel.check()?;
+                    let before = length();
+                    let mut fetched = 0u64;
+                    let result =
+                        download_verified(&client, &url, &dest, f, spec, cancel, &mut |n| {
+                            fetched += n;
+                            done += n;
+                            progress((done as f64 / total as f64 * share).min(share));
+                        });
+                    let Err(e) = result else {
                         failure = None;
                         break;
+                    };
+                    done -= fetched;
+                    let other_file =
+                        matches!(e, SttError::Checksum(_) | SttError::DownloadTooLarge { .. });
+                    let keep = spec.resume && !other_file;
+                    if matches!(e, SttError::Cancelled) {
+                        return Err(e);
                     }
-                    Err(SttError::Cancelled) => return Err(SttError::Cancelled),
-                    Err(e) => {
+                    if !keep {
                         // The next address starts the file again.
-                        done -= fetched;
                         let _ = fs::remove_file(&dest);
-                        failure = Some(e);
                     }
+                    failure = Some(e);
+                    // The connection dropped on the way: go on from there.
+                    if !keep || length() <= before {
+                        break;
+                    }
+                }
+                if failure.is_none() {
+                    break;
                 }
             }
             if let Some(e) = failure {
@@ -586,7 +622,9 @@ pub(crate) fn download_spec(
             Ok(status.dir)
         }
         Err(e) => {
-            let _ = fs::remove_dir_all(&stage);
+            if !spec.resume {
+                let _ = fs::remove_dir_all(&stage);
+            }
             if cancel.is_cancelled() {
                 Err(SttError::Cancelled)
             } else {
@@ -668,7 +706,8 @@ pub fn remove_model(model: LocalModelId, root: Option<&Path>) -> Result<()> {
     remove_spec(model.spec(), root)
 }
 
-pub(crate) fn remove_spec(spec: &LocalModel, root: Option<&Path>) -> Result<()> {
+/// [`remove_model`] for any model, and what a stopped download left.
+pub fn remove_spec(spec: &LocalModel, root: Option<&Path>) -> Result<()> {
     let dir = spec_status(spec, root).dir;
     let uses = uses();
     if let Some(current) = uses.get(&dir) {
@@ -691,6 +730,9 @@ pub(crate) fn remove_spec(spec: &LocalModel, root: Option<&Path>) -> Result<()> 
     };
     gone(fs::remove_file(dir.join(MARKER)))?;
     gone(fs::remove_dir_all(&dir))?;
+    if let Some(root) = dir.parent().filter(|_| spec.resume) {
+        gone(fs::remove_dir_all(kept_stage(spec, root)))?;
+    }
     drop(uses);
     Ok(())
 }
@@ -709,7 +751,8 @@ fn download_client() -> Result<reqwest::blocking::Client> {
 }
 
 enum Chunk {
-    Head(u16, Option<u64>),
+    /// The status, the length, and where in the file the answer begins.
+    Head(u16, Option<u64>, u64),
     Data(Vec<u8>),
     End,
     Failed(&'static str),
@@ -719,24 +762,65 @@ const POLL: Duration = Duration::from_millis(50);
 /// A download that receives nothing for this long is given up.
 const STALL_TIMEOUT: Duration = Duration::from_secs(60);
 
+/// What an earlier download left at `dest`, hashed, and its length. A file
+/// longer than expected is not one of ours.
+fn hash_kept(dest: &Path, max_bytes: u64, cancel: &CancelToken) -> Result<(Sha256, u64)> {
+    let mut hash = Sha256::new();
+    let Ok(mut file) = File::open(dest) else {
+        return Ok((hash, 0));
+    };
+    let mut buf = vec![0u8; 1024 * 1024];
+    let mut length = 0u64;
+    loop {
+        cancel.check()?;
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            return Ok((hash, length));
+        }
+        length += n as u64;
+        if length > max_bytes {
+            return Ok((Sha256::new(), 0));
+        }
+        hash.update(&buf[..n]);
+    }
+}
+
 /// Stream `url` to `dest`, hashing as it goes. A server that sends more than
-/// `max_bytes` (the file's expected size) is cut off at that size instead of
-/// filling the disk.
-#[allow(clippy::too_many_arguments)]
+/// the file's expected size is cut off at that size instead of filling the
+/// disk. With `LocalModel::resume` it asks only for what is missing.
 fn download_verified(
     client: &reqwest::blocking::Client,
     url: &str,
     dest: &Path,
-    sha256: &str,
-    label: &str,
-    max_bytes: u64,
+    file: &ModelFile,
+    spec: &LocalModel,
     cancel: &CancelToken,
     on_bytes: &mut dyn FnMut(u64),
 ) -> Result<()> {
+    let (label, max_bytes) = (spec.label, file.bytes);
+    let (mut hash, mut received) = if spec.resume {
+        hash_kept(dest, max_bytes, cancel)?
+    } else {
+        (Sha256::new(), 0)
+    };
+    let verify = |hash: Sha256| {
+        if hex(&hash.finalize()) == file.sha256.to_ascii_lowercase() {
+            Ok(())
+        } else {
+            Err(SttError::Checksum(label.to_string()))
+        }
+    };
+    if received == max_bytes && received > 0 {
+        on_bytes(received);
+        return verify(hash);
+    }
     // The request and every read run on a helper thread, so a cancel or a
     // stalled connection is noticed at once instead of after a blocked read.
     let (tx, rx) = mpsc::sync_channel::<Chunk>(8);
-    let req = client.get(url);
+    let mut req = client.get(url);
+    if received > 0 {
+        req = req.header("Range", format!("bytes={received}-"));
+    }
     thread::Builder::new()
         .name("clipy-model-download".into())
         .spawn(move || {
@@ -751,10 +835,15 @@ fn download_verified(
                     return;
                 }
             };
-            if tx
-                .send(Chunk::Head(res.status().as_u16(), res.content_length()))
-                .is_err()
-            {
+            // "bytes 100-199/200"
+            let from = res
+                .headers()
+                .get("content-range")
+                .and_then(|v| v.to_str().ok()?.strip_prefix("bytes ")?.split('-').next())
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(0);
+            let head = Chunk::Head(res.status().as_u16(), res.content_length(), from);
+            if tx.send(head).is_err() {
                 return;
             }
             let mut buf = vec![0u8; 64 * 1024];
@@ -800,13 +889,20 @@ fn download_verified(
         }
     };
     match next()? {
-        Chunk::Head(status, len) => {
+        Chunk::Head(status, len, from) => {
             if !(200..300).contains(&status) {
                 return Err(SttError::Download(format!(
                     "Could not download {label} (HTTP {status})"
                 )));
             }
-            if len.is_some_and(|n| n > max_bytes) {
+            if from != received {
+                // The whole file again.
+                (hash, received) = (Sha256::new(), 0);
+                if from != 0 {
+                    return Err(SttError::Download(format!("Could not download {label}")));
+                }
+            }
+            if len.is_some_and(|n| n > max_bytes - received) {
                 return Err(SttError::DownloadTooLarge {
                     what: label.to_string(),
                     max_bytes,
@@ -820,9 +916,12 @@ fn download_verified(
         }
         _ => return Err(SttError::Download(format!("Could not download {label}"))),
     }
-    let mut hash = Sha256::new();
-    let mut out = BufWriter::new(File::create(dest)?);
-    let mut received = 0u64;
+    let mut out = BufWriter::new(if received > 0 {
+        on_bytes(received);
+        File::options().append(true).open(dest)?
+    } else {
+        File::create(dest)?
+    });
     loop {
         let data = match next()? {
             Chunk::Data(d) => d,
@@ -847,10 +946,7 @@ fn download_verified(
     }
     out.flush()?;
     drop(out);
-    if hex(&hash.finalize()) != sha256.to_ascii_lowercase() {
-        return Err(SttError::Checksum(label.to_string()));
-    }
-    Ok(())
+    verify(hash)
 }
 
 /// A reader that stops with an error once the token is cancelled.
@@ -1018,8 +1114,124 @@ mod tests {
             attribution: "test",
             version: "test-1",
             size_bytes: bytes,
+            resume: false,
             files,
         }))
+    }
+
+    /// The same, as a model that goes on where a download stopped.
+    fn resuming_spec(url: String, body: &[u8]) -> &'static LocalModel {
+        let spec = plain_spec(url, body, body.len() as u64, None);
+        Box::leak(Box::new(LocalModel {
+            resume: true,
+            ..*spec
+        }))
+    }
+
+    /// Answers a `Range` request with that part.
+    fn part(req: &crate::test_server::Recorded, body: &[u8]) -> Reply {
+        let from = req
+            .header("range")
+            .and_then(|r| r.strip_prefix("bytes=")?.strip_suffix('-')?.parse().ok());
+        match from {
+            None => Reply::bytes(200, body.to_vec()),
+            Some(from) => Reply::bytes(206, body[from..].to_vec()).with_header(
+                "Content-Range",
+                &format!("bytes {from}-{}/{}", body.len() - 1, body.len()),
+            ),
+        }
+    }
+
+    #[test]
+    fn a_large_model_goes_on_where_its_download_stopped() {
+        let body: Vec<u8> = (0..400_000u32).flat_map(u32::to_le_bytes).collect();
+        let slow = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let server = TestServer::start({
+            let (body, slow) = (body.clone(), slow.clone());
+            move |req| match slow.load(std::sync::atomic::Ordering::SeqCst) {
+                true => Reply::slow(200, body.clone()),
+                false => part(req, &body),
+            }
+        });
+        let spec = resuming_spec(server.url("/w"), &body);
+        let root = tempfile::tempdir().unwrap();
+        let cancel = CancelToken::new();
+        let stopped = download_spec(
+            spec,
+            Some(root.path()),
+            &mut |p| {
+                if p > 0.1 {
+                    cancel.cancel()
+                }
+            },
+            &cancel,
+        );
+        assert!(matches!(stopped, Err(SttError::Cancelled)));
+        let kept = partial_bytes(spec, Some(root.path()));
+        assert!(kept > 0 && kept < body.len() as u64);
+        assert!(!spec_status(spec, Some(root.path())).installed);
+
+        slow.store(false, std::sync::atomic::Ordering::SeqCst);
+        let mut seen = Vec::new();
+        let dir = download_spec(
+            spec,
+            Some(root.path()),
+            &mut |p| seen.push(p),
+            &CancelToken::new(),
+        )
+        .unwrap();
+        assert_eq!(fs::read(dir.join("weights.bin")).unwrap(), body);
+        assert_eq!(
+            server.requests().last().unwrap().header("range"),
+            Some(format!("bytes={kept}-").as_str())
+        );
+        // From zero to what was there, and on.
+        assert!(seen[1] > 0.1, "{:?}", &seen[..2]);
+        assert_eq!(leftovers(root.path()), vec!["test-model".to_string()]);
+        assert_eq!(partial_bytes(spec, Some(root.path())), 0);
+    }
+
+    #[test]
+    fn what_was_kept_is_checked_and_thrown_away_when_it_is_wrong() {
+        let body = b"model weights".repeat(1000);
+        let server = TestServer::start({
+            let body = body.clone();
+            move |req| part(req, &body)
+        });
+        let spec = resuming_spec(server.url("/w"), &body);
+        let root = tempfile::tempdir().unwrap();
+        let stage = root.path().join(".test-model.partial");
+        fs::create_dir_all(&stage).unwrap();
+        fs::write(stage.join("weights.bin"), b"something else").unwrap();
+        let get = || download_spec(spec, Some(root.path()), &mut |_| {}, &CancelToken::new());
+        assert!(matches!(get(), Err(SttError::Checksum(_))));
+        assert_eq!(partial_bytes(spec, Some(root.path())), 0);
+        let dir = get().unwrap();
+        assert_eq!(fs::read(dir.join("weights.bin")).unwrap(), body);
+
+        // A server that sends the whole file again is fine too.
+        fs::remove_dir_all(&dir).unwrap();
+        let server = TestServer::start({
+            let body = body.clone();
+            move |_| Reply::bytes(200, body.clone())
+        });
+        let spec = resuming_spec(server.url("/w"), &body);
+        fs::create_dir_all(&stage).unwrap();
+        fs::write(stage.join("weights.bin"), &body[..100]).unwrap();
+        let get = || download_spec(spec, Some(root.path()), &mut |_| {}, &CancelToken::new());
+        assert_eq!(fs::read(get().unwrap().join("weights.bin")).unwrap(), body);
+    }
+
+    #[test]
+    fn removing_a_large_model_takes_a_stopped_download_too() {
+        let spec = resuming_spec("http://127.0.0.1:9/w".into(), b"abc");
+        let root = tempfile::tempdir().unwrap();
+        let stage = root.path().join(".test-model.partial");
+        fs::create_dir_all(&stage).unwrap();
+        fs::write(stage.join("weights.bin"), b"ab").unwrap();
+        assert_eq!(partial_bytes(spec, Some(root.path())), 2);
+        remove_spec(spec, Some(root.path())).unwrap();
+        assert!(leftovers(root.path()).is_empty());
     }
 
     fn leftovers(root: &Path) -> Vec<String> {
@@ -1405,6 +1617,7 @@ mod tests {
             attribution: "test",
             version: "a-1",
             size_bytes: archive.len() as u64,
+            resume: false,
             files,
         }))
     }

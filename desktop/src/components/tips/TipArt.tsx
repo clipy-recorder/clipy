@@ -3,8 +3,10 @@
  * (`tips.css`), no image files. Each picture names the user's real keys.
  */
 import { useEffect, useState, type CSSProperties, type ReactNode } from "react";
+import { isCombination } from "../../lib/hotkey";
 import type { DesktopT } from "../../lib/messages";
 import {
+  HELLO,
   POINTER_KEY,
   escLabel,
   hasKey,
@@ -442,6 +444,29 @@ function LearnArt({ t }: ArtProps) {
   );
 }
 
+function LanguagesArt({ tip }: ArtProps) {
+  return (
+    <div className="tip-stage" style={{ gap: 10 }}>
+      <span className="tip-chip">Hello</span>
+      <span className="tip-chip is-flash">{HELLO[tip.language ?? "hi"] ?? HELLO.hi}</span>
+    </div>
+  );
+}
+
+function DoKeyArt({ tip, t }: ArtProps) {
+  const key = tip.doKey ?? "off";
+  return (
+    <div className="tip-stage" style={{ gap: 14 }}>
+      {isCombination(key) ? (
+        <HotkeyCaps hotkey={key} platform={tip.platform} />
+      ) : (
+        <TalkKey keyName={key} platform={tip.platform} t={t} anim="tap" />
+      )}
+      <Wave />
+    </div>
+  );
+}
+
 function ClipboardArt({ tip, hotkeys, t }: ArtProps) {
   const caps = hotkeys.clipboard ? hotkeyCaps(hotkeys.clipboard, tip.platform) : [];
   return (
@@ -580,6 +605,12 @@ export function TipArt(props: ArtProps) {
       break;
     case "clipboardHistory":
       art = <ClipboardArt {...props} />;
+      break;
+    case "doLanguages":
+      art = <LanguagesArt {...props} />;
+      break;
+    case "doKey":
+      art = <DoKeyArt {...props} />;
       break;
     case "recordStart":
       art = <RecordStartArt {...props} />;

@@ -254,8 +254,7 @@ pub fn spawn<R: Runtime>(
 
 /// Total physical memory in bytes, as the OS reports it; `None` when it
 /// cannot be read. Also read by the low-end PC rule
-/// (`transcription_models::pc`).
-#[cfg_attr(target_os = "macos", allow(dead_code))]
+/// (`transcription_models::pc`) and by Do (`act::control_model`).
 pub(crate) fn total_memory_bytes() -> Option<u64> {
     platform::system_memory().0
 }

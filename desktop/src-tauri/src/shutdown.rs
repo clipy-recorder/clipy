@@ -243,13 +243,16 @@ const MODEL_RELEASE_BUDGET: Duration = Duration::from_secs(3);
 /// freed in time (it is still loading), the process ends without running
 /// those destructors; a restart keeps the normal exit, which is what starts
 /// the new process. Everything that has to be saved was saved before this.
+/// The model that picks controls for Do goes the same way.
 #[cfg(target_os = "macos")]
 pub fn release_speech_model() {
-    if crate::transcription_models::release_for_exit(MODEL_RELEASE_BUDGET) {
+    // Both are asked, also when the first one is busy.
+    let controls = crate::act::control_model::release_for_exit(MODEL_RELEASE_BUDGET);
+    if crate::transcription_models::release_for_exit(MODEL_RELEASE_BUDGET) && controls {
         return;
     }
     let restarting = RESTARTING.load(Ordering::SeqCst);
-    tracing::warn!(restarting, "the speech model was still busy at quit");
+    tracing::warn!(restarting, "a model was still busy at quit");
     if !restarting {
         // SAFETY: ends the process at once; nothing runs after it.
         unsafe { libc::_exit(0) }

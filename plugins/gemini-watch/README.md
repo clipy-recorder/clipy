@@ -31,7 +31,7 @@ extension name (`/gemini-watch.watch`).
 ## How it works
 
 The command runs the Clipy CLI (`@clipy/cli`). If you do not have it installed,
-it runs through `npx -y @clipy/cli@0.26.0`, so the only requirement is Node.js
+it runs through `npx -y @clipy/cli@0.28.0`, so the only requirement is Node.js
 18.17 or later. Each import turns the video into an AREC file — the transcript,
 the key moments and timestamps in plain Markdown — which Gemini reads to answer.
 

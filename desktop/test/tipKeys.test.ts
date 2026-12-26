@@ -45,6 +45,7 @@ describe("talk key labels", () => {
     expect(inlineKeyLabel("right_option", "mac", t)).toBe("⌥ Right Option");
     expect(inlineKeyLabel("control", "mac", t)).toBe("⌃ Control");
     expect(inlineKeyLabel("fn", "mac", t)).toBe("fn");
+    expect(inlineKeyLabel("Ctrl+Shift+KeyD", "mac", t)).toBe("⌃⇧D");
     expect(inlineKeyLabel("control", "windows", t)).toBe("Ctrl");
     expect(inlineKeyLabel("right_shift", "linux", t)).toBe("Right Shift");
   });
@@ -83,6 +84,8 @@ describe("copy variants", () => {
 
   it("follows switched-off shortcuts and keys", () => {
     expect(tipBodyKey(tip({ id: "dictateIntro", dictateKey: "off" }), ON)).toBe("dictateIntro.bodyOff");
+    expect(tipBodyKey(tip({ id: "doKey", doKey: "Ctrl+Shift+KeyD" }), ON)).toBe("doKey.body");
+    expect(tipBodyKey(tip({ id: "doKey", doKey: "off" }), ON)).toBe("doKey.bodyOff");
     expect(tipBodyKey(tip({ id: "clipboardHistory" }), { ...ON, clipboard: "" })).toBe("clipboardHistory.bodyNoShortcut");
     expect(tipBodyKey(tip({ id: "recordStart" }), { ...ON, pause: "" })).toBe("recordStart.bodyNoPause");
     expect(tipBodyKey(tip({ id: "recordDone", action: "openLibrary" }), ON)).toBe("recordDone.body");

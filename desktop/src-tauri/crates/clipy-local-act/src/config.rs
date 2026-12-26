@@ -1,8 +1,13 @@
 //! What a run needs to know before it starts.
 
+use crate::event::Outcome;
+use crate::guide::Guide;
 use crate::pick::Picker;
+use crate::pointed::Pointed;
+use crate::saved::SavedStep;
+use crate::teach::Taught;
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use clipy_local_moments::ProviderConfig;
 use serde::{Deserialize, Serialize};
@@ -121,6 +126,8 @@ pub struct Limits {
     pub confirm_timeout: Duration,
     /// How long one answer from the model may take.
     pub plan_timeout: Duration,
+    /// How long a step of a saved task waits for its window and its control.
+    pub find_timeout: Duration,
 }
 
 impl Default for Limits {
@@ -130,6 +137,7 @@ impl Default for Limits {
             max_duration: Duration::from_secs(10 * 60),
             confirm_timeout: Duration::from_secs(60),
             plan_timeout: Duration::from_secs(120),
+            find_timeout: Duration::from_secs(10),
         }
     }
 }
@@ -138,6 +146,9 @@ impl Default for Limits {
 pub struct ActConfig {
     pub mode: Mode,
     pub planner: PlannerConfig,
+    /// Goes on with the run when `planner` has reached its usage limit, and
+    /// only then. None: the run ends there.
+    pub backup: Option<Backup>,
     pub driver: DriverConfig,
     pub limits: Limits,
     /// Runs are written to `<runs_dir>/<runId>/`. See [`default_runs_dir`].
@@ -168,6 +179,47 @@ pub struct ActConfig {
     pub programs: Option<PathBuf>,
     /// A small model on this computer for tasks that are one press.
     pub picker: Option<Picker>,
+    /// The person is still speaking, and `task` is only its first part. The
+    /// run does it, waits for more (`ActHandle::goes_on`, `instead`) and ends
+    /// after `ActHandle::said_all`. Until then it asks nothing and does
+    /// nothing it would have to ask about.
+    pub talking: bool,
+    /// What the person asked for just before, the oldest first, so that the
+    /// task can go on from it: "make the second one red".
+    pub before: Vec<Before>,
+    /// What the person pointed at while they said the task.
+    pub pointed: Vec<Pointed>,
+    /// When the last word of the task was said. None: it was not spoken.
+    /// Only for the run's timings.
+    pub said_at: Option<Instant>,
+    /// What the person taught (`teach`): what their words mean.
+    pub taught: Vec<Taught>,
+    /// The steps of a saved task, done instead of asking a model. Set by
+    /// [`crate::repeat`].
+    pub(crate) repeat: Option<Vec<SavedStep>>,
+    /// Guide: the recording or tutorial whose steps it shows.
+    pub guide: Option<Guide>,
+}
+
+/// The model for when the first one is used up. It is sent all of the task
+/// that the first one was, so the person has to have agreed to that.
+#[derive(Clone, Debug)]
+pub struct Backup {
+    pub planner: PlannerConfig,
+    /// In place of `ActConfig::before`: what it may know of earlier tasks.
+    pub before: Vec<Before>,
+}
+
+/// A run that is over, for the one that goes on from it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Before {
+    /// The person's own words.
+    pub task: String,
+    /// None: it failed.
+    pub outcome: Option<Outcome>,
+    pub summary: String,
+    /// The labels of its steps.
+    pub steps: Vec<String>,
 }
 
 /// Can this computer do that?
@@ -180,6 +232,7 @@ impl ActConfig {
         ActConfig {
             mode,
             planner,
+            backup: None,
             driver: DriverConfig::default(),
             limits: Limits::default(),
             runs_dir: default_runs_dir(),
@@ -192,6 +245,13 @@ impl ActConfig {
             system_open: false,
             programs: None,
             picker: None,
+            talking: false,
+            before: Vec::new(),
+            pointed: Vec::new(),
+            said_at: None,
+            taught: Vec::new(),
+            repeat: None,
+            guide: None,
         }
     }
 }

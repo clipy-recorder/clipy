@@ -196,7 +196,8 @@ pub fn init<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
                 }
             }
             "whats_new" => crate::whats_new::open_from_menu(app),
-            "settings" => crate::settings_window::open_from_menu(app),
+            "settings" => crate::settings_window::open_from_menu(app, None),
+            "report_problem" => crate::settings_window::open_from_menu(app, Some("report")),
             "local_library" => crate::local::library::open_from_menu(app),
             "clipboard_history" => {
                 let _ = app.emit(crate::clipboard_history::EVENT_OPEN_REQUESTED, ());
@@ -454,6 +455,9 @@ fn build_menu<R: Runtime>(
     let whats_new = MenuItem::with_id(app, "whats_new", t("tray.whatsNew"), true, None::<&str>)?;
     // Idle menu only, like What's New: the window never opens over a take.
     let settings = MenuItem::with_id(app, "settings", t("tray.settings"), true, None::<&str>)?;
+    // Idle menu only: it is a tab of Settings.
+    let report_problem =
+        MenuItem::with_id(app, "report_problem", t("tray.reportProblem"), true, None::<&str>)?;
     // Idle menu only: every local recording on this machine, in one window.
     let local_library =
         MenuItem::with_id(app, "local_library", t("tray.localLibrary"), true, None::<&str>)?;
@@ -530,6 +534,7 @@ fn build_menu<R: Runtime>(
                 &settings,
                 &whats_new,
             ]);
+            items.push(&report_problem);
             items.extend([&separator as &dyn tauri::menu::IsMenuItem<R>, &quit]);
             Menu::with_items(app, &items)
         }

@@ -24,6 +24,8 @@ pub(crate) struct Window {
     pub pid: i64,
     pub id: u64,
     pub app: String,
+    /// The app's file name, which a Mac does not translate.
+    pub program: Option<String>,
     pub title: String,
     pub bounds: Bounds,
     pub z: i64,
@@ -167,7 +169,7 @@ fn is_window(role: &str) -> bool {
     matches!(role, "application" | "frame" | "window" | "AXWindow")
 }
 
-fn can_be_pressed(role: &str) -> bool {
+pub(crate) fn can_be_pressed(role: &str) -> bool {
     let role = role.trim_start_matches("AX").to_lowercase();
     let kinds = [
         "button", "link", "tab", "menu", "radio", "check", "toggle", "switch", "item", "row",
@@ -183,6 +185,14 @@ pub(crate) fn takes_text(role: &str) -> bool {
         .any(|r| role.contains(r))
         && role != "static text"
         && role != "statictext"
+}
+
+/// It shows which way it is set, and pressing it turns it the other way.
+pub(crate) fn is_switch(role: &str) -> bool {
+    let role = role.to_lowercase();
+    ["check", "switch", "toggle"]
+        .iter()
+        .any(|k| role.contains(k))
 }
 
 impl Look {
@@ -401,6 +411,7 @@ impl Look {
         let some = |s: &str| (!s.is_empty()).then(|| s.to_string());
         let mut target = Target {
             app: some(&self.window.app),
+            program: self.window.program.clone(),
             title: some(&self.window.title),
             url: self.url.clone(),
             dialog: self.dialog.clone(),
@@ -433,11 +444,15 @@ impl Look {
 
     /// Is control `mark` still the same one in `fresh`? Same place in the
     /// tree, role and name, and among several alike the same neighbours: a
-    /// list that lost its first row must not pass its number on.
+    /// list that lost its first row must not pass its number on. A switch that
+    /// was turned since is not the same: pressing it would undo that.
     pub fn same_control<'a>(&self, fresh: &'a Look, mark: u32) -> Option<&'a Element> {
         let was = self.find(mark)?;
         let now = fresh.find(mark)?;
+        let turned =
+            is_switch(&was.role) && (&was.value, was.selected) != (&now.value, now.selected);
         let same = key(was) == key(now)
+            && !turned
             && was.enabled == now.enabled
             && self.window.id == fresh.window.id
             && self.dialog.is_some() == fresh.dialog.is_some()
@@ -629,15 +644,16 @@ impl Look {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use serde_json::json;
 
-    fn look(marks: &mut Marks, rows: Value, texts: Value) -> Look {
+    pub(crate) fn look(marks: &mut Marks, rows: Value, texts: Value) -> Look {
         let window = Window {
             pid: 1,
             id: 2,
             app: "Files".into(),
+            program: None,
             title: "Home".into(),
             bounds: Bounds {
                 x: 100.0,
@@ -651,7 +667,7 @@ mod tests {
         Look::read(window, false, &data, None, marks)
     }
 
-    fn row(i: u32, role: &str, label: &str) -> Value {
+    pub(crate) fn row(i: u32, role: &str, label: &str) -> Value {
         json!({"element_index": i, "element_token": format!("s1:{i}"), "role": role,
                "label": label, "enabled": true,
                "frame": {"x": 100 + 10 * i, "y": 60, "w": 10, "h": 10}})
@@ -763,6 +779,38 @@ mod tests {
         assert!(a.same_control(&swapped, first).is_none());
         let same = look(&mut marks, list(&["one", "two", "three"]), json!([]));
         assert!(a.same_control(&same, first).is_some());
+    }
+
+    #[test]
+    fn a_switch_that_was_turned_since_is_not_pressed() {
+        let again = |role: &str, key: &str, was: Value, now: Value| {
+            let mut marks = Marks::default();
+            let mut read = |state: Value| {
+                let mut row = row(0, role, "Wi-Fi");
+                row[key] = state;
+                look(&mut marks, json!([row]), json!([]))
+            };
+            let (a, b) = (read(was), read(now));
+            let same = a.same_control(&b, a.elements[0].mark).is_some();
+            same
+        };
+        // A Mac has the state in the value, Linux in `selected`.
+        for role in ["AXCheckBox", "AXSwitch", "check box", "toggle button"] {
+            assert!(!again(role, "value", json!("0"), json!("1")), "{role}");
+            assert!(!again(role, "selected", json!(true), json!(false)));
+            assert!(again(role, "value", json!("1"), json!("1")), "{role}");
+        }
+        for role in ["AXTextField", "AXSlider", "AXRadioButton", "push button"] {
+            assert!(again(role, "value", json!("0"), json!("1")), "{role}");
+        }
+    }
+
+    #[test]
+    fn the_gate_gets_the_apps_file_name() {
+        let mut l = look(&mut Marks::default(), json!([]), json!([]));
+        assert_eq!(l.target(None).program, None);
+        l.window.program = Some("Terminal".into());
+        assert_eq!(l.target(None).program.as_deref(), Some("Terminal"));
     }
 
     #[test]

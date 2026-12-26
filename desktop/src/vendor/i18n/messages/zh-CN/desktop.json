@@ -34,7 +34,8 @@
       "signedInAs": "已登录：{email}",
       "signOut": "退出登录",
       "doTask": "执行任务（测试版）…",
-      "clipboardHistory": "剪贴板历史…"
+      "clipboardHistory": "剪贴板历史…",
+      "reportProblem": "报告问题…"
     },
     "appMenu": {
       "checkForUpdates": "检查更新…",
@@ -97,6 +98,9 @@
       "doDone": "任务已完成。请在屏幕上的卡片中查看 Clipy 做了什么。",
       "doQuestion": "Clipy 对你的任务有一个问题，请查看屏幕上的卡片。",
       "doNotFinished": "任务没有完成。屏幕上的卡片说明了原因。",
+      "doCarriesOn": "{name} 的用量已达上限，改用 {next} 继续。",
+      "doTookOver": "{name} 的用量已达上限，之后由 {next} 继续完成。",
+      "doPointed": "“{word}”指{name}",
       "doStartFailed": "Clipy 无法听取你的任务：{reason}",
       "doEndingSoon": "仍在聆听。任务将在 30 秒后自动开始。现在轻按你的 Do 键即可开始。",
       "doNoWords": "没有听到语音，因此没有执行任何操作。",
@@ -207,6 +211,9 @@
       "doNoLocalModel": "请在 Clipy 设置的 Do 中输入这台电脑上某个模型的名称。",
       "doCloudModel": "这是云端模型，不在这台电脑上运行。请选择你已下载的模型。",
       "doNotAgreed": "在任务向模型发送任何内容之前，Clipy 会先征得你的同意。请在 Clipy 设置的 Do 中阅读并同意。",
+      "doLimit": "{name} 的用量已达上限。",
+      "doChooseBackup": "你可以在 Clipy 设置的 Do 中选择备用模型。",
+      "doBackupNotReady": "备用模型尚未就绪。请在 Clipy 设置的 Do 中查看。",
       "doNoStopKey": "Clipy 无法监听 Esc，因此任务没有开始。请关闭其他占用键盘的应用，然后重试。",
       "doInstalling": "辅助应用已在安装中。",
       "doInstallFailed": "辅助应用未能安装：{reason}",
@@ -216,7 +223,25 @@
       "talkComboTypes": "Shift 加字母或数字会输入字符。请加上 Control、Option、Command 或 Alt，或用 Shift 加 F1 到 F20。",
       "talkComboPoints": "演示时按住 Control 是用来指示的。请为 Clipy Show 选择不含 Control 的组合键。",
       "talkComboTaken": "另一个应用正在使用这个组合键。请换一个。",
-      "shortcutsBusy": "请先说完，再重置快捷键。"
+      "shortcutsBusy": "请先说完，再重置快捷键。",
+      "doControlModelUnsupported": "选择按钮和链接的模型无法在这台电脑上运行。",
+      "doControlModelFailed": "模型未能下载：{reason}",
+      "doControlModelRoom": "可用空间不足，无法下载模型。请再腾出 {gigabytes} GB。",
+      "doSavedMode": "已保存的任务在 Background 或 Drive 中运行。请在 Clipy 设置的 Do 中选择。",
+      "doSavedText": "请先填写所有文字。",
+      "doSavedName": "请给任务起一个包含文字或数字的名称。",
+      "doSavedNameTaken": "已有同名的已保存任务。请换一个名称。",
+      "doSavedSecret": "这看起来像密码、验证码或密钥。Clipy 不会保存这些内容。请让它每次询问。",
+      "doSavedGone": "这个任务已经不在了。",
+      "doSavedFailed": "任务未保存：{reason}",
+      "guideNoLink": "这不是 Clipy 能读取的教程链接。请粘贴单个视频的链接。",
+      "guideHelper": "无法下载用于读取字幕的 yt-dlp。请检查网络连接后重试。",
+      "guideOffline": "无法读取教程。请检查网络连接后重试。",
+      "guideSignIn": "YouTube 目前不向这台电脑提供字幕。请等几分钟后重试。",
+      "guideNotShared": "YouTube 没有提供该视频。请确认链接正确且视频是公开的。",
+      "guideNoCaptions": "这个视频没有字幕，因此没有可用来整理步骤的文字。请换一个教程。",
+      "guideNotOpen": "该录制已不存在，或者你无法用此账户打开它。",
+      "guideNoWords": "该录制中没有说话也没有点击，因此没有可展示的步骤。"
     },
     "sources": {
       "chooseInSystemDialogLinux": "在系统对话框中选择"
@@ -253,6 +278,25 @@
     },
     "tips": {
       "previewDuringRecording": "请先完成录制。"
+    },
+    "doTeach": {
+      "saved": "当你说“{said}”时，Clipy 会理解为“{means}”。说“forget that”即可撤销。",
+      "savedNote": "Clipy 会在每个任务中记住：“{means}”。说“forget that”即可撤销。",
+      "forgot": "已忘记：“{what}”。",
+      "nothing": "还没有保存任何内容。试试说“Remember, my mail means Gmail.”",
+      "listed": "你教给 Clipy 的内容在 Clipy 设置的 Do 中。你可以在那里移除。",
+      "empty": "说出或输入它的意思，例如“Remember, my mail means Gmail.”",
+      "secret": "这看起来像密码、验证码或卡号。请把它保存在密码管理器中。",
+      "stop": "这些词始终用于停止任务，所以不能表示其他意思。",
+      "full": "没有更多空间了。请在 Clipy 设置的 Do 中移除一些内容。"
+    },
+    "guide": {
+      "name": "实时引导",
+      "title": "引导：{title}",
+      "untitled": "无标题",
+      "reading": "正在读取教程",
+      "gettingHelper": "正在下载用于读取字幕的 yt-dlp",
+      "making": "正在整理步骤"
     }
   },
   "app": {
@@ -326,7 +370,8 @@
       "shortcuts": "快捷键",
       "advanced": "高级",
       "show": "边看边说",
-      "clipboard": "剪贴板"
+      "clipboard": "剪贴板",
+      "report": "报告问题"
     },
     "clipboardSubtitle": {
       "off": "粘贴你之前复制过的任何内容。只保存在这台 {device} 上。",
@@ -549,6 +594,92 @@
       "changeKeysHint": "选一个说话时方便按住的键。",
       "openShortcuts": "打开快捷键",
       "unsupported": "Clipy Show 需要 X11 会话。请在登录电脑时选择它，然后重新打开 Clipy。"
+    },
+    "report": {
+      "intro": "告诉 Clipy 团队出了什么问题。在你点击“发送报告”之前，报告只留在这台 {device} 上。",
+      "introLocal": "这里不会发送任何内容。你可以复制报告，或在 GitHub 上提交 issue。",
+      "message": {
+        "label": "发生了什么？",
+        "placeholder": "你做了什么、预期是什么、实际发生了什么。"
+      },
+      "email": {
+        "label": "你的邮箱（选填）",
+        "hint": "仅用于回复你。"
+      },
+      "items": {
+        "title": "我们会发送什么",
+        "titleLocal": "报告包含什么",
+        "intro": "你在上面写的内容，以及下面每个已开启的项目，仅此而已。录制内容、你的屏幕、听写和 Do 的任务都不会包含在内。",
+        "account": "你的 Clipy 账号",
+        "app": "应用版本",
+        "system": "你的系统",
+        "unknown": "无法读取"
+      },
+      "log": {
+        "title": "最近的应用日志",
+        "subtitle": "应用启动以来做了什么，时间为 UTC。它最有助于找到原因。名称、文件路径、链接以及应用不认识的任何内容都会显示为 [hidden]。请先阅读，再开启。",
+        "empty": "日志中还没有内容。",
+        "refresh": "重新读取日志"
+      },
+      "exact": "查看完整的原始报告",
+      "send": "发送报告",
+      "sending": "正在发送…",
+      "copy": "复制报告",
+      "copied": "已复制",
+      "openIssue": "提交公开 issue",
+      "publicNote": "GitHub 上的 issue 是公开的，任何人都能看到。只会自动填入应用版本和你的系统。",
+      "errors": {
+        "email": "这个邮箱地址似乎不正确。请修改，或留空。",
+        "sign_in": "未发送：你的登录已失效。请重新登录，或在上方关闭 Clipy 账号后不带账号发送。",
+        "busy": "未发送：过去一小时内的报告过多。你写的内容仍在这里。请稍后再试。",
+        "offline": "未发送：无法连接到 Clipy。你写的内容仍在这里。请联网后重试，或复制后发邮件到 {support}。",
+        "unconfirmed": "我们无法确认是否已送达。你写的内容仍在这里。请重试，或复制后发邮件到 {support}。",
+        "failed": "未发送。你写的内容仍在这里。请重试，或复制后发邮件到 {support}。"
+      },
+      "sent": {
+        "title": "已发送，谢谢你。",
+        "confirmed": "我们已向 {email} 发送确认邮件，并会在同一邮件会话中回复你。",
+        "typed": "如果需要了解更多，我们会写信到 {email}。",
+        "noAnswer": "你没有留下邮箱，所以我们无法回复。",
+        "again": "再发送一份报告"
+      }
+    },
+    "do": {
+      "controlModel": {
+        "title": "Do 的 Gemma 模型（可选）",
+        "choice": "由你决定：没有它，Do 也能正常工作。在你按下“下载”之前，不会下载或使用任何内容，你也可以随时关闭或移除它。",
+        "what": "当你只要求点一下，而你说的话接近某个按钮或链接的名称时，这台 Mac 上的小模型会判断你指的是哪一个。这比询问上面的模型更快；它没有把握时，仍由上面的模型决定。有风险的操作，Clipy 仍会像以前一样先问你。",
+        "facts": "需要从 Hugging Face 下载 {size} GB。模型保存在这台 Mac 上，无需联网即可运行，它读取的内容不会发送到任何地方。它最擅长理解英语，使用期间约占用 3 GB 内存。首次启动大约需要半分钟。",
+        "licence": "Gemma 4 E2B Skyfall，作者 Kamil Pyć，基于 Google 的 Gemma 4 制作。Apache License 2.0。",
+        "about": "关于该模型及其许可证",
+        "needs": "这台 Mac 无法运行它。它需要 macOS 27 或更高版本以及 16 GB 内存。",
+        "download": "下载（{size} GB）",
+        "goOn": "继续下载",
+        "starting": "正在开始…",
+        "downloading": "正在下载… {percent}%",
+        "stop": "停止",
+        "ready": "已下载。",
+        "remove": "移除",
+        "removing": "正在移除…"
+      },
+      "saved": {
+        "title": "已保存的任务",
+        "hint": "Clipy 会按步骤重复这些任务，不使用 AI。说出或输入名称，或点按“运行”。它们只保存在这台电脑上。",
+        "last": "上一个任务",
+        "saveLast": "保存以便重复",
+        "steps": "{count, plural, other {# 个步骤。}}",
+        "asks": "会询问：{fields}",
+        "run": "运行",
+        "runNamed": "运行 {name}",
+        "rename": "重命名",
+        "delete": "删除",
+        "name": "名称",
+        "save": "保存",
+        "cancel": "取消"
+      },
+      "data": {
+        "guide": "当你从录制或教程开始引导时，其标题和文字也会一并使用。每次开始前 Clipy 都会说明。"
+      }
     }
   },
   "ui": {
@@ -1334,7 +1465,9 @@
       "signedInAs": "已登录为 <b>{email}</b>。",
       "signedIn": "你已登录。",
       "waiting": "请在浏览器中完成登录。此窗口会自动继续。",
-      "body": "你的录制内容、链接和转写都保存在你的 Clipy 账户中。我们会打开浏览器让你用 Google 登录，然后直接带你回到这里。"
+      "body": "你的录制内容、链接和转写都保存在你的 Clipy 账户中。我们会打开浏览器让你用 Google 登录，然后直接带你回到这里。",
+      "withoutAccount": "不登录直接使用",
+      "withoutAccountHint": "在这台{device}上录制和转写。随时登录即可获得分享链接。"
     },
     "screen": {
       "title": "让 Clipy 看到你的屏幕",
@@ -1627,6 +1760,10 @@
       "confirmWindows": "{count, plural, other {有 # 个录制}}已超过 {days} 天，将立即移到回收站。加星标的录制会保留。",
       "apply": "更改",
       "cancel": "取消"
+    },
+    "actions": {
+      "guideMe": "引导我",
+      "guideMeHint": "自己动手：Clipy 会在你的屏幕上展示本录制的每个步骤并等你完成。"
     }
   },
   "cloudUpload": {
@@ -1643,5 +1780,49 @@
     "hint": "将此录制添加到你的 Clipy 资料库并复制分享链接。此{device}上的副本会保留。",
     "title": "分享链接",
     "body": "将此录制连同分享链接添加到你的 Clipy 资料库。任何拿到链接的人无需注册即可观看。Clipy 会生成转写、摘要并挑选关键时刻。视频及其点击和指针数据会发送到 Clipy；此{device}上的副本保持不变。"
+  },
+  "act": {
+    "ended": {
+      "title": {
+        "lost": "有一个步骤对不上了"
+      },
+      "saveToRepeat": "保存以便重复",
+      "finishWithAi": "用 AI 完成",
+      "cannotSave": {
+        "place": "无法保存以便重复：它点击了一个没有名称的位置。",
+        "drag": "无法保存以便重复：它拖动了内容。",
+        "text": "无法保存以便重复：它输入文字的地方没有带名称的字段。",
+        "address": "无法保存以便重复：它打开了一个私密地址。",
+        "other": "无法保存以便重复。"
+      }
+    },
+    "saved": {
+      "title": "保存以便重复",
+      "name": "名称",
+      "textFor": "“{field}”的文字",
+      "textToType": "要输入的文字",
+      "asked": "运行任务时由你输入",
+      "ask": "每次都问我",
+      "secret": "每次都会询问。Clipy 从不保存验证码和登录信息。",
+      "hint": "说出或输入这个名称即可再做一次。它只保存在这台电脑上，不需要 AI。",
+      "fillHint": "仅用于这一次。",
+      "save": "保存",
+      "run": "运行",
+      "cancel": "取消"
+    },
+    "guide": {
+      "step": "第 {at} 步，共 {of} 步",
+      "back": "上一步"
+    },
+    "box": {
+      "hint": "按 Enter 开始，按 Esc 关闭。粘贴 YouTube 链接，Clipy 会一步步引导你。",
+      "guide": {
+        "what": "Clipy 会在你的屏幕上指出每次点击，并等你完成。本教程的文字会发送给 {name}，由其整理步骤。",
+        "whatLocal": "Clipy 会在你的屏幕上指出每次点击，并等你完成。这台电脑上的 {name} 会读取本教程的文字并整理步骤。",
+        "backup": "如果其用量达到上限，这些文字也会发送给 {name}。",
+        "download": "Clipy 会先从 GitHub 下载用于读取字幕的 yt-dlp。",
+        "start": "引导我"
+      }
+    }
   }
 }

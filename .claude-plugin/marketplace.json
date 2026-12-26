@@ -35,6 +35,21 @@
       ]
     },
     {
+      "name": "agent-recorder",
+      "source": "./plugins/agent-recorder",
+      "description": "Your agent records its own screen while it works on Linux and hands you a short video of what it did. Made for t3os. Stays on your computer.",
+      "category": "productivity",
+      "tags": [
+        "screen-recording",
+        "agent",
+        "proof",
+        "video",
+        "linux",
+        "t3os",
+        "arec"
+      ]
+    },
+    {
       "name": "clipy-record",
       "source": "./plugins/clipy-record",
       "description": "A Record button above the prompt. Show Claude your screen and talk it through, press stop, and Claude reads the recording and gets to work.",

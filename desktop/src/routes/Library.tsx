@@ -11,6 +11,7 @@ import { RecordingTitle } from "../components/library/RecordingTitle";
 import { RetentionControl } from "../components/library/RetentionControl";
 import { Icon, type IconName } from "../components/recorder/ui";
 import {
+  actGuideRecording,
   exportLocalRecordingZip,
   listLocalLibrary,
   onLocalLibrarySelect,
@@ -772,6 +773,15 @@ function RecordingDetail({
             {copied === "path" ? t("actions.copied") : t("actions.copyArecPath")}
           </ActionButton>
         )}
+        {done && (lines.length > 0 || (recording?.clickCount ?? 0) > 0) && (
+          <ActionButton
+            icon="cursor"
+            title={t("actions.guideMeHint")}
+            onClick={() => void actGuideRecording(row.id).catch((err) => setToast({ error: String(err) }))}
+          >
+            {t("actions.guideMe")}
+          </ActionButton>
+        )}
         <ActionButton icon="video" onClick={() => void save("video")} disabled={busy !== null || !canExportLocal("video", { stage: status, sealed: row.sealed, hasVideo: Boolean(row.videoPath) })}>
           {busy === "video" ? t("actions.saving") : t("actions.saveVideo")}
         </ActionButton>
@@ -1062,17 +1072,20 @@ function ActionButton({
   onClick,
   primary,
   disabled,
+  title,
 }: {
   children: ReactNode;
   icon: IconName;
   onClick: () => void;
   primary?: boolean;
   disabled?: boolean;
+  title?: string;
 }) {
   return (
     <button
       type="button"
       onClick={onClick}
+      title={title}
       disabled={disabled}
       className={`inline-flex h-9 items-center gap-2 rounded-full px-4 text-[13px] font-semibold clipy-press disabled:cursor-default disabled:opacity-45 ${
         primary

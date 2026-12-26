@@ -55,6 +55,8 @@ pub(crate) struct Stored {
     /// Drive is offered only with this switch on.
     pub drive_allowed: bool,
     pub brain: Brain,
+    /// Goes on when `brain` has reached its usage limit. None: the task ends.
+    pub backup: Option<Brain>,
     /// Send pictures of the window too, not only its text. For a provider or
     /// a model on this computer; the two plans always get them.
     pub pictures: bool,
@@ -64,6 +66,10 @@ pub(crate) struct Stored {
     pub local_model: String,
     /// The destinations agreed to ([`Destination::agreement`]).
     pub agreed: Vec<String>,
+    /// What the person taught it (`act/teach.rs`).
+    pub taught: Vec<clipy_local_act::Taught>,
+    /// The downloaded model picks controls (`control_model.rs`).
+    pub control_model: bool,
 }
 
 impl Stored {
@@ -74,6 +80,25 @@ impl Stored {
             Mode::Background
         } else {
             self.mode
+        }
+    }
+
+    /// Did the person agree to all that a run sends there? What they taught
+    /// goes along, so an agreement from before that does not cover it.
+    pub(crate) fn agreed_to(&self, to: &Destination) -> bool {
+        self.agreed.contains(&to.agreement())
+            && (self.taught.is_empty()
+                || to.kind == DestinationKind::ThisComputer
+                || self.agreed.contains(&to.agreement_with_taught()))
+    }
+
+    /// `taught`: the page said that what is taught goes along.
+    pub(crate) fn agree(&mut self, to: &Destination, taught: bool) {
+        let also = taught.then(|| to.agreement_with_taught());
+        for agreement in std::iter::once(to.agreement()).chain(also) {
+            if !self.agreed.contains(&agreement) {
+                self.agreed.push(agreement);
+            }
         }
     }
 }
@@ -117,12 +142,28 @@ impl Destination {
         }
     }
 
+    /// What the person calls it.
+    pub(crate) fn called(&self) -> &str {
+        match self.kind {
+            DestinationKind::ClaudePlan => "Claude",
+            DestinationKind::CodexPlan => "Codex",
+            DestinationKind::Provider | DestinationKind::ThisComputer => &self.name,
+        }
+    }
+
+    fn agreement_with_taught(&self) -> String {
+        format!("{}+taught", self.agreement())
+    }
+
     /// The sentence kept with a run's recording: where its data went.
-    pub(crate) fn statement(&self) -> String {
+    /// `taught`: what the person taught Clipy went with it.
+    pub(crate) fn statement(&self, taught: bool) -> String {
+        let taught = if taught { ", what the user had taught Clipy" } else { "" };
         let what = if self.pictures {
-            "the task, the names, web addresses and text of the windows it worked in, and pictures of them,"
+            format!("the task{taught}, the names, web addresses and text of the windows it worked in, and pictures of them,")
         } else {
-            "the task and the names, web addresses and text of the windows it worked in"
+            let and = if taught.is_empty() { " and" } else { ", and" };
+            format!("the task{taught}{and} the names, web addresses and text of the windows it worked in")
         };
         match self.kind {
             DestinationKind::ClaudePlan => {
@@ -143,8 +184,24 @@ impl Destination {
     }
 }
 
+/// Where a run's data went. `then`: who went on with it when the first had
+/// reached its limit. `taught`: what the person taught Clipy went with it.
+pub(crate) fn statement(first: &Destination, then: Option<&Destination>, taught: bool) -> String {
+    match then {
+        None => first.statement(taught),
+        Some(then) => format!(
+            "{} Then the usage limit of {} was reached, and {} went on. {}",
+            first.statement(taught),
+            first.called(),
+            then.called(),
+            then.statement(taught)
+        ),
+    }
+}
+
 /// The planner a run uses and where its data goes, or why there is none.
 pub(crate) fn planner(
+    brain: Brain,
     stored: &Stored,
     provider_settings: &clipy_local_edition::settings::StoredSettings,
     keys: &KeyFile,
@@ -156,7 +213,7 @@ pub(crate) fn planner(
         // The engine sends these tools a picture of the window as well.
         pictures: true,
     };
-    match stored.brain {
+    match brain {
         Brain::Claude => Ok((
             PlannerConfig::ClaudeCli { path: None, model: None },
             plan(DestinationKind::ClaudePlan, "Anthropic"),
@@ -261,7 +318,18 @@ pub(crate) fn enabled<R: Runtime>(app: &AppHandle<R>) -> bool {
 
 /// The planner for the stored choice, with where its data goes.
 pub(crate) fn chosen_planner(app: &AppHandle, stored: &Stored) -> Result<(PlannerConfig, Destination), String> {
+    planner_for(app, stored.brain, stored)
+}
+
+/// The same for the backup. None: there is none.
+pub(crate) fn chosen_backup(app: &AppHandle, stored: &Stored) -> Option<Result<(PlannerConfig, Destination), String>> {
+    let backup = stored.backup.filter(|backup| *backup != stored.brain)?;
+    Some(planner_for(app, backup, stored))
+}
+
+fn planner_for(app: &AppHandle, brain: Brain, stored: &Stored) -> Result<(PlannerConfig, Destination), String> {
     planner(
+        brain,
         stored,
         &crate::local::settings::load_settings(app),
         &crate::local::settings::load_keys(app),
@@ -291,7 +359,7 @@ mod tests {
     #[test]
     fn nothing_is_on_by_default() {
         let stored = Stored::default();
-        assert!(!stored.enabled && !stored.drive_allowed && !stored.pictures);
+        assert!(!stored.enabled && !stored.drive_allowed && !stored.pictures && !stored.control_model);
         assert!(stored.agreed.is_empty());
         assert_eq!(stored.effective_mode(), Mode::Background);
     }
@@ -318,7 +386,7 @@ mod tests {
     fn every_destination_needs_its_own_agreement() {
         let keys = KeyFile::default();
         let agreement = |stored: &Stored, settings: &StoredSettings| {
-            planner(stored, settings, &keys).map(|(_, to)| to.agreement())
+            planner(stored.brain, stored, settings, &keys).map(|(_, to)| to.agreement())
         };
         let claude = Stored::default();
         let codex = Stored { brain: Brain::Codex, ..Stored::default() };
@@ -336,6 +404,30 @@ mod tests {
     }
 
     #[test]
+    fn what_was_taught_needs_an_agreement_that_covers_it() {
+        let keys = KeyFile::default();
+        let to = |stored: &Stored| planner(stored.brain, stored, &provider_free(), &keys).unwrap().1;
+        let mut stored = Stored::default();
+        let claude = to(&stored);
+        assert!(!stored.agreed_to(&claude));
+        stored.agree(&claude, false);
+        assert!(stored.agreed_to(&claude));
+        // Nothing of it goes there before they agreed to that as well.
+        stored.taught.push(clipy_local_act::Taught { said: "my mail".into(), means: "Gmail".into() });
+        assert!(!stored.agreed_to(&claude));
+        stored.agree(&claude, true);
+        stored.agree(&claude, true);
+        assert!(stored.agreed_to(&claude));
+        assert_eq!(stored.agreed, ["claude-plan+pictures", "claude-plan+pictures+taught"]);
+        // On this computer nothing leaves.
+        stored.brain = Brain::Local;
+        stored.local_model = "qwen3:8b".into();
+        let here = to(&stored);
+        stored.agree(&here, false);
+        assert!(stored.agreed_to(&here));
+    }
+
+    #[test]
     fn a_model_here_is_only_called_that_when_it_is() {
         let keys = KeyFile::default();
         let local = |model: &str| Stored {
@@ -343,9 +435,10 @@ mod tests {
             local_model: model.into(),
             ..Stored::default()
         };
+        let planner = |stored: &Stored, settings: &StoredSettings, keys: &KeyFile| planner(stored.brain, stored, settings, keys);
         let (_, to) = planner(&local("qwen3:8b"), &provider_free(), &keys).unwrap();
         assert_eq!(to.kind, DestinationKind::ThisComputer);
-        assert!(to.statement().contains("on this computer"));
+        assert!(to.statement(false).contains("on this computer"));
         assert!(planner(&local(""), &provider_free(), &keys).is_err());
         // Ollama sends these to its own servers.
         assert!(planner(&local("gpt-oss:120b-cloud"), &provider_free(), &keys).is_err());
@@ -357,7 +450,7 @@ mod tests {
         let away = with_provider(ModelPreset::Ollama, Some("http://192.168.1.9:11434/v1"));
         let (_, to) = planner(&own, &away, &keys).unwrap();
         assert_eq!(to.kind, DestinationKind::Provider);
-        assert!(to.statement().contains("192.168.1.9"));
+        assert!(to.statement(true).contains("192.168.1.9"));
         let here = with_provider(ModelPreset::Ollama, None);
         assert_eq!(planner(&own, &here, &keys).unwrap().1.kind, DestinationKind::ThisComputer);
     }
@@ -368,5 +461,21 @@ mod tests {
         assert!(stored.enabled);
         assert_eq!(stored.mode, Mode::Guide);
         assert_eq!(stored.brain, Brain::Claude);
+        assert_eq!(stored.backup, None);
+        let stored = Stored { backup: Some(Brain::Codex), ..stored };
+        let kept = serde_json::to_string(&stored).unwrap();
+        assert_eq!(serde_json::from_str::<Stored>(&kept).unwrap(), stored);
+    }
+
+    #[test]
+    fn a_recording_names_everyone_the_task_was_sent_to() {
+        let stored = Stored { brain: Brain::Claude, ..Stored::default() };
+        let to = |brain| planner(brain, &stored, &provider_free(), &KeyFile::default()).unwrap().1;
+        let (claude, codex) = (to(Brain::Claude), to(Brain::Codex));
+        assert_eq!((claude.called(), codex.called()), ("Claude", "Codex"));
+        let one = statement(&claude, None, false);
+        assert!(one.contains("Anthropic") && !one.contains("OpenAI"));
+        let both = statement(&claude, Some(&codex), false);
+        assert!(both.starts_with(&one) && both.contains("sent to OpenAI"), "{both}");
     }
 }

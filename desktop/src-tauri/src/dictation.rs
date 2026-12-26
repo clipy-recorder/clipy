@@ -190,18 +190,40 @@ pub(crate) mod ahead {
     /// The words of a spoken task, ready before the key is let go. A task is
     /// short and is said in one go, so at the first short pause all of it is
     /// transcribed, and when nothing more is said those words are the task's.
+    /// A long one is transcribed in pieces, cut at its longer pauses.
     struct Task {
+        /// Where the piece that is being said began.
+        base: usize,
         /// How much of the audio was handed over last.
         handed: usize,
+        /// The pause after that is a longer one, and that was said.
+        settled: bool,
+        /// No pause was found in time, so its words are not known.
+        lost: bool,
         /// The same while nothing was said after it, or 0.
         fresh: Arc<AtomicUsize>,
         looked: usize,
-        jobs: mpsc::Sender<(usize, Vec<f32>)>,
+        jobs: mpsc::Sender<Job>,
         done: mpsc::Receiver<(usize, Option<Transcript>)>,
     }
 
-    /// A task longer than this is transcribed as any other take.
-    const MAX_TASK: usize = PCM_RATE as usize * 10;
+    enum Job {
+        /// From `base` to `cut`. A piece with the same base takes the place
+        /// of the one before.
+        Piece { base: usize, cut: usize, pcm: Vec<f32> },
+        /// Nothing was said after `cut` for a longer time.
+        Settled { cut: usize },
+    }
+
+    /// A piece longer than this is transcribed after the key is let go, with
+    /// all the rest.
+    const MAX_PIECE: usize = PCM_RATE as usize * 10;
+    /// A piece this long is over at its next longer pause.
+    const LONG_PIECE: usize = PCM_RATE as usize * 4;
+    /// Nobody gives a longer task.
+    const MAX_TASK: usize = PCM_RATE as usize * 120;
+    /// The pause between two sentences. `do_mode` ends a task at one.
+    const TASK_SETTLED: usize = PCM_RATE as usize * 7 / 10;
     /// The pause after which a task may be complete.
     const TASK_PAUSE: usize = PCM_RATE as usize * 3 / 10;
     const TASK_LOOK_EVERY: usize = PCM_RATE as usize / 10;
@@ -219,36 +241,88 @@ pub(crate) mod ahead {
             model: ChosenModel,
             words: Arc<Vec<String>>,
             cancel: Arc<AtomicBool>,
-            heard: impl Fn(&Transcript) + Send + 'static,
+            heard: impl Fn(&Transcript, bool) + Send + 'static,
         ) -> std::io::Result<Self> {
-            let (jobs, rx) = mpsc::channel::<(usize, Vec<f32>)>();
+            let (jobs, rx) = mpsc::channel();
             let (tx, done) = mpsc::channel();
             let fresh = Arc::new(AtomicUsize::new(0));
             let still = fresh.clone();
             std::thread::Builder::new().name("clipy-task-ahead".into()).spawn(move || {
-                for (at, pcm) in rx {
-                    let result = transcription_models::transcribe(model, &pcm, &cancel, &words);
-                    if cancel.load(Ordering::SeqCst) {
-                        break;
-                    }
-                    let whole = result.ok().filter(|t| t.gaps.is_empty() && !t.segments.is_empty());
-                    // "Open Calculator ... no, open Notes": the first words
-                    // can come back after the person went on.
-                    if let Some(transcript) = whole.as_ref().filter(|_| still.load(Ordering::SeqCst) == at) {
-                        heard(transcript);
-                    }
-                    if tx.send((at, whole)).is_err() {
-                        break;
-                    }
-                }
+                let transcribe = |pcm: &[f32]| {
+                    let result = transcription_models::transcribe(model, pcm, &cancel, &words);
+                    (!cancel.load(Ordering::SeqCst)).then(|| result.ok())
+                };
+                Self::work(rx, tx, &still, transcribe, heard);
             })?;
-            Ok(Self {
+            Ok(Self::new(jobs, done, fresh))
+        }
+
+        fn new(
+            jobs: mpsc::Sender<Job>,
+            done: mpsc::Receiver<(usize, Option<Transcript>)>,
+            fresh: Arc<AtomicUsize>,
+        ) -> Self {
+            Self {
+                base: 0,
                 handed: 0,
+                settled: false,
+                lost: false,
                 fresh,
                 looked: 0,
                 jobs,
                 done,
-            })
+            }
+        }
+
+        /// The background thread. `transcribe` gives None when it was
+        /// cancelled. `heard` gets all the words so far, and whether the
+        /// pause after them is a longer one.
+        fn work(
+            jobs: mpsc::Receiver<Job>,
+            done: mpsc::Sender<(usize, Option<Transcript>)>,
+            fresh: &AtomicUsize,
+            transcribe: impl Fn(&[f32]) -> Option<Option<Transcript>>,
+            heard: impl Fn(&Transcript, bool),
+        ) {
+            let mut before: Vec<(usize, Transcript)> = Vec::new();
+            let mut piece: Option<(usize, usize, Option<Transcript>)> = None;
+            let all = |before: &[(usize, Transcript)], base: usize, last: &Transcript| {
+                let mut parts = before.to_vec();
+                parts.push((base, last.clone()));
+                join_parts(parts)
+            };
+            for job in jobs {
+                match job {
+                    Job::Piece { base, cut, pcm } => {
+                        // The last piece is over: this one starts after it.
+                        if let Some((from, _, words)) = piece.take().filter(|(from, ..)| *from != base) {
+                            // Without its words the rest is no sentence.
+                            let Some(words) = words else { return };
+                            before.push((from, words));
+                        }
+                        let Some(result) = transcribe(&pcm) else { return };
+                        let words = result.filter(|t| t.gaps.is_empty() && !t.segments.is_empty());
+                        let whole = words.as_ref().map(|words| all(&before, base, words));
+                        // "Open Calculator ... no, open Notes": the first words
+                        // can come back after the person went on.
+                        if let Some(whole) = whole.as_ref().filter(|_| fresh.load(Ordering::SeqCst) == cut) {
+                            heard(whole, false);
+                        }
+                        piece = Some((base, cut, words));
+                        if done.send((cut, whole)).is_err() {
+                            return;
+                        }
+                    }
+                    Job::Settled { cut } => {
+                        let known = piece.as_ref().filter(|(_, at, _)| *at == cut);
+                        if let Some((base, _, Some(words))) = known {
+                            if fresh.load(Ordering::SeqCst) == cut {
+                                heard(&all(&before, *base, words), true);
+                            }
+                        }
+                    }
+                }
+            }
         }
 
         fn offer(&mut self, pcm: &[f32]) {
@@ -256,22 +330,41 @@ pub(crate) mod ahead {
                 return;
             }
             self.looked = pcm.len();
-            if pcm.len() > MAX_TASK || (self.handed > 0 && more_said(pcm, self.handed)) {
+            if self.lost {
+                return;
+            }
+            let end = speech_end(pcm);
+            // Silence after a piece does not make the next one longer.
+            let said_to = end.map_or(self.base, |end| end.max(self.base));
+            self.lost = pcm.len() > MAX_TASK || said_to - self.base > MAX_PIECE;
+            if self.lost || (self.handed > 0 && more_said(pcm, self.handed)) {
                 self.fresh.store(0, Ordering::SeqCst);
             }
-            if pcm.len() > MAX_TASK {
+            if self.lost {
                 return;
             }
-            let Some(end) = speech_end(pcm).filter(|end| pcm.len() - end >= TASK_PAUSE) else {
+            let Some(end) = end.filter(|end| pcm.len() - end >= TASK_PAUSE) else {
                 return;
             };
-            // Some of the pause stays, as the model expects one at the end.
-            let cut = end + TASK_PAUSE;
-            // Nothing was said since the last time.
             if end > self.handed {
+                self.settled = false;
+                // Some of the pause stays, as the model expects one at the end.
+                let cut = end + TASK_PAUSE;
                 self.fresh.store(cut, Ordering::SeqCst);
-                if self.jobs.send((cut, pcm[..cut].to_vec())).is_ok() {
+                let piece = Job::Piece {
+                    base: self.base,
+                    cut,
+                    pcm: pcm[self.base..cut].to_vec(),
+                };
+                if self.jobs.send(piece).is_ok() {
                     self.handed = cut;
+                }
+            } else if !self.settled && pcm.len() - end >= TASK_SETTLED {
+                // Nothing was said since.
+                self.settled = true;
+                let _ = self.jobs.send(Job::Settled { cut: self.handed });
+                if self.handed - self.base >= LONG_PIECE {
+                    self.base = self.handed;
                 }
             }
         }
@@ -279,7 +372,7 @@ pub(crate) mod ahead {
         /// The words, when they are all of `pcm`. Waits for them if they are
         /// on their way. None when something was said after them.
         fn finish(self, pcm: &[f32]) -> Option<Transcript> {
-            if self.handed == 0 || pcm.len() > MAX_TASK || more_said(pcm, self.handed) {
+            if self.handed == 0 || self.lost || pcm.len() > MAX_TASK || more_said(pcm, self.handed) {
                 return None;
             }
             drop(self.jobs);
@@ -392,9 +485,10 @@ pub(crate) mod ahead {
         }
 
         /// For a spoken task: its words are ready at the first short pause.
-        /// `heard` gets them right then, while the key is still held, and
-        /// again when more was said.
-        pub(crate) fn for_a_task(mut self, heard: impl Fn(&Transcript) + Send + 'static) -> Self {
+        /// `heard` gets them right then, while the key is still held, once
+        /// more when the pause turns out to be a longer one (then with
+        /// `true`), and again when more was said.
+        pub(crate) fn for_a_task(mut self, heard: impl Fn(&Transcript, bool) + Send + 'static) -> Self {
             self.task = Task::start(self.model, self.words.clone(), self.cancel.clone(), heard).ok();
             self
         }
@@ -752,14 +846,19 @@ pub(crate) mod ahead {
 
         /// A task whose transcriber answers with `text` for every piece.
         fn task(text: &'static str) -> Task {
-            let (jobs, rx) = mpsc::channel::<(usize, Vec<f32>)>();
+            told(move |_| part(text, false), |_, _| {})
+        }
+
+        fn told(
+            transcribe: impl Fn(&[f32]) -> Transcript + Send + 'static,
+            heard: impl Fn(&Transcript, bool) + Send + 'static,
+        ) -> Task {
+            let (jobs, rx) = mpsc::channel();
             let (tx, done) = mpsc::channel();
-            std::thread::spawn(move || {
-                for (at, _) in rx {
-                    let _ = tx.send((at, Some(part(text, false))));
-                }
-            });
-            Task { handed: 0, fresh: Arc::default(), looked: 0, jobs, done }
+            let fresh = Arc::<AtomicUsize>::default();
+            let still = fresh.clone();
+            std::thread::spawn(move || Task::work(rx, tx, &still, |pcm| Some(Some(transcribe(pcm))), heard));
+            Task::new(jobs, done, fresh)
         }
 
         /// Offers the audio the way the microphone does, bit by bit.
@@ -829,6 +928,48 @@ pub(crate) mod ahead {
         }
 
         #[test]
+        fn a_long_task_is_heard_in_pieces_and_a_longer_pause_is_told() {
+            let (tx, rx) = mpsc::channel();
+            let seconds = |pcm: &[f32]| {
+                let loud = pcm.iter().filter(|s| s.abs() > 0.1).count();
+                part(&format!("{}", (loud as f64 / f64::from(PCM_RATE)).round()), false)
+            };
+            let mut t = told(seconds, move |all, settled| {
+                let words: Vec<_> = all.segments.iter().map(|s| s.text.clone()).collect();
+                let _ = tx.send((words.join(" "), settled));
+            });
+            let said = audio(&[
+                (0.2, false),
+                (5.0, true),
+                (0.4, false),
+                (3.0, true),
+                (0.9, false),
+                (4.0, true),
+                (0.8, false),
+            ]);
+            // The transcriber keeps up, as it does with a real microphone.
+            for end in (0..=said.len()).step_by(1600) {
+                t.offer(&said[..end]);
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            assert!(t.base > 0 && !t.lost);
+            let all = t.finish(&said).unwrap();
+            let words: Vec<_> = all.segments.iter().map(|s| s.text.as_str()).collect();
+            assert_eq!(words.len(), 2, "{words:?}");
+            let heard: Vec<_> = rx.try_iter().collect();
+            let settled: Vec<_> = heard.iter().map(|(_, settled)| *settled).collect();
+            assert_eq!(settled, [false, false, true, false, true], "{heard:?}");
+            assert_eq!(heard[4].0, heard[3].0);
+            assert!(heard[4].0.starts_with(&heard[2].0), "{heard:?}");
+
+            // Ten seconds without a pause: the usual way.
+            let mut t = task("No.");
+            let said = audio(&[(0.2, false), (11.0, true), (0.5, false)]);
+            hear(&mut t, &said);
+            assert!(t.finish(&said).is_none());
+        }
+
+        #[test]
         fn cuts_inside_a_long_pause_after_five_seconds_only() {
             let rate = PCM_RATE as usize;
             assert_eq!(next_cut(&audio(&[(4.0, true)])), None);
@@ -881,6 +1022,7 @@ pub(crate) fn task_words(heard: &clipy_local_stt::Transcript) -> Option<String> 
     let (mut segments, _) = crate::local::merge_model_transcript(&[], heard);
     crate::transcript_cleanup::clean_segments(&mut segments, heard.language.as_deref(), |_| false);
     crate::transcription_dictionary::correct_saved_segments(&mut segments);
+    crate::act::pointing::heard(&segments);
     crate::local::segments_words(&segments)
 }
 
@@ -1182,6 +1324,8 @@ mod mac {
         stream: Option<(crate::cloud_stream::Feed, crate::cloud_stream::Stream)>,
     ) -> anyhow::Result<Capture> {
         let mut stream = stream;
+        // Before the microphone: from now on what the Mac plays is wanted too.
+        let echo = crate::mic_echo::Take::begin();
         let opened = MicSupervisor::start(device_id, Box::new(|_| {}));
         if opened.is_err() {
             // No audio will come: stop the stream before it asks for a token.
@@ -1205,7 +1349,7 @@ mod mac {
         };
         let join = std::thread::Builder::new()
             .name("clipy-dictation".into())
-            .spawn(move || pump(thread_app, mic, rx, thread_flags, ahead, feed))?;
+            .spawn(move || pump(thread_app, mic, rx, thread_flags, ahead, feed, echo))?;
         Ok(Capture {
             flags,
             join: Some(join),
@@ -1302,9 +1446,21 @@ mod mac {
         ahead: Option<super::ahead::Ahead>,
         /// Hears when a task has been said (Do mode).
         ear: crate::do_mode::Ear,
+        /// Takes what the Mac plays out of the microphone's audio.
+        echo: crate::mic_echo::Take,
     }
 
     impl Pump {
+        /// One chunk of the microphone.
+        fn heard(&mut self, chunk: &crate::capture::audio::AudioPcmF32, levels: bool) {
+            let mono = downmix(&chunk.samples, chunk.channels);
+            match self.echo.heard(&mono, chunk.sample_rate, crate::mic_echo::secs(chunk.mach_pts)) {
+                None => self.chunk(&chunk.samples, chunk.sample_rate, chunk.channels, levels),
+                Some(voice) if voice.is_empty() => {}
+                Some(voice) => self.chunk(&voice, PCM_RATE, 1, levels),
+            }
+        }
+
         fn chunk(&mut self, samples: &[f32], rate: u32, channels: u16, levels: bool) {
             self.chunks += 1;
             let mono = downmix(samples, channels);
@@ -1312,7 +1468,7 @@ mod mac {
             if let Some(ahead) = self.ahead.as_mut() {
                 ahead.offer(self.pcm.samples());
             }
-            self.ear.offer(self.pcm.samples());
+            self.ear.offer(self.pcm.samples(), self.echo.behind_ms());
             if let Some(feed) = &self.feed {
                 let heard = self.pcm.samples();
                 feed.send(&heard[self.fed.min(heard.len())..]);
@@ -1382,6 +1538,7 @@ mod mac {
         flags: Arc<Flags>,
         ahead: Option<super::ahead::Ahead>,
         feed: Option<crate::cloud_stream::Feed>,
+        echo: crate::mic_echo::Take,
     ) -> (Vec<f32>, Option<super::ahead::Ahead>) {
         let mut pump = Pump {
             app,
@@ -1398,6 +1555,7 @@ mod mac {
             fed: 0,
             ahead,
             ear: crate::do_mode::Ear::default(),
+            echo,
         };
         let mut mic = Some(mic);
         let mut mic_gone = false;
@@ -1414,7 +1572,13 @@ mod mac {
                 // What is drained below was captured before the stop.
                 flags.mic_stopped.store(true, Ordering::SeqCst);
                 while let Ok(chunk) = rx.try_recv() {
-                    pump.chunk(&chunk.samples, chunk.sample_rate, chunk.channels, false);
+                    pump.heard(&chunk, false);
+                }
+                if !flags.discard.load(Ordering::SeqCst) {
+                    let rest = pump.echo.finish();
+                    if !rest.is_empty() {
+                        pump.chunk(&rest, PCM_RATE, 1, false);
+                    }
                 }
                 if let Some(batch) = pump.batcher.flush() {
                     pump.batch(batch);
@@ -1431,7 +1595,7 @@ mod mac {
                 continue;
             }
             match rx.try_recv() {
-                Ok(chunk) => pump.chunk(&chunk.samples, chunk.sample_rate, chunk.channels, true),
+                Ok(chunk) => pump.heard(&chunk, true),
                 Err(TryRecvError::Empty) => std::thread::sleep(Duration::from_millis(5)),
                 Err(TryRecvError::Disconnected) => mic_gone = true,
             }
@@ -1525,6 +1689,8 @@ mod win {
         stream: Option<(crate::cloud_stream::Feed, crate::cloud_stream::Stream)>,
     ) -> anyhow::Result<Capture> {
         let mut stream = stream;
+        // Before the microphone: from now on what the computer plays is wanted too.
+        let echo = crate::mic_echo::Take::begin();
         let opened = MicCapturer::start_with_device(device_id.as_deref()).or_else(|error| {
             if device_id.is_none() {
                 return Err(error);
@@ -1553,7 +1719,7 @@ mod win {
         };
         let join = std::thread::Builder::new()
             .name("clipy-dictation".into())
-            .spawn(move || pump(thread_app, mic, rx, thread_flags, ahead, feed))?;
+            .spawn(move || pump(thread_app, mic, rx, thread_flags, ahead, feed, echo))?;
         Ok(Capture {
             flags,
             join: Some(join),
@@ -1638,6 +1804,7 @@ mod win {
         flags: Arc<Flags>,
         mut ahead: Option<super::ahead::Ahead>,
         feed: Option<crate::cloud_stream::Feed>,
+        echo: crate::mic_echo::Take,
     ) -> Heard {
         let started = Instant::now();
         let mut pcm = Pcm16k::new(MAX_PCM_SECONDS);
@@ -1649,7 +1816,9 @@ mod win {
         let mut feed = feed;
         let mut fed = 0usize;
         let mut ear = crate::do_mode::Ear::default();
-        let mut take = |samples: &[f32], rate: u32, channels: u16, levels: bool, feed: Option<&crate::cloud_stream::Feed>| {
+        let mut echo = echo;
+        // `behind_ms`: how much later than the microphone these samples come.
+        let mut take = |samples: &[f32], rate: u32, channels: u16, levels: bool, behind_ms: u64, feed: Option<&crate::cloud_stream::Feed>| {
             chunks += 1;
             pcm.push(&downmix(samples, channels), rate);
             if let Some(feed) = feed {
@@ -1660,13 +1829,31 @@ mod win {
             if let Some(ahead) = ahead.as_mut() {
                 ahead.offer(pcm.samples());
             }
-            ear.offer(pcm.samples());
+            ear.offer(pcm.samples(), behind_ms);
             if levels {
                 let now_ms = started.elapsed().as_millis() as u64;
                 let level = crate::capture::level::samples_level(samples);
                 if let Some(level) = meter.observe(level, now_ms) {
                     pill::level(&app, level);
                 }
+            }
+        };
+        // One chunk of the microphone, without what the computer plays. None:
+        // the microphone is closed, and this is what was held back.
+        let mut heard = |chunk: Option<AudioChunk>, levels: bool, feed: Option<&crate::cloud_stream::Feed>| {
+            let Some(chunk) = chunk else {
+                let rest = echo.finish();
+                if !rest.is_empty() {
+                    take(&rest, PCM_RATE, 1, levels, 0, feed);
+                }
+                return;
+            };
+            let mono = downmix(&chunk.samples, chunk.channels);
+            let voice = echo.heard(&mono, chunk.sample_rate, crate::mic_echo::secs(chunk.recorded_at));
+            match voice {
+                None => take(&chunk.samples, chunk.sample_rate, chunk.channels, levels, echo.behind_ms(), feed),
+                Some(voice) if voice.is_empty() => {}
+                Some(voice) => take(&voice, PCM_RATE, 1, levels, echo.behind_ms(), feed),
             }
         };
         let mut mic = Some(mic);
@@ -1682,7 +1869,10 @@ mod win {
                 // What is drained below was captured before the stop.
                 flags.mic_stopped.store(true, Ordering::SeqCst);
                 while let Ok(chunk) = rx.try_recv() {
-                    take(&chunk.samples, chunk.sample_rate, chunk.channels, false, feed.as_ref());
+                    heard(Some(chunk), false, feed.as_ref());
+                }
+                if !flags.discard.load(Ordering::SeqCst) {
+                    heard(None, false, feed.as_ref());
                 }
                 // Everything before the release is sent: Finalize now.
                 drop(feed.take());
@@ -1695,12 +1885,13 @@ mod win {
                 continue;
             }
             match rx.try_recv() {
-                Ok(chunk) => take(&chunk.samples, chunk.sample_rate, chunk.channels, true, feed.as_ref()),
+                Ok(chunk) => heard(Some(chunk), true, feed.as_ref()),
                 Err(TryRecvError::Empty) => std::thread::sleep(Duration::from_millis(5)),
                 // The stream died (device unplugged): keep what was heard.
                 Err(TryRecvError::Disconnected) => flags.released.store(true, Ordering::SeqCst),
             }
         }
+        drop(heard);
         drop(take);
         drop(feed);
         if flags.discard.load(Ordering::SeqCst) {
@@ -1739,6 +1930,7 @@ mod linux_mic {
         pub(super) samples: Vec<f32>,
         pub(super) sample_rate: u32,
         pub(super) channels: u16,
+        pub(super) recorded_at: std::time::Instant,
     }
 
     /// An open microphone. cpal streams are not `Send`, so one thread builds
@@ -1832,11 +2024,12 @@ mod linux_mic {
         let format = supported.sample_format();
         let config: cpal::StreamConfig = supported.into();
         let (rate, channels) = (config.sample_rate.0, config.channels);
-        let send = move |samples: Vec<f32>| {
+        let send = move |samples: Vec<f32>, info: &cpal::InputCallbackInfo| {
             let _ = tx.try_send(AudioChunk {
                 samples,
                 sample_rate: rate,
                 channels,
+                recorded_at: crate::capture::linux::recorded_at(info),
             });
         };
         let error = |error: cpal::StreamError| {
@@ -1845,25 +2038,25 @@ mod linux_mic {
         let stream = match format {
             cpal::SampleFormat::F32 => device.build_input_stream(
                 &config,
-                move |data: &[f32], _: &_| send(data.to_vec()),
+                move |data: &[f32], info: &_| send(data.to_vec(), info),
                 error,
                 None,
             ),
             cpal::SampleFormat::I16 => device.build_input_stream(
                 &config,
-                move |data: &[i16], _: &_| send(data.iter().map(|s| i16_to_f32(*s)).collect()),
+                move |data: &[i16], info: &_| send(data.iter().map(|s| i16_to_f32(*s)).collect(), info),
                 error,
                 None,
             ),
             cpal::SampleFormat::I32 => device.build_input_stream(
                 &config,
-                move |data: &[i32], _: &_| send(data.iter().map(|s| i32_to_f32(*s)).collect()),
+                move |data: &[i32], info: &_| send(data.iter().map(|s| i32_to_f32(*s)).collect(), info),
                 error,
                 None,
             ),
             cpal::SampleFormat::U16 => device.build_input_stream(
                 &config,
-                move |data: &[u16], _: &_| send(data.iter().map(|s| u16_to_f32(*s)).collect()),
+                move |data: &[u16], info: &_| send(data.iter().map(|s| u16_to_f32(*s)).collect(), info),
                 error,
                 None,
             ),
@@ -1889,6 +2082,42 @@ mod linux_mic {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        /// Records `CLIPY_ECHO_SECONDS` of the default microphone and writes it
+        /// to `CLIPY_ECHO_OUT` (16 kHz mono f32) as it was heard and without
+        /// what the computer played: `scripts/mic-echo-linux.sh`.
+        #[test]
+        #[ignore = "needs a sound server and something to hear"]
+        fn records_without_what_the_computer_plays() {
+            let out = std::path::PathBuf::from(std::env::var_os("CLIPY_ECHO_OUT").expect("CLIPY_ECHO_OUT"));
+            let seconds = std::env::var("CLIPY_ECHO_SECONDS").ok().and_then(|s| s.parse().ok()).unwrap_or(10);
+            let mut echo = crate::mic_echo::Take::begin();
+            let (mic, mut rx) = MicCapturer::start_with_device(None).expect("a microphone");
+            let mut raw = super::super::Pcm16k::new(600);
+            let mut clean = super::super::Pcm16k::new(600);
+            let began = std::time::Instant::now();
+            let mut behind = 0;
+            while began.elapsed().as_secs() < seconds {
+                let Ok(chunk) = rx.try_recv() else {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                    continue;
+                };
+                let mono = super::super::downmix(&chunk.samples, chunk.channels);
+                raw.push(&mono, chunk.sample_rate);
+                match echo.heard(&mono, chunk.sample_rate, crate::mic_echo::secs(chunk.recorded_at)) {
+                    None => clean.push(&mono, chunk.sample_rate),
+                    Some(voice) => clean.push(&voice, super::super::PCM_RATE),
+                }
+                behind = behind.max(echo.behind_ms());
+            }
+            let _ = mic.stop();
+            clean.push(&echo.finish(), super::super::PCM_RATE);
+            println!("up to {behind} ms behind");
+            for (name, pcm) in [("heard", raw.finish().0), ("clean", clean.finish().0)] {
+                let bytes: Vec<u8> = pcm.iter().flat_map(|s| s.to_le_bytes()).collect();
+                std::fs::write(out.join(format!("{name}.f32")), bytes).unwrap();
+            }
+        }
 
         #[test]
         fn integer_samples_scale_to_minus_one_to_one() {

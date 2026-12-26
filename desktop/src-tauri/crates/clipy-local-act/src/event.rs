@@ -9,6 +9,7 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 use crate::config::{Mode, WindowRef};
+use crate::saved::{Draft, Unsaveable};
 
 /// A rectangle in screen coordinates: the units the operating system places
 /// windows in (points on a Mac, pixels on Windows and Linux), origin at the
@@ -24,6 +25,10 @@ pub struct Bounds {
 impl Bounds {
     pub fn center(self) -> (f64, f64) {
         (self.x + self.w / 2.0, self.y + self.h / 2.0)
+    }
+
+    pub(crate) fn holds(self, x: f64, y: f64) -> bool {
+        x >= self.x && y >= self.y && x < self.x + self.w && y < self.y + self.h
     }
 }
 
@@ -100,6 +105,9 @@ pub enum Outcome {
     Limit,
     /// The person stopped it.
     Stopped,
+    /// A saved task: a step could not be done as it was, and `summary` says
+    /// which. What came before it is done.
+    Lost,
 }
 
 /// What the video shows.
@@ -118,6 +126,10 @@ pub enum RecordingScope {
 pub struct Timings {
     /// Times the model was asked.
     pub turns: u32,
+    /// A spoken task: from its last word to the start of the run, and to the
+    /// first thing the run did. 0: before the last word. Not medians.
+    pub said_to_start_ms: Option<u64>,
+    pub said_to_act_ms: Option<u64>,
     /// Reading the window for the model.
     pub look_ms: Option<u64>,
     /// The model, until its first words and until it was done.
@@ -148,8 +160,28 @@ pub enum ActEvent {
         /// What is being recorded, None when nothing is.
         recording: Option<RecordingScope>,
     },
+    /// The person said more: the whole task now, in their words.
+    Task {
+        task: String,
+    },
+    /// The control that the person's mouse was on when they said `word`.
+    Pointed {
+        word: String,
+        label: String,
+    },
     /// Waiting for the model. Sent once per turn.
     Thinking,
+    /// The model's plan or account has reached its usage limit. Once per run
+    /// with `backup`; without, `Failed` follows.
+    LimitReached {
+        /// When it can be used again (Unix milliseconds), where that was said.
+        until_ms: Option<i64>,
+        /// `ActConfig::backup` does the rest of the run.
+        backup: bool,
+        /// The first model was asked in this run. False: its limit was known
+        /// from a run before, so nothing was sent to it.
+        asked: bool,
+    },
     /// A command, once per status. `n` stays the same while it changes.
     Step {
         n: u32,
@@ -181,10 +213,21 @@ pub enum ActEvent {
     Overlay {
         shape: Shape,
     },
+    /// A guide with material: the step it is at, of so many.
+    GuideStep {
+        n: u32,
+        of: u32,
+    },
     Paused {
         reason: PauseReason,
     },
     Resumed,
+    /// Right before the end of a run that got done with a model: what it did,
+    /// to save it, or why that cannot be saved. Nothing is written yet.
+    Repeatable {
+        draft: Option<Draft>,
+        why: Option<Unsaveable>,
+    },
     /// The work is over and only the video is still being saved.
     /// `Finished` follows.
     Ending {

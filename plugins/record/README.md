@@ -94,7 +94,7 @@ longer (up to 29 minutes).
   is in, and asks Clipy for the list of screens and open windows, only to pick
   the screen to record. Claude sees that list; Clipy's servers do not.
 - What the plugin downloads, and from where: when the Clipy CLI is not
-  installed, `npx -y @clipy/cli@0.26.0` fetches that exact version from the
+  installed, `npx -y @clipy/cli@0.28.0` fetches that exact version from the
   npm registry. Nothing else is downloaded by the plugin.
 
 ## More

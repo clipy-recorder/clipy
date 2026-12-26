@@ -5,15 +5,15 @@
 
 use std::path::Path;
 use std::process::Stdio;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::command::Command;
 use crate::config::{home_dir, system_open, ActConfig, Mode};
 use crate::control::Control;
-use crate::desk::{pick_app, App};
-use crate::event::{ActEvent, Outcome, StepStatus};
+use crate::desk::{pick_app, pick_browser, App};
+use crate::event::{ActEvent, Outcome, StepStatus, Timings};
 use crate::folder::{one_line, Confirmed, Folder, Step, Verdict};
 use crate::run::web_address;
 use crate::safety::{self, Action, ModeDecision, Risk};
@@ -22,19 +22,32 @@ use crate::system;
 
 const OPEN_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// Asks the system to open an app's path or a web address. `front`: it comes
-/// up before all others.
-pub(crate) async fn open(what: &str, front: bool) -> bool {
-    // Nothing else may reach the command: it takes options too.
-    if !(what.starts_with('/') || what.starts_with("https://") || what.starts_with("http://")) {
+fn is_page(what: &str) -> bool {
+    what.starts_with("https://") || what.starts_with("http://")
+}
+
+/// What `/usr/bin/open` is given. None: nothing else may reach it, because it
+/// takes options too.
+fn open_args<'a>(what: &'a str, browser: Option<&'a str>, front: bool) -> Option<Vec<&'a str>> {
+    let ok = match browser {
+        Some(browser) => browser.starts_with('/') && is_page(what),
+        None => what.starts_with('/') || is_page(what),
+    };
+    let quiet = (!front).then_some("-g");
+    let with = browser.map(|browser| ["-a", browser]);
+    let args = quiet.into_iter().chain(with.into_iter().flatten());
+    ok.then(|| args.chain([what]).collect())
+}
+
+/// Asks the system to open an app's path or a web address. `browser`: the
+/// path of the app that shows the page, and no other one does when it cannot.
+/// `front`: it comes up before all others.
+pub(crate) async fn open(what: &str, browser: Option<&str>, front: bool) -> bool {
+    let Some(args) = open_args(what, browser, front) else {
         return false;
-    }
-    let mut command = tokio::process::Command::new("/usr/bin/open");
-    if !front {
-        command.arg("-g");
-    }
-    let status = command
-        .arg(what)
+    };
+    let status = tokio::process::Command::new("/usr/bin/open")
+        .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -86,6 +99,8 @@ struct Thing {
     name: String,
     places: Vec<String>,
     app: bool,
+    /// The path of the browser that was named for the page.
+    browser: Option<String>,
 }
 
 fn thing(what: &str, installed: impl FnOnce() -> Vec<App>) -> Option<Thing> {
@@ -95,8 +110,18 @@ fn thing(what: &str, installed: impl FnOnce() -> Vec<App>) -> Option<Thing> {
             name: name.trim_start_matches("www.").to_string(),
             places: vec![url],
             app: false,
+            browser: None,
         })
     };
+    if let Some((what, name)) = crate::instant::in_browser(what) {
+        let url = web_address(&what).or_else(|| site(&what).map(str::to_string))?;
+        // Not installed: the run says so, and opens it nowhere else.
+        let browser = pick_browser(&installed(), name).ok()?;
+        let mut page = page(url)?;
+        page.name = format!("{} in {}", page.name, browser.name);
+        page.browser = browser.launch_path;
+        return Some(page);
+    }
     if let Some(url) = web_address(what) {
         return page(url);
     }
@@ -105,6 +130,7 @@ fn thing(what: &str, installed: impl FnOnce() -> Vec<App>) -> Option<Thing> {
             name: apps.first()?.name.clone(),
             places: apps.into_iter().filter_map(|a| a.launch_path).collect(),
             app: true,
+            browser: None,
         }),
         Err(_) => page(site(what)?.to_string()),
     }
@@ -112,17 +138,19 @@ fn thing(what: &str, installed: impl FnOnce() -> Vec<App>) -> Option<Thing> {
 
 /// Does the whole task when it is only opening one thing or turning a dial.
 /// False: nothing happened and nothing was reported, so it is a run like any
-/// other.
+/// other. `meant`: the task with what the person taught in it.
 pub(crate) async fn run(
     task: &str,
+    meant: &str,
     config: &ActConfig,
     control: &Control,
     tx: &UnboundedSender<ActEvent>,
 ) -> bool {
-    if let Some(command) = system::command(task, in_front(config).as_deref()) {
-        return system::on(config) && turn(command, task, config, control, tx).await;
+    let started = Instant::now();
+    if let Some(command) = system::command(meant, in_front(config).as_deref()) {
+        return system::on(config) && turn(command, task, config, control, tx, started).await;
     }
-    let Some(thing) = only_opens(task, config) else {
+    let Some(thing) = only_opens(meant, config) else {
         return false;
     };
     // Stopped: the run that follows says so, and opens nothing.
@@ -136,7 +164,7 @@ pub(crate) async fn run(
         app: thing.app,
         end: End::Done(format!("Opened {}.", thing.name)),
     };
-    report(task, config, told, tx);
+    report(task, config, told, tx, started);
     true
 }
 
@@ -153,6 +181,7 @@ async fn turn(
     config: &ActConfig,
     control: &Control,
     tx: &UnboundedSender<ActEvent>,
+    started: Instant,
 ) -> bool {
     let end = if config.mode == Mode::Preview {
         End::Planned
@@ -170,7 +199,7 @@ async fn turn(
         app: false,
         end,
     };
-    report(task, config, told, tx);
+    report(task, config, told, tx, started);
     true
 }
 
@@ -210,7 +239,7 @@ fn only_opens(task: &str, config: &ActConfig) -> Option<Thing> {
 
 async fn open_thing(thing: &Thing) -> bool {
     for place in &thing.places {
-        if open(place, true).await {
+        if open(place, thing.browser.as_deref(), true).await {
             return true;
         }
     }
@@ -234,7 +263,18 @@ enum End {
     Failed(String),
 }
 
-fn report(task: &str, config: &ActConfig, told: Told, tx: &UnboundedSender<ActEvent>) {
+fn report(
+    task: &str,
+    config: &ActConfig,
+    told: Told,
+    tx: &UnboundedSender<ActEvent>,
+    started: Instant,
+) {
+    let timings = config.said_at.map(|at| Timings {
+        said_to_start_ms: Some(since(at, started)),
+        said_to_act_ms: Some(since(at, Instant::now())),
+        ..Timings::default()
+    });
     let (status, verdict, how, words) = match told.end {
         // The system said it did it. An app it opened can still fail to come.
         End::Done(said) if told.action == "open" => {
@@ -268,7 +308,7 @@ fn report(task: &str, config: &ActConfig, told: Told, tx: &UnboundedSender<ActEv
             timing: None,
         };
         folder.step(&step, told.target.as_deref().filter(|_| told.app));
-        folder.finish(how, &words, None, None);
+        folder.finish(how, &words, None, timings);
         run_dir.clone_from(&folder.dir);
         run_id = folder.id().to_string();
     }
@@ -301,12 +341,16 @@ fn report(task: &str, config: &ActConfig, told: Told, tx: &UnboundedSender<ActEv
             video: None,
             recording: None,
             steps: 1,
-            timings: None,
+            timings,
         }
     };
     for event in [started, step, last] {
         let _ = tx.send(event);
     }
+}
+
+fn since(said_at: Instant, at: Instant) -> u64 {
+    at.saturating_duration_since(said_at).as_millis() as u64
 }
 
 #[cfg(test)]
@@ -358,7 +402,37 @@ mod tests {
             "javascript:1",
             "",
         ] {
-            assert!(!open(what, true).await, "{what}");
+            assert!(!open(what, None, true).await, "{what}");
+            let safari = Some("/Applications/Safari.app");
+            assert_eq!(open_args(what, safari, true), None, "{what}");
+        }
+        for browser in ["Safari", "-n", ""] {
+            assert_eq!(open_args("https://x.com", Some(browser), true), None);
+        }
+        // An app is not a page.
+        assert_eq!(
+            open_args("/bin/sh", Some("/Applications/Arc.app"), true),
+            None
+        );
+    }
+
+    #[test]
+    fn a_page_opens_in_the_browser_that_was_named_or_in_none() {
+        let names: &[&str] = &["Safari", "Google Chrome", "GitHub", "Archive Utility"];
+        let page = |what: &str| {
+            let thing = thing(what, || apps(names))?;
+            let args = open_args(&thing.places[0], thing.browser.as_deref(), true)?;
+            Some((args.join(" "), thing.name, thing.app))
+        };
+        let (args, name, app) = page("example.com/a in safari").unwrap();
+        assert_eq!(args, "-a /Applications/Safari.app https://example.com/a");
+        assert_eq!((name.as_str(), app), ("example.com in Safari", false));
+        // A site by its name, also where an app has that name too.
+        let (args, ..) = page("GitHub in Google Chrome").unwrap();
+        let chrome = "-a /Applications/Google Chrome.app https://github.com/";
+        assert_eq!(args, chrome);
+        for what in ["example.com in Firefox", "example.com in Arc"] {
+            assert!(page(what).is_none(), "{what}");
         }
     }
 }

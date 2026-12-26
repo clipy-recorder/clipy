@@ -211,6 +211,10 @@ const DICTATE_KEY_STORE: &str = "dictate_key";
 /// The Do key. Nothing is stored, and nothing listens, until the person has
 /// turned Do on (`act::settings`) and picked a key.
 const DO_KEY_STORE: &str = "do_key";
+/// The Do key's default in the Mac beta, as this install met it: "moved" when
+/// Clipy was set up here while it was another key, else "new"
+/// (`note_do_default`).
+const DO_DEFAULT_STORE: &str = "do_default";
 /// Pause playing media for the length of a take. Off unless turned on.
 const PAUSE_MEDIA_STORE: &str = "talk_pause_media";
 /// Play a short sound when a take starts and ends. On unless turned off.
@@ -262,6 +266,10 @@ pub(crate) enum TalkKey {
     /// The Fn / Globe key.
     Fn,
     RightShift,
+    /// The Mac's right Command key alone: only for a task. In a show take the
+    /// Control that points would not work, because Flare ignores it while
+    /// Command is held.
+    RightCommand,
     /// F1 to F20, by number.
     Function(u8),
     /// A combination such as Control+D ("Ctrl+KeyD"), kept by the system's
@@ -306,6 +314,7 @@ impl TalkKey {
             "right_control" => Some(Self::RightControl),
             "fn" => Some(Self::Fn),
             "right_shift" => Some(Self::RightShift),
+            "right_command" => Some(Self::RightCommand),
             other => FUNCTION_NAMES
                 .iter()
                 .position(|name| *name == other)
@@ -323,6 +332,7 @@ impl TalkKey {
             Self::RightControl => "right_control",
             Self::Fn => "fn",
             Self::RightShift => "right_shift",
+            Self::RightCommand => "right_command",
             Self::Function(n) => FUNCTION_NAMES[(n.clamp(1, 20) - 1) as usize],
             Self::Combo(keys) => keys,
         }
@@ -380,13 +390,14 @@ pub(crate) struct TalkKeys {
 
 /// Whether talk key + Space starts and ends hands-free, as in Wispr Flow
 /// (Ctrl+Win+Space on Windows, Fn+Space on the Mac). Every talk key takes
-/// it except Ctrl on either side (`Control`): Ctrl+Space is a
+/// it except the right Command key, whose Space is Spotlight, and Ctrl on
+/// either side (`Control`): Ctrl+Space is a
 /// common shortcut (code completion in VS Code, switching input languages
 /// on the Mac, the IME on Windows) and must keep working. Right Ctrl is
 /// fine: nobody reaches for Space with their right thumb while their right
 /// pinky holds Right Ctrl for completion.
 pub(crate) fn space_hands_free(key: TalkKey) -> bool {
-    !matches!(key, TalkKey::Off | TalkKey::Control | TalkKey::Combo(_))
+    !matches!(key, TalkKey::Off | TalkKey::Control | TalkKey::RightCommand | TalkKey::Combo(_))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -725,16 +736,64 @@ pub(crate) fn talk_keys(app: &AppHandle) -> (TalkKey, TalkKey) {
     }
 }
 
-/// The Do key in the beta until one is picked: one key, and none that an app
-/// in the background listens for. Alone, Right Shift is hardly ever pressed on
-/// a Mac; on Windows and Linux it is the Show key, so there it is F9. It was
-/// Ctrl+Shift+Space, which also opens 1Password.
+/// The Do key in the beta until one is picked, and none that an app in the
+/// background listens for. On a Mac it is Control+Shift+D. A key of its own
+/// (Right Shift, then Right Command until 2026-12-26) turned Do on and off by
+/// accident while the person typed and talked, because a tap is all it takes
+/// (owner). Control+D deletes a letter and ends a shell, Control+Option+D
+/// belongs to window managers (Rectangle), VoiceOver (the Dock) and JetBrains
+/// (Debug), and Control+Command+D looks a word up. Windows and Linux have F9:
+/// Right Shift is their Show key, Ctrl+Alt+D the pen, and browsers bookmark
+/// every tab with Ctrl+Shift+D.
 fn beta_do_key(mac: bool) -> TalkKey {
     if mac {
-        TalkKey::RightShift
+        TalkKey::Combo("Ctrl+Shift+KeyD")
     } else {
         TalkKey::Function(9)
     }
+}
+
+/// What to store about the Do key's default when nothing is stored yet.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn do_default_met(set_up: bool) -> &'static str {
+    if set_up {
+        "moved"
+    } else {
+        "new"
+    }
+}
+
+/// Remembers, once, whether this install knew the Do key's earlier default, so
+/// that only somebody who did is told of the new one.
+#[cfg(target_os = "macos")]
+fn note_do_default(app: &AppHandle) {
+    // As in `keep_earlier_keys`: a dev build cannot tell that setup was finished.
+    if !crate::onboarding::PERSIST_FLAGS || !crate::act::settings::ready_by_default(app) {
+        return;
+    }
+    let Ok(store) = app.store(crate::commands::SETTINGS_STORE) else {
+        return;
+    };
+    if store.get(DO_DEFAULT_STORE).is_some() {
+        return;
+    }
+    let met = do_default_met(crate::onboarding::completed(app));
+    store.set(DO_DEFAULT_STORE, serde_json::json!(met));
+    if let Err(err) = store.save() {
+        tracing::warn!("the Do key's default was not noted: {err}");
+    }
+}
+
+/// Did an update change the Do key this person has? Not when they picked one,
+/// turned Do off, or another key of theirs keeps the default from listening.
+fn do_key_moved(app: &AppHandle) -> bool {
+    let Ok(store) = app.store(crate::commands::SETTINGS_STORE) else {
+        return false;
+    };
+    cfg!(target_os = "macos")
+        && store.get(DO_DEFAULT_STORE).is_some_and(|met| met.as_str() == Some("moved"))
+        && store.get(DO_KEY_STORE).is_none()
+        && listening_keys(app)[2] == beta_do_key(true)
 }
 
 /// The Do key that listens: Off unless Do is on, this platform can use the
@@ -805,12 +864,24 @@ pub(crate) fn listening_keys(app: &AppHandle) -> [TalkKey; 3] {
     let (show, dictate) = talk_keys(app);
     let chosen = stored_key(app, DO_KEY_STORE).filter(|key| key_allowed_here(*key, TalkKind::Do).is_ok());
     let default = crate::act::settings::ready_by_default(app)
-        .then(|| beta_do_key(cfg!(target_os = "macos")));
+        .then(|| beta_do_key(cfg!(target_os = "macos")))
+        // A shortcut the person gave to the pen, say, stays the pen's.
+        .filter(|key| !combo::shortcut(*key).is_some_and(|keys| crate::recorder_actions::in_use(app, keys)));
     [
         show,
         dictate,
         resolve_do_key(crate::act::settings::enabled(app), chosen, default, (show, dictate)),
     ]
+}
+
+/// Does holding the Do key hold Command, or the modifiers of a combination?
+/// Then every key that a task presses could become a shortcut.
+pub(crate) fn do_key_makes_shortcuts(app: &AppHandle) -> bool {
+    makes_shortcuts(listening_keys(app)[2])
+}
+
+fn makes_shortcuts(key: TalkKey) -> bool {
+    matches!(key, TalkKey::RightCommand | TalkKey::Combo(_))
 }
 
 /// A saved key Windows and Linux can listen for: one of `win_allowed`, or a
@@ -1203,8 +1274,10 @@ fn key_allowed_here(key: TalkKey, kind: TalkKind) -> Result<(), String> {
         };
     }
     if cfg!(target_os = "macos") {
-        // The Mac never captures Right Ctrl (`captured_key`).
-        return if key == TalkKey::RightControl {
+        // The Mac never captures Right Ctrl (`captured_key`), and Command
+        // leaves no way to point during a show take.
+        let only_for_a_task = key == TalkKey::RightCommand && kind != TalkKind::Do;
+        return if key == TalkKey::RightControl || only_for_a_task {
             Err(crate::i18n::t("errors.talkKeyUnsupported"))
         } else {
             Ok(())
@@ -1357,9 +1430,8 @@ pub(crate) fn take_in_progress() -> bool {
     }
 }
 
-/// Transcribes a spoken task at each short pause while the key is held, and
-/// opens the app it names, if that is all it asks for. `held` says whether the
-/// key still is.
+/// Transcribes a spoken task at each short pause while the key is held, so
+/// that what is clear by then can start. `held` says whether the key still is.
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 fn hear_task_ahead(
     ahead: crate::dictation::ahead::Ahead,
@@ -1367,9 +1439,9 @@ fn hear_task_ahead(
     held: impl Fn() -> bool + Send + 'static,
 ) -> crate::dictation::ahead::Ahead {
     let app = app.clone();
-    ahead.for_a_task(move |heard| {
+    ahead.for_a_task(move |heard, settled| {
         if let Some(words) = crate::dictation::task_words(heard).filter(|_| held()) {
-            crate::act::heard_so_far(&app, &words);
+            crate::act::heard_so_far(&app, &words, settled);
         }
     })
 }
@@ -1438,6 +1510,7 @@ pub fn init(app: &AppHandle) {
             crate::sound_cue::preload();
         }
         keep_earlier_keys(app);
+        note_do_default(app);
         mac::init(app);
     }
     #[cfg(any(target_os = "windows", target_os = "linux"))]
@@ -1500,6 +1573,8 @@ pub(crate) mod tip_triggers {
     /// TalkIntro on the first launch of an install that finished setup on
     /// an earlier version.
     const LAUNCH_MS: u64 = 20_000;
+    /// DoKey: soon after a launch, before the old key is tried in vain.
+    const DO_KEY_MS: u64 = 5_000;
     /// TalkHandsFree: after a hold at least this long, double-tap would
     /// have saved holding the key.
     const LONG_HOLD_MS: u64 = 8_000;
@@ -1508,6 +1583,8 @@ pub(crate) mod tip_triggers {
     const HANDS_FREE_TIP_MS: u64 = 250;
     /// The tip after a paste waits this long, so the paste has landed.
     const AFTER_PASTE_MS: u64 = 1_500;
+    /// And after a task of Do, so that its result is read first.
+    const DO_OVER_MS: u64 = 3_000;
 
     /// The talk take the tips know about. Set when a take starts; it never
     /// outlives the take's session (`take_ended`).
@@ -1588,8 +1665,16 @@ pub(crate) mod tip_triggers {
     /// A launch of an install whose setup is done: the talk intro for an
     /// install that finished setup before tips existed, about 20 s in. Once:
     /// after it shows it is seen. Skipped (and tried on the next launch)
-    /// when a take or recording runs then.
+    /// when a take or recording runs then. Somebody whose Do key an update
+    /// changed hears of that instead.
     pub(crate) fn launched_after_setup(app: &AppHandle) {
+        if tips::wanted(app, TipId::DoKey) && super::do_key_moved(app) {
+            let check = app.clone();
+            tips::offer_after(app, TipId::DoKey, DO_KEY_MS, move || {
+                idle(&check) && super::do_key_moved(&check)
+            });
+            return;
+        }
         intro_after(app, LAUNCH_MS);
     }
 
@@ -1621,7 +1706,7 @@ pub(crate) mod tip_triggers {
         match kind {
             TalkKind::Show => seen(app, TipId::TalkIntro),
             TalkKind::Dictate => seen(app, TipId::DictateIntro),
-            TalkKind::Do => {}
+            TalkKind::Do => seen(app, TipId::DoKey),
         }
         // No card while they talk: the tips for this take come after its
         // paste (`pasted`). The one exception is how to stop hands-free.
@@ -1698,6 +1783,21 @@ pub(crate) mod tip_triggers {
     fn take_for_paste(kind: TalkKind) -> Option<Take> {
         let take = TAKE.lock().or(*LAST.lock());
         take.filter(|t| t.kind == kind)
+    }
+
+    /// Do is over for now: nothing runs and it does not listen. Now somebody who
+    /// probably speaks another language too hears of the model that knows it.
+    pub(crate) fn do_over(app: &AppHandle) {
+        if !tips::wanted(app, TipId::DoLanguages) {
+            return;
+        }
+        let asks = app.clone();
+        tips::offer_after(app, TipId::DoLanguages, DO_OVER_MS, move || {
+            idle(&asks)
+                && !crate::do_mode::on()
+                && !crate::act::running()
+                && crate::transcription_models::more_languages(&asks).is_some()
+        });
     }
 
     /// A take's paste. `pasted`: the keystroke was sent
@@ -2053,15 +2153,17 @@ const OPTION_FLAG: u64 = 0x0008_0000;
 const COMMAND_FLAG: u64 = 0x0010_0000;
 const LEFT_SHIFT_BIT: u64 = 0x2;
 const RIGHT_SHIFT_BIT: u64 = 0x4;
+const LEFT_COMMAND_BIT: u64 = 0x8;
+const RIGHT_COMMAND_BIT: u64 = 0x10;
 const LEFT_OPTION_BIT: u64 = 0x20;
 const RIGHT_OPTION_BIT: u64 = 0x40;
 
 /// For a modifier talk key: whether it is down, and whether another modifier
 /// is down with it, which makes the press a shortcut (Option+Shift, the
-/// Control+Shift pointer). Control stays free with every key but Control
-/// itself, so Flare can point during a take. Command is never a talk key:
-/// Flare ignores Control while Command is held. `None` for keys that are not
-/// modifiers.
+/// Control+Shift pointer). Control stays free with the keys that show and
+/// dictate but Control itself, so Flare can point during a take. The right
+/// Command key is for tasks only: Flare ignores Control while Command is held.
+/// `None` for keys that are not modifiers.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn modifier_keys(key: TalkKey, flags: u64) -> Option<(bool, bool)> {
     let has = |mask: u64| flags & mask != 0;
@@ -2075,6 +2177,10 @@ fn modifier_keys(key: TalkKey, flags: u64) -> Option<(bool, bool)> {
         TalkKey::RightShift => (
             has(SHIFT_FLAG) && has(RIGHT_SHIFT_BIT),
             has(COMMAND_FLAG | OPTION_FLAG),
+        ),
+        TalkKey::RightCommand => (
+            has(COMMAND_FLAG) && has(RIGHT_COMMAND_BIT),
+            has(LEFT_COMMAND_BIT | SHIFT_FLAG | OPTION_FLAG | CONTROL_FLAG),
         ),
         // Right Ctrl is a Windows key; the Mac never captures it.
         TalkKey::Off
@@ -2098,8 +2204,9 @@ fn captured_key(flags: u64, fn_down: bool, keys_down: &[u16]) -> Option<Result<T
         (has(OPTION_FLAG) && has(RIGHT_OPTION_BIT), Ok(TalkKey::RightOption)),
         (has(OPTION_FLAG) && has(LEFT_OPTION_BIT), Ok(TalkKey::Option)),
         (has(CONTROL_FLAG), Ok(TalkKey::Control)),
-        // Command never talks: Flare ignores Control while it is held.
-        (has(COMMAND_FLAG), Err(())),
+        // For a task (`key_allowed_here`). The left one is in every shortcut.
+        (has(COMMAND_FLAG) && has(RIGHT_COMMAND_BIT), Ok(TalkKey::RightCommand)),
+        (has(COMMAND_FLAG) && (has(LEFT_COMMAND_BIT) || !has(RIGHT_COMMAND_BIT)), Err(())),
         (has(SHIFT_FLAG) && has(RIGHT_SHIFT_BIT), Ok(TalkKey::RightShift)),
         (has(SHIFT_FLAG) && has(LEFT_SHIFT_BIT), Err(())),
         ((fn_down || has(FN_FLAG)) && !function, Ok(TalkKey::Fn)),
@@ -2290,6 +2397,14 @@ pub(crate) mod combo {
             }
         }
         result
+    }
+
+    /// Another shortcut of Clipy's moved: Do's default may have waited for the
+    /// one that it left (`listening_keys`). Not on the main thread (`sync`).
+    pub(crate) fn a_shortcut_changed(app: &AppHandle) {
+        if let Err(err) = sync(app) {
+            tracing::warn!("a talk key combination is not available: {err}");
+        }
     }
 
     /// Whether a talk key uses `keys`, so no other shortcut takes them.
@@ -3344,13 +3459,21 @@ mod mac {
                 );
                 match action {
                     // During a task: the tap ends Do mode, not the task.
-                    Some(TalkAction::Start(_)) if kind == TalkKind::Do && crate::do_mode::on() => {
+                    // Held, it listens to what the person has to say to it.
+                    Some(TalkAction::Start(how))
+                        if kind == TalkKind::Do
+                            && crate::do_mode::on()
+                            && !(how == TalkMode::Hold && crate::act::can_be_told(&app)) =>
+                    {
                         crate::do_mode::off();
                         trackers[i].clear_active();
                     }
                     Some(TalkAction::Start(mode)) => {
                         if kind == TalkKind::Do && mode == TalkMode::HandsFree {
                             crate::do_mode::turn_on();
+                        } else if kind == TalkKind::Do {
+                            // Only a hold during a task comes here in Do mode.
+                            crate::do_mode::lend();
                         } else {
                             crate::do_mode::off();
                         }
@@ -3374,7 +3497,10 @@ mod mac {
                         let unused = kind == TalkKind::Do
                             && mode == Some(TalkMode::HandsFree)
                             && crate::do_mode::nothing_said();
-                        crate::do_mode::off();
+                        // The end of a hold does not end what it was lent by.
+                        if kind != TalkKind::Do || mode != Some(TalkMode::Hold) {
+                            crate::do_mode::off();
+                        }
                         request_end(&app, if unused { End::Cancel } else { End::Stop });
                     }
                     Some(TalkAction::Cancel) => {
@@ -3416,6 +3542,7 @@ mod mac {
                 Step::Run => (StopReason::Paused, End::Stop),
                 Step::Quiet => {
                     do_mode::off();
+                    super::tip_triggers::do_over(app);
                     (StopReason::Quiet, End::Cancel)
                 }
             };
@@ -4209,7 +4336,10 @@ mod mac {
         crate::dictation::pill::hide(app);
         if kind == TalkKind::Do {
             match outcome {
-                Outcome::Paste(words) => crate::act::run_spoken(app, words),
+                Outcome::Paste(words) => {
+                    crate::act::pointing::heard(&segments);
+                    crate::act::run_spoken(app, words);
+                }
                 _ if crate::do_mode::words_dropped() => {}
                 // A cough: Do mode listens once more.
                 Outcome::NothingHeard if crate::do_mode::on() => crate::do_mode::heard_no_words(),
@@ -4564,13 +4694,21 @@ mod win {
                 );
                 match action {
                     // During a task: the tap ends Do mode, not the task.
-                    Some(TalkAction::Start(_)) if kind == TalkKind::Do && crate::do_mode::on() => {
+                    // Held, it listens to what the person has to say to it.
+                    Some(TalkAction::Start(how))
+                        if kind == TalkKind::Do
+                            && crate::do_mode::on()
+                            && !(how == TalkMode::Hold && crate::act::can_be_told(&app)) =>
+                    {
                         crate::do_mode::off();
                         trackers[i].clear_active();
                     }
                     Some(TalkAction::Start(mode)) => {
                         if kind == TalkKind::Do && mode == TalkMode::HandsFree {
                             crate::do_mode::turn_on();
+                        } else if kind == TalkKind::Do {
+                            // Only a hold during a task comes here in Do mode.
+                            crate::do_mode::lend();
                         } else {
                             crate::do_mode::off();
                         }
@@ -4593,7 +4731,10 @@ mod win {
                         let unused = kind == TalkKind::Do
                             && mode == Some(TalkMode::HandsFree)
                             && crate::do_mode::nothing_said();
-                        crate::do_mode::off();
+                        // The end of a hold does not end what it was lent by.
+                        if kind != TalkKind::Do || mode != Some(TalkMode::Hold) {
+                            crate::do_mode::off();
+                        }
                         request_end(&app, if unused { End::Cancel } else { End::Stop });
                     }
                     Some(TalkAction::Cancel) => {
@@ -4635,6 +4776,7 @@ mod win {
                 Step::Run => (StopReason::Paused, End::Stop),
                 Step::Quiet => {
                     do_mode::off();
+                    super::tip_triggers::do_over(app);
                     (StopReason::Quiet, End::Cancel)
                 }
             };
@@ -5368,7 +5510,10 @@ mod win {
         crate::dictation::pill::hide(app);
         if kind == TalkKind::Do {
             match outcome {
-                Outcome::Paste(words) => crate::act::run_spoken(app, words),
+                Outcome::Paste(words) => {
+                    crate::act::pointing::heard(&segments);
+                    crate::act::run_spoken(app, words);
+                }
                 _ if crate::do_mode::words_dropped() => {}
                 // A cough: Do mode listens once more.
                 Outcome::NothingHeard if crate::do_mode::on() => crate::do_mode::heard_no_words(),
@@ -5427,13 +5572,45 @@ mod tests {
         assert_eq!(resolve_do_key(true, Some(TalkKey::RightOption), None, others), TalkKey::Off);
         // The beta has one, which gives way like any other.
         let mac = Some(beta_do_key(true));
-        assert_eq!(resolve_do_key(true, None, mac, MAC_DEFAULT_KEYS), TalkKey::RightShift);
+        assert_eq!(resolve_do_key(true, None, mac, MAC_DEFAULT_KEYS).as_str(), "Ctrl+Shift+KeyD");
+        // In the one spelling a combination is stored in, and allowed for Do.
+        assert_eq!(TalkKey::parse("Shift+Control+KeyD"), mac);
+        assert_eq!(combo::refusal(beta_do_key(true), TalkKind::Do), None);
+        // A key that was picked stays.
+        assert_eq!(resolve_do_key(true, Some(TalkKey::RightShift), mac, MAC_DEFAULT_KEYS), TalkKey::RightShift);
         assert_eq!(resolve_do_key(false, None, mac, MAC_DEFAULT_KEYS), TalkKey::Off);
         assert_eq!(resolve_do_key(true, Some(TalkKey::Off), mac, MAC_DEFAULT_KEYS), TalkKey::Off, "cleared");
-        assert_eq!(resolve_do_key(true, None, mac, (TalkKey::RightShift, TalkKey::Fn)), TalkKey::Off);
+        assert_eq!(resolve_do_key(true, Some(TalkKey::RightCommand), mac, MAC_DEFAULT_KEYS), TalkKey::RightCommand);
+        assert_eq!(resolve_do_key(true, None, mac, (beta_do_key(true), TalkKey::Fn)), TalkKey::Off);
         let pc = beta_do_key(false);
         assert_eq!(resolve_do_key(true, None, Some(pc), WINDOWS_DEFAULT_KEYS), TalkKey::Function(9));
         assert!(win_allowed(pc));
+    }
+
+    #[test]
+    fn only_an_install_that_was_set_up_before_met_the_earlier_do_key() {
+        assert_eq!(do_default_met(true), "moved");
+        assert_eq!(do_default_met(false), "new");
+    }
+
+    #[test]
+    fn a_task_waits_while_the_do_key_would_make_its_keys_shortcuts() {
+        for key in [beta_do_key(true), TalkKey::RightCommand, TalkKey::parse("Meta+KeyE").unwrap()] {
+            assert!(makes_shortcuts(key), "{key:?}");
+        }
+        for key in [TalkKey::Fn, TalkKey::RightShift, TalkKey::Function(9), TalkKey::Off] {
+            assert!(!makes_shortcuts(key), "{key:?}");
+        }
+    }
+
+    #[test]
+    fn the_do_combination_is_tapped_like_a_key() {
+        let mut tracker = TalkTracker::for_kind(TalkKind::Do);
+        let mut read = |down, at| tracker.update(keys(down), at);
+        assert_eq!(read(true, 0), None);
+        assert_eq!(read(false, 90), Some(TalkAction::Start(TalkMode::HandsFree)));
+        assert_eq!(read(true, 4_000), None);
+        assert_eq!(read(false, 4_090), Some(TalkAction::Stop));
     }
 
     #[test]
@@ -5977,6 +6154,7 @@ mod tests {
     #[test]
     fn ctrl_keeps_ctrl_space_and_the_other_keys_take_space() {
         assert!(!space_hands_free(TalkKey::Control));
+        assert!(!space_hands_free(TalkKey::RightCommand), "Spotlight");
         assert!(!space_hands_free(TalkKey::Off));
         for key in [
             TalkKey::RightControl,
@@ -6324,6 +6502,12 @@ mod tests {
         assert_eq!(modifier_keys(TalkKey::RightShift, 0x60105), Some((true, false)));
         assert_eq!(modifier_keys(TalkKey::RightShift, 0x120104), Some((true, true)));
         assert_eq!(modifier_keys(TalkKey::Fn, 0x800100), None);
+        // The right Command key alone is for a task. With anything else, or on
+        // the left, it is a shortcut.
+        assert_eq!(modifier_keys(TalkKey::RightCommand, 0x100110), Some((true, false)));
+        assert_eq!(modifier_keys(TalkKey::RightCommand, 0x100108), Some((false, true)));
+        assert_eq!(modifier_keys(TalkKey::RightCommand, 0x120112), Some((true, true)));
+        assert_eq!(modifier_keys(TalkKey::RightCommand, 0x180130), Some((true, true)));
     }
 
     #[test]
@@ -6331,7 +6515,9 @@ mod tests {
         assert_eq!(captured_key(0x80120, false, &[]), Some(Ok(TalkKey::Option)));
         assert_eq!(captured_key(0x80140, false, &[]), Some(Ok(TalkKey::RightOption)));
         assert_eq!(captured_key(0x40101, false, &[]), Some(Ok(TalkKey::Control)));
-        assert_eq!(captured_key(0x100110, false, &[]), Some(Err(())));
+        assert_eq!(captured_key(0x100110, false, &[]), Some(Ok(TalkKey::RightCommand)));
+        assert_eq!(captured_key(0x100108, false, &[]), Some(Err(())), "the left one");
+        assert_eq!(captured_key(0x100118, false, &[]), Some(Err(())), "both");
         assert_eq!(captured_key(0x20104, false, &[]), Some(Ok(TalkKey::RightShift)));
         assert_eq!(captured_key(0x800100, false, &[]), Some(Ok(TalkKey::Fn)));
         assert_eq!(captured_key(0x100, false, &[96]), Some(Ok(TalkKey::Function(5))));
@@ -6549,6 +6735,7 @@ mod tests {
             TalkKey::Control,
             TalkKey::Fn,
             TalkKey::RightShift,
+            TalkKey::RightCommand,
             TalkKey::Function(1),
             TalkKey::Function(20),
         ] {

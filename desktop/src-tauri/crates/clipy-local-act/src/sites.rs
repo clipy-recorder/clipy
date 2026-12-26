@@ -262,12 +262,13 @@ pub(crate) fn is_front_or_search(url: &str) -> bool {
     })
 }
 
-static SEARCH: LazyLock<[Regex; 4]> = LazyLock::new(|| {
+static SEARCH: LazyLock<[Regex; 5]> = LazyLock::new(|| {
     [
         r"(?i)^(?:open|go to|launch)(?: up)? (?P<site>[\w. ]+?),? (?:and |then |and then )(?:search|look)(?: up)?(?: for)? (?P<words>.+)$",
         r"(?i)^(?:search|look)(?: up| for)? (?P<words>.+) on (?P<site>[\w. ]+)$",
-        r"(?i)^search (?P<site>[\w. ]+?) for (?P<words>.+)$",
+        r"(?i)^(?:search|look)(?: on)? (?P<site>[\w. ]+?) for (?P<words>.+)$",
         r"(?i)^(?P<site>google) (?P<words>.+)$",
+        r"(?i)^(?:search|look)(?: up| for)? (?P<words>.+) (?P<site>online)$",
     ]
     .map(|p| Regex::new(p).expect("a valid pattern"))
 });
@@ -276,6 +277,12 @@ static SEARCH: LazyLock<[Regex; 4]> = LazyLock::new(|| {
 /// words go on with the task is for the model to say.
 static MORE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)\b(?:and|then)\b|[,;]").expect("a valid pattern"));
+
+/// "Search the web" is a search on Google.
+const WEB: &[&str] = &["web", "theweb", "internet", "theinternet", "online"];
+
+/// "Look it up on Google" does not say what.
+const POINTS: &[&str] = &["it", "this", "that", "them", "these", "those"];
 
 /// Said after "Google", these are its products.
 const PRODUCTS: &[&str] = &[
@@ -297,7 +304,13 @@ pub(crate) fn search(said: &str) -> Option<String> {
         if site(said).is_some() || MORE.is_match(words) || words.chars().count() > 200 {
             return None;
         }
-        let address = find(&found["site"])?.2?;
+        let low = words.to_lowercase();
+        if POINTS.contains(&low.trim_end_matches(" up")) {
+            return None;
+        }
+        let on = &found["site"];
+        let web = WEB.contains(&plain(on).as_str());
+        let address = find(if web { "google" } else { on })?.2?;
         let mut url = String::from(address);
         for byte in words.bytes() {
             if byte.is_ascii_alphanumeric() || b"-_.~".contains(&byte) {
@@ -359,6 +372,26 @@ mod tests {
                 "search for café on Google Maps",
                 "https://www.google.com/maps/search/caf%C3%A9",
             ),
+            (
+                "search the web for cheap flights",
+                "https://www.google.com/search?q=cheap%20flights",
+            ),
+            (
+                "search the internet for that new phone",
+                "https://www.google.com/search?q=that%20new%20phone",
+            ),
+            (
+                "search Google for cats",
+                "https://www.google.com/search?q=cats",
+            ),
+            (
+                "look up opening hours online",
+                "https://www.google.com/search?q=opening%20hours",
+            ),
+            (
+                "search for running shoes on the web",
+                "https://www.google.com/search?q=running%20shoes",
+            ),
         ] {
             assert_eq!(search(said).as_deref(), Some(url), "{said}");
         }
@@ -372,6 +405,11 @@ mod tests {
             "search YouTube for cats and play the first one",
             "search for shoes on Amazon, then add them to the cart",
             "search Notes for milk",
+            "look it up on Google",
+            "search the web for this",
+            "search the web",
+            "search the web page for prices",
+            "search the web for flights and book the first one",
         ] {
             assert_eq!(search(said), None, "{said}");
         }

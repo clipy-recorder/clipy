@@ -34,7 +34,8 @@
       "signedInAs": "Sesión iniciada como {email}",
       "signOut": "Cerrar sesión",
       "doTask": "Hacer una tarea (beta)…",
-      "clipboardHistory": "Historial del portapapeles…"
+      "clipboardHistory": "Historial del portapapeles…",
+      "reportProblem": "Informar de un problema…"
     },
     "appMenu": {
       "checkForUpdates": "Buscar actualizaciones…",
@@ -97,6 +98,9 @@
       "doDone": "Tu tarea está lista. Mira lo que hizo Clipy en la tarjeta de tu pantalla.",
       "doQuestion": "Clipy tiene una pregunta sobre tu tarea. Está en la tarjeta de tu pantalla.",
       "doNotFinished": "Tu tarea no está terminada. La tarjeta de tu pantalla dice por qué.",
+      "doCarriesOn": "Se alcanzó el límite de {name}. Sigue {next}.",
+      "doTookOver": "Se alcanzó el límite de {name}, así que siguió {next}.",
+      "doPointed": "«{word}» es {name}",
       "doStartFailed": "Clipy no pudo escuchar tu tarea: {reason}",
       "doEndingSoon": "Sigue escuchando. Tu tarea empieza sola en 30 segundos. Toca tu tecla de Do para empezarla ahora.",
       "doNoWords": "No se oyó ninguna voz, así que no se hizo nada.",
@@ -207,6 +211,9 @@
       "doNoLocalModel": "Escribe el nombre de un modelo de este equipo en Ajustes de Clipy, Do.",
       "doCloudModel": "Ese es un modelo en la nube: no funciona en este equipo. Elige un modelo que hayas descargado.",
       "doNotAgreed": "Clipy pregunta antes de que una tarea envíe algo a un modelo. Léelo y acéptalo en Ajustes de Clipy, Do.",
+      "doLimit": "Se alcanzó el límite de {name}.",
+      "doChooseBackup": "Puedes elegir un respaldo en Ajustes de Clipy, Do.",
+      "doBackupNotReady": "Tu respaldo aún no está listo. Míralo en Ajustes de Clipy, Do.",
       "doNoStopKey": "Clipy no pudo vigilar la tecla Esc, así que la tarea no empezó. Cierra otras apps que controlen el teclado e inténtalo de nuevo.",
       "doInstalling": "La app auxiliar ya se está instalando.",
       "doInstallFailed": "La app auxiliar no se instaló: {reason}",
@@ -216,7 +223,25 @@
       "talkComboTypes": "Mayúsculas con una letra o un número la escribe. Añade Control, Opción, Comando o Alt, o usa Mayúsculas con F1 a F20.",
       "talkComboPoints": "Mantener Control señala cosas mientras muestras. Para Clipy Show, elige una combinación sin Control.",
       "talkComboTaken": "Otra app ya usa esa combinación. Elige otra.",
-      "shortcutsBusy": "Termina de hablar y después restablece los atajos."
+      "shortcutsBusy": "Termina de hablar y después restablece los atajos.",
+      "doControlModelUnsupported": "El modelo que elige controles no puede funcionar en este ordenador.",
+      "doControlModelFailed": "El modelo no se descargó: {reason}",
+      "doControlModelRoom": "No hay espacio libre suficiente para el modelo. Libera {gigabytes} GB más.",
+      "doSavedMode": "Las tareas guardadas se ejecutan en Background o Drive. Elige uno en Ajustes de Clipy, Do.",
+      "doSavedText": "Primero rellena todos los textos.",
+      "doSavedName": "Ponle a la tarea un nombre con letras o números.",
+      "doSavedNameTaken": "Otra tarea guardada ya tiene ese nombre. Elige otro.",
+      "doSavedSecret": "Parece una contraseña, un código o una clave. Clipy no los guarda. Deja que lo pregunte cada vez.",
+      "doSavedGone": "Esa tarea ya no está.",
+      "doSavedFailed": "La tarea no se guardó: {reason}",
+      "guideNoLink": "Ese no es el enlace de un tutorial que Clipy pueda leer. Pega el enlace de un vídeo.",
+      "guideHelper": "No se pudo descargar yt-dlp, que lee los subtítulos. Comprueba tu conexión e inténtalo de nuevo.",
+      "guideOffline": "No se pudo leer el tutorial. Comprueba tu conexión e inténtalo de nuevo.",
+      "guideSignIn": "YouTube no comparte ahora los subtítulos con este ordenador. Espera unos minutos e inténtalo de nuevo.",
+      "guideNotShared": "YouTube no dio acceso a ese vídeo. Comprueba que el enlace sea correcto y que el vídeo sea público.",
+      "guideNoCaptions": "Este vídeo no tiene subtítulos, así que no hay texto del que sacar los pasos. Prueba con otro tutorial.",
+      "guideNotOpen": "Esa grabación ya no existe, o no puedes abrirla con esta cuenta.",
+      "guideNoWords": "En esa grabación no se dice ni se pulsa nada, así que no hay pasos que mostrar."
     },
     "sources": {
       "chooseInSystemDialogLinux": "Elegir en el cuadro de diálogo del sistema"
@@ -253,6 +278,25 @@
     },
     "tips": {
       "previewDuringRecording": "Termina primero la grabación."
+    },
+    "doTeach": {
+      "saved": "Cuando digas “{said}”, Clipy entenderá “{means}”. Di “forget that” para deshacerlo.",
+      "savedNote": "Clipy lo tendrá en cuenta en cada tarea: “{means}”. Di “forget that” para deshacerlo.",
+      "forgot": "Olvidado: “{what}”.",
+      "nothing": "Todavía no hay nada guardado. Prueba con “Remember, my mail means Gmail.”",
+      "listed": "Lo que le enseñaste a Clipy está en Ajustes de Clipy, Do. Puedes quitarlo ahí.",
+      "empty": "Di o escribe qué significa, por ejemplo “Remember, my mail means Gmail.”",
+      "secret": "Eso parece una contraseña, un código o un número de tarjeta. Guárdalo en un gestor de contraseñas.",
+      "stop": "Esas palabras siempre detienen una tarea, así que no pueden significar otra cosa.",
+      "full": "No queda espacio. Quita algo en Ajustes de Clipy, Do."
+    },
+    "guide": {
+      "name": "Guía en vivo",
+      "title": "Guía: {title}",
+      "untitled": "Sin título",
+      "reading": "Leyendo el tutorial",
+      "gettingHelper": "Descargando yt-dlp, que lee los subtítulos",
+      "making": "Preparando los pasos"
     }
   },
   "app": {
@@ -326,7 +370,8 @@
       "shortcuts": "Atajos",
       "advanced": "Avanzado",
       "show": "Mostrar y contar",
-      "clipboard": "Portapapeles"
+      "clipboard": "Portapapeles",
+      "report": "Informar de un problema"
     },
     "clipboardSubtitle": {
       "off": "Pega cualquier cosa que copiaste antes. Se queda en esta {device}.",
@@ -549,6 +594,92 @@
       "changeKeysHint": "Elige una tecla que sea cómoda de mantener pulsada mientras hablas.",
       "openShortcuts": "Abrir Atajos",
       "unsupported": "Clipy Show necesita una sesión X11. Elígela al iniciar sesión en tu computadora y vuelve a abrir Clipy."
+    },
+    "report": {
+      "intro": "Cuéntale al equipo de Clipy qué falló. El informe se queda en este {device} hasta que pulses Enviar.",
+      "introLocal": "Desde aquí no se envía nada. Copia el informe o abre un issue en GitHub.",
+      "message": {
+        "label": "¿Qué pasó?",
+        "placeholder": "Qué hiciste, qué esperabas y qué ocurrió en su lugar."
+      },
+      "email": {
+        "label": "Tu correo (opcional)",
+        "hint": "Solo para poder responderte."
+      },
+      "items": {
+        "title": "Qué enviamos",
+        "titleLocal": "Qué contiene el informe",
+        "intro": "Lo que escribiste arriba y cada elemento de abajo que esté activado. Nada más. Las grabaciones, tu pantalla, el dictado y las tareas de Do nunca forman parte del informe.",
+        "account": "Tu cuenta de Clipy",
+        "app": "Versión de la app",
+        "system": "Tu sistema",
+        "unknown": "No se pudo leer"
+      },
+      "log": {
+        "title": "Registro reciente de la app",
+        "subtitle": "Lo que hizo la app desde que se abrió, con horas en UTC. Es lo que más ayuda a encontrar la causa. Los nombres, rutas de archivos, enlaces y todo lo que la app no reconoce aparecen como [hidden]. Léelo y después actívalo.",
+        "empty": "El registro aún está vacío.",
+        "refresh": "Leer el registro de nuevo"
+      },
+      "exact": "Ver el informe exacto",
+      "send": "Enviar informe",
+      "sending": "Enviando…",
+      "copy": "Copiar informe",
+      "copied": "Copiado",
+      "openIssue": "Abrir un issue público",
+      "publicNote": "Los issues de GitHub son públicos: cualquiera puede leerlos. Solo se rellenan la versión de la app y tu sistema.",
+      "errors": {
+        "email": "Esa dirección de correo no parece correcta. Corrígela o déjala vacía.",
+        "sign_in": "No se envió: tu sesión ha terminado. Inicia sesión de nuevo, o desactiva Tu cuenta de Clipy arriba y envíalo sin ella.",
+        "busy": "No se envió: hubo demasiados informes en la última hora. Tu texto sigue aquí. Inténtalo más tarde.",
+        "offline": "No se envió: no se pudo conectar con Clipy. Tu texto sigue aquí. Inténtalo cuando tengas conexión, o cópialo y escribe a {support}.",
+        "unconfirmed": "No pudimos confirmar que llegó. Tu texto sigue aquí. Inténtalo de nuevo, o cópialo y escribe a {support}.",
+        "failed": "No se envió. Tu texto sigue aquí. Inténtalo de nuevo, o cópialo y escribe a {support}."
+      },
+      "sent": {
+        "title": "Enviado. Gracias.",
+        "confirmed": "Enviamos una confirmación a {email} y responderemos en ese mismo hilo de correo.",
+        "typed": "Escribiremos a {email} si necesitamos saber más.",
+        "noAnswer": "No dejaste un correo, así que no podemos responderte.",
+        "again": "Enviar otro informe"
+      }
+    },
+    "do": {
+      "controlModel": {
+        "title": "Modelo Gemma para Do (opcional)",
+        "choice": "Tú eliges: Do funciona sin él. No se descarga ni se usa nada hasta que pulses Descargar, y puedes desactivarlo o eliminarlo cuando quieras.",
+        "what": "Cuando pides pulsar una sola cosa y tus palabras casi nombran un botón o un enlace, un modelo pequeño en este Mac elige a cuál te refieres. Es más rápido que preguntar al modelo de arriba, que sigue decidiendo cuando este no está seguro. Clipy pregunta antes de cualquier acción delicada, como hasta ahora.",
+        "facts": "La descarga ocupa {size} GB y viene de Hugging Face. El modelo se queda en este Mac y funciona sin internet, y nada de lo que lee se envía a ningún sitio. Entiende mejor el inglés y usa unos 3 GB de memoria mientras utilizas esta función. El primer inicio tarda alrededor de medio minuto.",
+        "licence": "Gemma 4 E2B Skyfall, de Kamil Pyć, creado a partir de Gemma 4 de Google. Licencia Apache 2.0.",
+        "about": "Sobre el modelo y su licencia",
+        "needs": "Este Mac no puede ejecutarlo. Necesita macOS 27 o posterior y 16 GB de memoria.",
+        "download": "Descargar ({size} GB)",
+        "goOn": "Continuar la descarga",
+        "starting": "Iniciando…",
+        "downloading": "Descargando… {percent}%",
+        "stop": "Detener",
+        "ready": "Descargado.",
+        "remove": "Eliminar",
+        "removing": "Eliminando…"
+      },
+      "saved": {
+        "title": "Tareas guardadas",
+        "hint": "Clipy las repite paso a paso, sin IA. Di o escribe el nombre, o pulsa Ejecutar. Se quedan en este equipo.",
+        "last": "Última tarea",
+        "saveLast": "Guardar para repetir",
+        "steps": "{count, plural, one {# paso.} other {# pasos.}}",
+        "asks": "Pregunta por: {fields}",
+        "run": "Ejecutar",
+        "runNamed": "Ejecutar {name}",
+        "rename": "Cambiar nombre",
+        "delete": "Eliminar",
+        "name": "Nombre",
+        "save": "Guardar",
+        "cancel": "Cancelar"
+      },
+      "data": {
+        "guide": "Cuando inicias una guía desde una grabación o un tutorial, también se incluyen su título y su texto. Clipy lo indica antes de cada una."
+      }
     }
   },
   "ui": {
@@ -1334,7 +1465,9 @@
       "signedInAs": "Sesión iniciada como <b>{email}</b>.",
       "signedIn": "Ya iniciaste sesión.",
       "waiting": "Termina de iniciar sesión en tu navegador. Esta ventana avanza sola.",
-      "body": "Tus grabaciones, enlaces y transcripciones viven en tu cuenta de Clipy. Abriremos tu navegador para que inicies sesión con Google y luego te traeremos directo de vuelta aquí."
+      "body": "Tus grabaciones, enlaces y transcripciones viven en tu cuenta de Clipy. Abriremos tu navegador para que inicies sesión con Google y luego te traeremos directo de vuelta aquí.",
+      "withoutAccount": "Usar sin cuenta",
+      "withoutAccountHint": "Graba y transcribe en este {device}. Inicia sesión cuando quieras para tener enlaces para compartir."
     },
     "screen": {
       "title": "Deja que Clipy vea tu pantalla",
@@ -1627,6 +1760,10 @@
       "confirmWindows": "{count, plural, one {# grabación tiene} other {# grabaciones tienen}} más de {days} días y se moverán a la Papelera de reciclaje ahora. Las que tienen estrella se quedan.",
       "apply": "Cambiar",
       "cancel": "Cancelar"
+    },
+    "actions": {
+      "guideMe": "Guíame",
+      "guideMeHint": "Hazlo tú: Clipy muestra cada paso de esta grabación en tu pantalla y te espera."
     }
   },
   "cloudUpload": {
@@ -1643,5 +1780,49 @@
     "hint": "Añade esta grabación a tu biblioteca de Clipy y copia un enlace para compartir. La copia en este {device} se queda.",
     "title": "Compartir un enlace",
     "body": "Añade esta grabación a tu biblioteca de Clipy con un enlace para compartir. Cualquiera con el enlace puede verla sin registrarse. Clipy la transcribe, escribe un resumen y elige los momentos clave. El vídeo y sus datos de clics y puntero se envían a Clipy; la copia en este {device} se queda como está."
+  },
+  "act": {
+    "ended": {
+      "title": {
+        "lost": "Un paso ya no encaja"
+      },
+      "saveToRepeat": "Guardar para repetir",
+      "finishWithAi": "Terminar con IA",
+      "cannotSave": {
+        "place": "No se puede guardar para repetir: hizo clic en un lugar sin nombre.",
+        "drag": "No se puede guardar para repetir: arrastró algo.",
+        "text": "No se puede guardar para repetir: escribió donde ningún campo tiene nombre.",
+        "address": "No se puede guardar para repetir: abrió una dirección privada.",
+        "other": "No se puede guardar para repetir."
+      }
+    },
+    "saved": {
+      "title": "Guardar para repetir",
+      "name": "Nombre",
+      "textFor": "Texto para \"{field}\"",
+      "textToType": "Texto que se escribirá",
+      "asked": "Lo escribes cuando se ejecute la tarea",
+      "ask": "Preguntarme cada vez",
+      "secret": "Se pregunta cada vez. Clipy nunca guarda códigos ni inicios de sesión.",
+      "hint": "Di o escribe este nombre para repetirla. Se queda en este equipo y no necesita IA.",
+      "fillHint": "Solo se usa esta vez.",
+      "save": "Guardar",
+      "run": "Ejecutar",
+      "cancel": "Cancelar"
+    },
+    "guide": {
+      "step": "Paso {at} de {of}",
+      "back": "Atrás"
+    },
+    "box": {
+      "hint": "Enter para empezar, Esc para cerrar. Pega un enlace de YouTube para que Clipy te guíe.",
+      "guide": {
+        "what": "Clipy muestra cada clic en tu pantalla y espera a que lo hagas. El texto de este tutorial va a {name}, que prepara los pasos.",
+        "whatLocal": "Clipy muestra cada clic en tu pantalla y espera a que lo hagas. {name}, en este ordenador, lee el texto de este tutorial y prepara los pasos.",
+        "backup": "Si se alcanza su límite, también va a {name}.",
+        "download": "Antes, Clipy descarga de GitHub yt-dlp, que lee los subtítulos.",
+        "start": "Guíame"
+      }
+    }
   }
 }

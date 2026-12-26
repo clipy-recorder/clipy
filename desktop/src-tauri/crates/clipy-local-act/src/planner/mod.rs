@@ -11,7 +11,7 @@ mod session;
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 use tokio::task::JoinHandle;
@@ -38,6 +38,21 @@ pub(crate) struct Message {
 #[error("{0}")]
 pub(crate) struct PlanError(pub String);
 
+/// What an answer that did not come says about the ones after it. A provider's
+/// own words are only read to tell these apart, and never shown.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Short {
+    /// The plan or the account is used up, until then where that was said.
+    Limit(Option<SystemTime>),
+    /// Too many questions at once, or it does not say. Worth another try.
+    Busy,
+}
+
+/// Seconds since 1970, as all of them give a time.
+fn at(seconds: &serde_json::Value) -> Option<SystemTime> {
+    UNIX_EPOCH.checked_add(Duration::from_secs(seconds.as_u64()?))
+}
+
 /// The answer, while it arrives. Dropping it ends the request or the process
 /// behind it.
 pub(crate) struct Reply {
@@ -55,6 +70,8 @@ pub(crate) struct Times {
     whole: bool,
     pub first: Option<Duration>,
     pub all: Option<Duration>,
+    /// Beside the error: why there is none.
+    short: Option<Short>,
 }
 
 impl Reply {
@@ -96,6 +113,11 @@ impl Reply {
         *lock(&self.times)
     }
 
+    /// After an error: whether it was about how much may be asked.
+    pub fn short(&self) -> Option<Short> {
+        lock(&self.times).short
+    }
+
     /// The next piece. None: the answer is complete.
     pub async fn next(&mut self) -> Option<Result<String, PlanError>> {
         self.rx.recv().await
@@ -123,6 +145,11 @@ impl Sink {
     fn whole(&self, text: &str) {
         lock(&self.times).whole = true;
         self.text(text);
+    }
+
+    /// Said right before the error that ends the answer.
+    fn short(&self, short: Option<Short>) {
+        lock(&self.times).short = short;
     }
 
     fn text(&self, text: &str) {

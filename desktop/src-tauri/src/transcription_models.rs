@@ -268,7 +268,27 @@ pub(crate) fn download_in_progress() -> bool {
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 pub(crate) use imp::{chosen_model, prewarm, set_idle_unload, transcribe, unload_idle, ChosenModel};
 #[cfg(target_os = "macos")]
-pub(crate) use imp::release_for_exit;
+pub(crate) use imp::{more_languages, release_for_exit, use_more_languages};
+
+/// The model for several languages, for somebody who probably speaks one that
+/// the model in use turns into nonsense.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct MoreLanguages {
+    /// Its primary subtag: "hi".
+    pub language: String,
+    pub size_mb: u64,
+}
+
+/// Only a Mac runs such a model.
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn more_languages(_app: &AppHandle) -> Option<MoreLanguages> {
+    None
+}
+
+#[cfg(not(target_os = "macos"))]
+pub(crate) async fn use_more_languages(_app: AppHandle) -> Result<(), String> {
+    Ok(())
+}
 /// Read by the official app's Clipy transcription default only.
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 #[allow(unused_imports)]
@@ -576,6 +596,32 @@ mod imp {
     #[cfg(target_os = "macos")]
     fn multilingual_model() -> Option<ChosenModel> {
         choice::multilingual_pick(engines()).and_then(ChosenModel::parse)
+    }
+
+    /// The model for several languages, when somebody probably speaks one that
+    /// the model in use does not know (`transcription_choice::missing_language`).
+    #[cfg(target_os = "macos")]
+    pub(crate) fn more_languages<R: Runtime>(app: &AppHandle<R>) -> Option<super::MoreLanguages> {
+        let in_use = chosen_model(app)?;
+        let model = multilingual_model()
+            .filter(|model| *model != in_use && !crate::model_catalog::hidden(model.as_str()))?;
+        let (preferred, region) = crate::local::system_languages();
+        let dictation = crate::dictation_language::current();
+        let language =
+            choice::missing_language(in_use.as_str(), dictation, &preferred, region.as_deref())?;
+        Some(super::MoreLanguages { language, size_mb: model.download_bytes() / 1_000_000 })
+    }
+
+    /// Uses it, and downloads it first when it is not here.
+    #[cfg(target_os = "macos")]
+    pub(crate) async fn use_more_languages(app: AppHandle) -> Result<(), String> {
+        let Some(model) = multilingual_model() else {
+            return Ok(());
+        };
+        if model.installed() {
+            return set_engine(&app, model.as_str());
+        }
+        download(app, model.as_str().to_string()).await
     }
 
     /// Windows and Linux run neither Nemotron nor Whisper turbo.

@@ -15,6 +15,36 @@ use crate::look::{bounds, Look, Marks, Window};
 use crate::picture::Pixels;
 use crate::sites::{plain, site};
 
+/// What an app is called on the disk. A Mac translates the names it shows
+/// ("ターミナル"), but not the file names of its apps, so the safety gate reads
+/// both. The driver only has the shown one.
+#[cfg(target_os = "macos")]
+fn program(pid: i64) -> Option<String> {
+    let mut path = vec![0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+    let size = u32::try_from(path.len()).ok()?;
+    let pid = i32::try_from(pid).ok()?;
+    // SAFETY: the buffer is as long as it says.
+    let len = unsafe { libc::proc_pidpath(pid, path.as_mut_ptr().cast(), size) };
+    let path = path.get(..usize::try_from(len).ok()?)?;
+    program_name(std::str::from_utf8(path).ok()?)
+}
+#[cfg(not(target_os = "macos"))]
+fn program(_: i64) -> Option<String> {
+    None
+}
+
+/// "Terminal" for /…/Terminal.app/Contents/MacOS/Terminal. None for a program
+/// that is in no bundle: those have no windows.
+#[cfg(any(test, target_os = "macos"))]
+fn program_name(path: &str) -> Option<String> {
+    let name = |part: &str| {
+        let (name, kind) = part.rsplit_once('.')?;
+        let bundle = matches!(kind, "app" | "bundle" | "xpc") && !name.is_empty();
+        bundle.then(|| name.to_string())
+    };
+    path.split('/').rev().find_map(name)
+}
+
 /// How long the driver may take to list a window's controls. After its own
 /// second a busy computer gets a list with the end missing.
 const READ_BUDGET: Duration = Duration::from_secs(5);
@@ -25,7 +55,7 @@ const OVERLAY: &str = "Cua.AgentCursorOverlay";
 /// Width of the pictures that are only compared.
 const THUMB: u32 = 200;
 /// Between two of them.
-const TICK: Duration = Duration::from_millis(40);
+pub(crate) const TICK: Duration = Duration::from_millis(40);
 /// Equal ones in a row before a window is at rest.
 const QUIET: u32 = 3;
 /// Nothing visible after this long: it did nothing, or nothing to see.
@@ -98,6 +128,37 @@ pub(crate) fn is_browser_name(app: &str) -> bool {
         || app == "tor browser"
 }
 
+/// The apps that show the computer's files.
+pub(crate) fn is_file_manager_name(app: &str) -> bool {
+    let app = app.trim().to_lowercase();
+    let app = app.strip_suffix(".exe").unwrap_or(&app);
+    matches!(
+        app,
+        "finder"
+            | "explorer"
+            | "file explorer"
+            | "windows explorer"
+            | "files"
+            | "nautilus"
+            | "org.gnome.nautilus"
+            | "dolphin"
+            | "thunar"
+            | "nemo"
+            | "caja"
+            | "pcmanfm"
+            | "pcmanfm-qt"
+    )
+}
+
+/// An installed browser that was named, by its path.
+pub(crate) fn pick_browser(apps: &[App], name: &str) -> Result<App, String> {
+    let found = pick_app(apps, name).ok().into_iter().flatten();
+    found
+        .into_iter()
+        .find(|a| is_browser_name(&a.name) && a.launch_path.is_some())
+        .ok_or_else(|| format!("{name} is not installed. Do not use another browser instead. Ask."))
+}
+
 pub(crate) struct Desk {
     pub client: Arc<Client>,
     foreground: bool,
@@ -116,8 +177,8 @@ enum Start<'a> {
     Driver(Value, &'a [Duration]),
     /// The system: this app's path.
     App(&'a App, &'a str),
-    /// The system: a web address.
-    Page(&'a str),
+    /// The system: a web address, in this browser or the usual one.
+    Page(&'a str, Option<&'a App>),
 }
 
 fn is_gone(e: &DriverError) -> bool {
@@ -154,6 +215,8 @@ impl Desk {
                     pid,
                     id: w["window_id"].as_u64()?,
                     app,
+                    // Asked for the window that is worked in, in `look`.
+                    program: None,
                     title,
                     bounds: bounds(&w["bounds"]).unwrap_or_default(),
                     z: w["z_index"].as_i64().unwrap_or(0),
@@ -166,6 +229,19 @@ impl Desk {
 
     pub fn window(&self) -> Option<&Window> {
         self.stack.last()
+    }
+
+    /// Did the window worked in come up over another one of its app?
+    pub fn is_over(&self) -> bool {
+        self.stack.len() > 1
+    }
+
+    /// Goes to a window, or to one that came up over the one worked in.
+    pub fn work_in(&mut self, window: Window, over: bool) {
+        if !over {
+            self.stack.clear();
+        }
+        self.stack.push(window);
     }
 
     /// Chooses the window to begin in.
@@ -213,6 +289,33 @@ impl Desk {
         Ok(self.window().map(|w| w.id) != before)
     }
 
+    /// Works on where the person went. True when that is another window. A Mac
+    /// says only the app: its front window then, when that is no small one that
+    /// floats over the others. `never`: a window that is not to be worked in.
+    pub async fn turn_to(
+        &mut self,
+        front: &WindowRef,
+        never: impl Fn(&Window) -> bool,
+    ) -> Result<bool, DriverError> {
+        let windows = self.windows().await?;
+        let mut own = windows.iter().filter(|w| w.pid == front.pid);
+        let next = match front.window_id {
+            Some(id) => own.find(|w| w.id == id),
+            None => {
+                let area = |w: &Window| w.bounds.w * w.bounds.h;
+                let largest = own.clone().map(area).fold(0.0, f64::max);
+                own.find(|w| area(w) * 4.0 >= largest)
+            }
+        };
+        let new = |n: &&Window| !never(n) && self.stack.iter().all(|w| w.id != n.id);
+        let Some(next) = next.filter(new) else {
+            return Ok(false);
+        };
+        self.stack = vec![next.clone()];
+        self.known = windows.iter().map(|w| w.id).collect();
+        Ok(true)
+    }
+
     async fn rows(&self, w: &Window) -> Result<usize, DriverError> {
         let args = json!({"pid": w.pid, "window_id": w.id, "include_screenshot": false,
                           "tree_format": "elements"});
@@ -225,9 +328,10 @@ impl Desk {
 
     /// Reads the window, with its picture or without.
     pub async fn look(&mut self, picture: bool) -> Result<Look, DriverError> {
-        let Some(window) = self.window().cloned() else {
+        let Some(mut window) = self.window().cloned() else {
             return Ok(Look::nothing());
         };
+        window.program = program(window.pid);
         let args = json!({"pid": window.pid, "window_id": window.id,
                           "include_screenshot": picture, "tree_format": "elements",
                           "max_elements": MAX_CONTROLS,
@@ -316,6 +420,14 @@ impl Desk {
     /// gets what the system's own list says.
     /// Two copies of one app can be installed: all of them, best first.
     pub async fn app(&self, name: &str) -> Result<Result<Vec<App>, String>, DriverError> {
+        Ok(pick_app(&self.apps().await?, name))
+    }
+
+    pub async fn browser(&self, name: &str) -> Result<Result<App, String>, DriverError> {
+        Ok(pick_browser(&self.apps().await?, name))
+    }
+
+    async fn apps(&self) -> Result<Vec<App>, DriverError> {
         let reply = self.client.call("list_apps", json!({})).await?;
         let text = |v: &Value| v.as_str().map(str::to_string).filter(|s| !s.is_empty());
         let apps: Vec<App> = reply.data["apps"]
@@ -331,7 +443,7 @@ impl Desk {
                 (app.launch_path.is_some() || app.bundle_id.is_some()).then_some(app)
             })
             .collect();
-        Ok(pick_app(&apps, name))
+        Ok(apps)
     }
 
     /// Goes to the app's window, starting the app when it has none.
@@ -398,11 +510,16 @@ impl Desk {
         }))
     }
 
-    pub async fn open_url(&mut self, url: &str) -> Result<bool, DriverError> {
+    /// `browser`: only in this one. On a Mac, where the system can do that.
+    pub async fn open_url(
+        &mut self,
+        url: &str,
+        browser: Option<&App>,
+    ) -> Result<bool, DriverError> {
         let windows = self.windows().await?;
         // Asked again it would open the page twice.
-        let start = if self.system {
-            Start::Page(url)
+        let start = if self.system || browser.is_some() {
+            Start::Page(url, browser)
         } else {
             Start::Driver(json!({"urls": [url]}), &[])
         };
@@ -415,10 +532,14 @@ impl Desk {
         let client = Arc::clone(&self.client);
         let system = match how {
             Start::Driver(..) => None,
-            Start::App(_, what) | Start::Page(what) => Some(what),
+            Start::App(_, what) | Start::Page(what, _) => Some(what),
         };
         if let Some(what) = system {
-            if !crate::direct::open(what, false).await {
+            let browser = match how {
+                Start::Page(_, Some(browser)) => browser.launch_path.as_deref(),
+                _ => None,
+            };
+            if !crate::direct::open(what, browser, false).await {
                 return Err(DriverError::Refused {
                     code: "open_failed".into(),
                     message: String::new(),
@@ -433,14 +554,15 @@ impl Desk {
         let fits = |w: &&Window| match &how {
             Start::Driver(..) => true,
             Start::App(app, _) => app.owns(w),
-            Start::Page(_) => is_browser(w),
+            Start::Page(_, Some(browser)) => browser.owns(w),
+            Start::Page(..) => is_browser(w),
         };
         let cap = match &how {
-            Start::Page(_) => LAUNCH / 2,
+            Start::Page(..) => LAUNCH / 2,
             _ => LAUNCH,
         };
         let moved_after = match &how {
-            Start::Page(_) => NEW_WINDOW,
+            Start::Page(..) => NEW_WINDOW,
             _ => LAUNCH / 5,
         };
         let mut pid = None;
@@ -489,6 +611,24 @@ impl Desk {
             let windows = self.windows().await?;
             let mut left = windows.iter();
             if !left.any(|o| o.id == w.id || (all && o.pid == w.pid)) {
+                return Ok(true);
+            }
+            if start.elapsed() > QUITS {
+                return Ok(false);
+            }
+            tokio::time::sleep(2 * TICK).await;
+        }
+    }
+
+    /// Did the tab in this window close? Then the window shows another page,
+    /// or it is gone. The page can ask whether to leave it instead, and two
+    /// pages can have one title: then the answer is no.
+    pub async fn tab_gone(&self, w: &Window) -> Result<bool, DriverError> {
+        let start = Instant::now();
+        loop {
+            let windows = self.windows().await?;
+            let now = windows.iter().find(|o| o.id == w.id);
+            if now.is_none_or(|now| now.title != w.title) {
                 return Ok(true);
             }
             if start.elapsed() > QUITS {
@@ -716,6 +856,36 @@ mod tests {
             name: name.into(),
             launch_path: Some(path.into()),
             bundle_id: None,
+        }
+    }
+
+    #[test]
+    fn an_app_is_known_by_its_file_name_too() {
+        for (path, name) in [
+            (
+                "/System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal",
+                Some("Terminal"),
+            ),
+            (
+                "/Applications/Xcode.app/Contents/Developer/Applications/Simulator.app/Contents/MacOS/Simulator",
+                Some("Simulator"),
+            ),
+            (
+                "/System/Library/Frameworks/Security.framework/Versions/A/MachServices/SecurityAgent.bundle/Contents/MacOS/SecurityAgent",
+                Some("SecurityAgent"),
+            ),
+            ("/usr/libexec/logd", None),
+            ("", None),
+        ] {
+            assert_eq!(program_name(path).as_deref(), name, "{path}");
+        }
+    }
+
+    /// On a Mac this asks the system; elsewhere there is nothing to ask.
+    #[test]
+    fn a_program_that_is_gone_has_no_name() {
+        for pid in [-1, 0, i64::MAX] {
+            assert_eq!(program(pid), None);
         }
     }
 

@@ -75,15 +75,27 @@ pub(crate) enum Card {
     Step {
         n: u32,
         text: String,
+        /// The step of a tutorial it is at, and how many there are.
+        at: Option<u32>,
+        of: Option<u32>,
     },
     Ended {
-        /// `done`, `question`, `limit`, `stopped` or `failed`.
+        /// `done`, `question`, `limit`, `stopped`, `lost` or `failed`, and for
+        /// words that taught something `taught` or `notTaught`.
         how: &'static str,
         summary: String,
         steps: Vec<StepLine>,
         /// Its video is in the Local library, or on its way there.
         recording: bool,
         guide: bool,
+        /// That the backup went on, when it did.
+        note: Option<String>,
+        /// It failed at a usage limit that is over then (Unix milliseconds).
+        again_at_ms: Option<i64>,
+        /// Whether it can be saved to repeat.
+        saving: super::saved::Saving,
+        /// A saved task that did not fit any more: an AI can do the rest.
+        finish: bool,
     },
 }
 
@@ -122,6 +134,8 @@ pub(crate) struct Marks {
 static UI: Mutex<Option<Ui>> = parking_lot::const_mutex(None);
 /// Screen coordinates, as the engine gives them.
 static SHOWN_MARKS: Mutex<Option<Marks>> = parking_lot::const_mutex(None);
+/// What a run would show while the person speaks: shown once they are done.
+static BEHIND: Mutex<Option<Ui>> = parking_lot::const_mutex(None);
 /// In the marks window's pixels, for a page that loads late.
 static PAGE_MARKS: Mutex<Option<Marks>> = parking_lot::const_mutex(None);
 /// When the card last changed what it asks, and its height.
@@ -149,6 +163,9 @@ pub(crate) fn listening(app: &AppHandle) {
         Some(Card::Ended { summary, .. }) => Some(summary),
         _ => None,
     });
+    // Said to a run that is at work: it waits, and is shown again after.
+    let at_work = super::take_begins();
+    *BEHIND.lock() = ui().filter(|_| at_work);
     set(
         app,
         Some(Ui {
@@ -157,7 +174,42 @@ pub(crate) fn listening(app: &AppHandle) {
             ..Ui::default()
         }),
     );
-    super::prepare_to_run(app);
+    if !at_work {
+        super::prepare_to_run(app);
+    }
+}
+
+fn of_a_take(ui: &Ui) -> bool {
+    matches!(ui.phase, Phase::Listening | Phase::Hearing)
+}
+
+/// Changes what a run shows. While the person speaks only its newest line is
+/// seen, under the microphone's state.
+pub(crate) fn update_run(app: &AppHandle, change: impl FnOnce(&mut Ui)) {
+    if !ui().is_some_and(|ui| of_a_take(&ui)) {
+        return update(app, change);
+    }
+    let line = {
+        let mut behind = BEHIND.lock();
+        let next = behind.get_or_insert_default();
+        change(next);
+        match &next.card {
+            Some(Card::Ended { summary, .. }) => summary.clone(),
+            _ => next.line.clone(),
+        }
+    };
+    update(app, |ui| ui.line = line);
+}
+
+/// The person is done speaking: the run is in view again. False when there
+/// is none.
+pub(crate) fn show_run(app: &AppHandle) -> bool {
+    let behind = BEHIND.lock().take();
+    let there = behind.is_some();
+    if there {
+        set(app, behind);
+    }
+    there
 }
 
 /// The key can be let go now: the take goes on without it.
@@ -180,11 +232,9 @@ pub(crate) fn heard(app: &AppHandle) {
 
 /// The take is over. A run its words started keeps the companion.
 pub(crate) fn take_ended(app: &AppHandle) {
-    let of_the_take = UI
-        .lock()
-        .as_ref()
-        .is_some_and(|ui| matches!(ui.phase, Phase::Listening | Phase::Hearing));
-    if of_the_take {
+    super::take_ended(app);
+    let of_the_take = ui().is_some_and(|ui| of_a_take(&ui));
+    if of_the_take && !show_run(app) {
         super::drop_prepared();
         set(app, None);
     }

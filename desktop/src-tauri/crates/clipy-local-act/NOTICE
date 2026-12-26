@@ -45,10 +45,55 @@ Commit 5280813c836b595ddde4550ba23e6fa755d7107d
   (src/voice/reflex.ts)
 - src/system.rs: what can be done to the sound and the brightness, and how
   large a step is (src/voice/planner.ts)
+- src/sentence.rs: which of the words were taken already, and whether the last
+  part is finished (src/voice/planner.ts)
 
 MIT License
 
 Copyright (c) 2026 Samarth Saxena
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+Skyfall
+-------
+https://github.com/PycKamil/skyfall
+Commit 04da3e61e0dccfdb36538f21469e06a00a274afe
+
+- src/safety/words.rs, src/safety/mod.rs: the English words that make a dialog
+  a warning, and the buttons that back out of one
+  (swift/Sources/SkyfallCore/Languages/English.swift)
+- src/safety/shell.rs: which typed text is a dangerous command
+  (swift/Sources/SkyfallCore/Core/ShellAccess.swift)
+- src/safety/mod.rs: the names of editors with a terminal (the same file)
+- src/instant.rs: the words around a task, the phrases for tabs, windows and
+  the size of a page, and several of them in one task
+  (swift/Sources/SkyfallCore/Phrasing.swift, Grammar.swift)
+- src/skyfall/mod.rs: the question its model was trained on, the letters, how
+  a long list is cut, the second order and how sure it has to be
+  (swift/Sources/SkyfallCore: Model.swift, ScreenCandidates.swift,
+  Safety.swift, Cascade.swift)
+- src/skyfall/litert.rs: how LiteRT-LM is opened and asked
+  (swift/Sources/SkyfallLiteRT: LitertLib.swift, Engine.swift)
+
+MIT License
+
+Copyright (c) 2026 Kamil Pyć
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal

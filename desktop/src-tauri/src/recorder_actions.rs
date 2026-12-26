@@ -184,7 +184,8 @@ pub fn get_recorder_shortcuts(app: AppHandle) -> Vec<ActionShortcut> {
 /// old key is released, the new one registered, and the choice persisted;
 /// a key that is already the start/stop hotkey or another action's is
 /// refused so two things can never fire from one press.
-#[tauri::command]
+// Off the main thread, as `set_talk_settings`.
+#[tauri::command(async)]
 pub fn set_recorder_shortcut(app: AppHandle, action: String, hotkey: String) -> Result<(), String> {
     if !ACTIONS.iter().any(|(name, _)| *name == action) {
         return Err("Unknown recorder action".into());
@@ -236,11 +237,13 @@ pub fn set_recorder_shortcut(app: AppHandle, action: String, hotkey: String) -> 
             let _ = app.global_shortcut().unregister(old);
         }
     }
+    crate::talk::combo::a_shortcut_changed(&app);
     Ok(())
 }
 
 /// Settings → Shortcuts → Reset to defaults: start/stop, every action above
-/// and the talk keys. Do has no default key. Returns the start/stop key.
+/// and the talk keys. Do has a default in the beta only. Returns the
+/// start/stop key.
 // Off the main thread, as `set_talk_settings`.
 #[tauri::command(async)]
 pub fn reset_shortcuts(app: AppHandle) -> Result<String, String> {
@@ -263,11 +266,13 @@ pub fn reset_shortcuts(app: AppHandle) -> Result<String, String> {
     crate::talk::forget_keys(&store);
     store.set("hotkey", serde_json::json!(crate::commands::DEFAULT_HOTKEY));
     store.save().map_err(|e| e.to_string())?;
-    // The talk keys first: one may hold a default another shortcut needs.
-    let talk = crate::talk::combo::sync(&app);
+    // The talk keys first: one may hold a default another shortcut needs. What
+    // they need of the others they get below.
+    let _ = crate::talk::combo::sync(&app);
     for shortcut in before {
         let _ = app.global_shortcut().unregister(shortcut);
     }
+    let talk = crate::talk::combo::sync(&app);
     init(&app, crate::commands::DEFAULT_HOTKEY);
     #[cfg(target_os = "linux")]
     crate::rebind_wayland_portal_hotkey(crate::commands::DEFAULT_HOTKEY);

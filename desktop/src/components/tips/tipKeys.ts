@@ -12,7 +12,7 @@ import type { DesktopT } from "../../lib/messages";
 export type TipPlatform = "mac" | "windows" | "linux";
 
 /** The keys the Shortcuts editor names (`desktop.shortcuts.talk.keys`). */
-const NAMED_TALK_KEYS = ["option", "right_option", "control", "right_control", "fn", "right_shift"] as const;
+const NAMED_TALK_KEYS = ["option", "right_option", "control", "right_control", "fn", "right_shift", "right_command"] as const;
 type NamedTalkKey = (typeof NAMED_TALK_KEYS)[number];
 /** The keys Windows and Linux name in words (`talk.keysWindows`). */
 const PC_WORD_KEYS = ["control", "right_control", "right_shift"] as const;
@@ -24,6 +24,7 @@ const MAC_GLYPHS: Partial<Record<NamedTalkKey, string>> = {
   control: "⌃",
   right_control: "⌃",
   right_shift: "⇧",
+  right_command: "⌘",
 };
 
 function isNamed(key: string): key is NamedTalkKey {
@@ -110,9 +111,13 @@ export interface TipCopyInput {
   platform: TipPlatform;
   showKey: string;
   dictateKey: string;
+  /** The Do key, which only doKey names. */
+  doKey?: string;
   /** The key of the take that raised a hands-free tip (falls back to the show key). */
   talkKey?: string;
   spaceHandsFree: boolean;
+  /** doLanguages: the language's code. */
+  language?: string | null;
   /** The card's extra button; recordDone has "openLibrary" only for a Local take. */
   action?: string | null;
 }
@@ -150,6 +155,8 @@ export function tipBodyKey(tip: TipCopyInput, hotkeys: TipHotkeys): string {
       return hasKey(key) ? "talkHandsFreeStop.body" : "talkIntro.bodyOff";
     case "dictateIntro":
       return hasKey(tip.dictateKey) ? "dictateIntro.body" : "dictateIntro.bodyOff";
+    case "doKey":
+      return hasKey(tip.doKey) ? "doKey.body" : "doKey.bodyOff";
     case "clipboardHistory":
       return hotkeys.clipboard ? "clipboardHistory.body" : "clipboardHistory.bodyNoShortcut";
     case "recordStart":
@@ -179,6 +186,8 @@ export const TIP_IDS = [
   "dictateIntro",
   "dictateLearns",
   "clipboardHistory",
+  "doLanguages",
+  "doKey",
   "recordStart",
   "recordDone",
 ] as const;
@@ -187,6 +196,55 @@ export type TipIdName = (typeof TIP_IDS)[number];
 export function isKnownTip(id: string): id is TipIdName {
   return (TIP_IDS as readonly string[]).includes(id);
 }
+
+/** A language's own name in the app's language: "hi" is "Hindi" in English. */
+export function languageName(code: string | null | undefined, locale: string): string {
+  const tag = code || "hi";
+  try {
+    return new Intl.DisplayNames([locale], { type: "language" }).of(tag) ?? tag;
+  } catch {
+    return tag;
+  }
+}
+
+/** A greeting in the language, for the picture. */
+export const HELLO: Record<string, string> = {
+  ar: "مرحبا",
+  bg: "Здравей",
+  cs: "Ahoj",
+  da: "Hej",
+  de: "Hallo",
+  el: "Γειά",
+  es: "Hola",
+  et: "Tere",
+  fi: "Hei",
+  fr: "Salut",
+  he: "שלום",
+  hi: "नमस्ते",
+  hr: "Bok",
+  hu: "Szia",
+  it: "Ciao",
+  ja: "こんにちは",
+  ko: "안녕하세요",
+  lt: "Labas",
+  lv: "Sveiki",
+  nb: "Hei",
+  nl: "Hallo",
+  nn: "Hei",
+  no: "Hei",
+  pl: "Cześć",
+  pt: "Olá",
+  ro: "Salut",
+  ru: "Привет",
+  sk: "Ahoj",
+  sl: "Živjo",
+  sv: "Hej",
+  th: "สวัสดี",
+  tr: "Merhaba",
+  uk: "Привіт",
+  vi: "Xin chào",
+  zh: "你好",
+};
 
 /** "Mac", "PC" or "computer" for `{device}`. */
 export function deviceKey(platform: TipPlatform): string {
@@ -199,6 +257,7 @@ export function actionLabelKey(action: string | null): string | null {
     case "openShortcuts":
     case "openDictionary":
     case "openClipboard":
+    case "getLanguages":
     case "openLibrary":
       return `tips.actions.${action}`;
     default:

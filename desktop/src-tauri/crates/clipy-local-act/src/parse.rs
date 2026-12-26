@@ -314,6 +314,9 @@ fn command(line: &str) -> Result<Command, String> {
             h: args.int("H", 1, MAX_COORDINATE)?,
         },
         "clear" => Command::Clear,
+        "step" => Command::Step {
+            n: args.int("N", 1, 999)? as u32,
+        },
         other => return Err(format!("unknown command {}", short(other))),
     };
     match args.peek() {
@@ -450,6 +453,7 @@ mod tests {
             "arrow 1 2 3 4",
             "highlight 1 2 3 4",
             "clear",
+            "step 3",
         ] {
             let command = parse_line(line).unwrap_or_else(|e| panic!("{e}"));
             assert_eq!(command.to_string(), line);

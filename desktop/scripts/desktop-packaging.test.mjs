@@ -6,6 +6,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
+import { findEntry, LIBRARIES } from "./stage-do-model.mjs";
 import { missingLibclangMessage, setupWindowsFfmpeg, WINDOWS_ARCHIVE, windowsFfmpegDir } from "./setup-native-deps.mjs";
 
 const desktopDir = fileURLToPath(new URL("..", import.meta.url));
@@ -20,6 +21,46 @@ test("macOS config has no Windows resources or staging hooks", () => {
   assert.equal(config.build.beforeDevCommand, "pnpm run dev");
   assert.equal(config.build.beforeBundleCommand, undefined);
   assert.deepEqual(config.bundle.macOS.frameworks, ["target/native-deps/Spacedrive.framework"]);
+});
+
+test("the libraries of Do's own model are bundled only on request, pinned", () => {
+  const frameworks = readConfig("do-model.tauri.conf.json").bundle.macOS.frameworks;
+  // A later config replaces the whole list, so this one has the others too.
+  const parakeet = readConfig("parakeet.tauri.conf.json").bundle.macOS.frameworks;
+  assert.deepEqual(frameworks, [...parakeet, ...LIBRARIES.map(({ name }) => `target/native-deps/do-model/${name}`)]);
+  for (const { sha256, archive } of LIBRARIES) {
+    assert.match(sha256, /^[0-9a-f]{64}$/);
+    assert.match(archive, /^https:\/\/(files\.pythonhosted\.org|storage\.googleapis\.com)\/.*2026/);
+  }
+  // The app's code opens exactly these.
+  const code = readFileSync(path.join(desktopDir, "src-tauri/src/act/control_model.rs"), "utf8");
+  for (const { name } of LIBRARIES) assert.ok(code.includes(`"${name}"`), name);
+  const skipped = spawnSync(process.execPath, [path.join(desktopDir, "scripts/stage-do-model.mjs")], {
+    encoding: "utf8", env: { ...process.env, CLIPY_DO_MODEL: "" },
+  });
+  assert.equal(skipped.status, 0);
+  assert.match(skipped.stdout, /skipped/);
+  // Nothing that weakens the app came with them.
+  const entitlements = readFileSync(path.join(desktopDir, "src-tauri/entitlements.plist"), "utf8");
+  assert.doesNotMatch(entitlements, /disable-library-validation|allow-unsigned|allow-dyld/);
+});
+
+test("one file is found in the list at the end of a zip file", () => {
+  const entry = (name, offset) => {
+    const head = Buffer.alloc(46);
+    head.writeUInt32LE(0x02014b50, 0);
+    head.writeUInt16LE(8, 10);
+    head.writeUInt32LE(5, 20);
+    head.writeUInt32LE(9, 24);
+    head.writeUInt16LE(name.length, 28);
+    head.writeUInt16LE(3, 30);
+    head.writeUInt32LE(offset, 42);
+    return Buffer.concat([head, Buffer.from(name), Buffer.alloc(3)]);
+  };
+  const list = Buffer.concat([entry("a/one", 0), entry("a/two", 77)]);
+  assert.deepEqual(findEntry(list, "a/two"), { method: 8, packed: 5, size: 9, offset: 77 });
+  assert.equal(findEntry(list, "two"), null);
+  assert.equal(findEntry(Buffer.alloc(10), "two"), null);
 });
 
 test("Windows adds DLLs beside the executable and stages before Rust dev/build", () => {

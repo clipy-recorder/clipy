@@ -30,6 +30,7 @@ import { Avatar } from "./AccountMenu";
 import { AdvancedTab } from "./AdvancedTab";
 import { ClipboardTab } from "./ClipboardTab";
 import { DoTab } from "./DoTab";
+import { ReportTab } from "./ReportTab";
 import { ShortcutsEditor } from "./ShortcutsEditor";
 import { ShowTab } from "./ShowTab";
 import { TranscriptionTab } from "./TranscriptionTab";
@@ -38,7 +39,7 @@ import { useClipboardHistorySetting } from "./useClipboardHistorySetting";
 import { RecordingsLocationRow } from "../RecordingsLocation";
 import { Badge, Icon, InlineSelect, PrimaryButton, SectionTitle, SettingRow, Switch, tabKeyTarget, type IconName } from "./ui";
 
-export type SettingsTab = "enhance" | "video" | "transcription" | "show" | "clipboard" | "preferences" | "do" | "shortcuts" | "advanced";
+export type SettingsTab = "enhance" | "video" | "transcription" | "show" | "clipboard" | "preferences" | "do" | "shortcuts" | "advanced" | "report";
 
 /**
  * Transcription has its own tab in the official app, Mac and Windows (the
@@ -59,6 +60,7 @@ export const SETTINGS_TABS: SettingsTab[] = [
   "do",
   "shortcuts",
   "advanced",
+  "report",
 ];
 
 const TAB_ICONS: Record<SettingsTab, IconName> = {
@@ -71,6 +73,7 @@ const TAB_ICONS: Record<SettingsTab, IconName> = {
   do: "cursor",
   shortcuts: "keyboard",
   advanced: "bug",
+  report: "mail",
 };
 
 /** The last "Check for updates" run from Settings, shown under that row. */
@@ -162,8 +165,7 @@ export interface SettingsSheetProps {
 }
 
 /**
- * Settings in six tabs (five in Clipy Local): Enhance, Video & audio,
- * Transcription, Preferences, Shortcuts and Advanced, shown in the Settings window
+ * Settings in tabs (`SETTINGS_TABS`), shown in the Settings window
  * (`routes/SettingsWindow.tsx`) with the tabs as a sidebar. It is the only
  * place Settings appears: every Settings button in the popover opens that
  * window (the popover's compact sheet is gone).
@@ -460,6 +462,12 @@ export function SettingsSheet(p: SettingsSheetProps) {
         {tab === "advanced" && (
           <div key="advanced" className="clipy-fade-in pb-4">
             <AdvancedTab />
+          </div>
+        )}
+
+        {tab === "report" && (
+          <div key="report" className="clipy-fade-in pb-4">
+            <ReportTab />
           </div>
         )}
 

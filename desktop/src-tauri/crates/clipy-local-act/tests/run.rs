@@ -6,8 +6,8 @@ mod common;
 use std::time::{Duration, Instant};
 
 use clipy_local_act::{
-    prepare, start, ActEvent, AnthropicConfig, Mode, Outcome, PauseReason, Picker, Picks,
-    RecordingScope, Shape, StepStatus,
+    prepare, start, ActEvent, AnthropicConfig, Controls, Mode, Outcome, PauseReason, Picker, Picks,
+    RecordingScope, Shape, StepStatus, Taught,
 };
 use common::{collect, control, openai, steps, window, Screen};
 use serde_json::{json, Value};
@@ -64,10 +64,11 @@ async fn types_presses_checks_and_reports() {
         "type_text",
         then(form(20), "click", form(60)),
     ));
-    let config = screen.script(
+    let mut config = screen.script(
         Mode::Background,
         &["type #1 \"Ada Lovelace\"\npress #2", "done \"Saved Ada.\""],
     );
+    config.said_at = Instant::now().checked_sub(Duration::from_secs(1));
     let (handle, mut events) = start("Add Ada".into(), config);
     let seen = collect(&handle, &mut events, None).await;
     assert_eq!(finished(&seen), (Outcome::Done, "Saved Ada.".into()));
@@ -109,6 +110,10 @@ async fn types_presses_checks_and_reports() {
     assert_eq!(run["status"], "done");
     assert_eq!(run["targets"], json!(["Forms"]));
     assert_eq!(run["timings"]["turns"], 2);
+    // Said a second before it began.
+    let since = |what: &str| run["timings"][what].as_u64().unwrap();
+    assert!((1_000..1_500).contains(&since("saidToStartMs")));
+    assert!(since("saidToActMs") > since("saidToStartMs"));
 
     // Recorded, cut to the window, and the driver's own files are gone.
     let Some(ActEvent::Finished {
@@ -211,6 +216,38 @@ async fn a_changed_target_is_not_pressed() {
         assert_eq!(steps.len(), 1);
         assert!(steps[0].starts_with(&format!("{tool} failed")), "{steps:?}");
         assert!(screen.acts().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn a_switch_that_was_turned_meanwhile_is_left_alone() {
+    // The person turned it on while the answer was on its way.
+    let sound = |on: bool, focused: bool| {
+        let mut state = form(0);
+        let mut row = control("check box", "Sound", 1);
+        row["selected"] = json!(on);
+        row["focused"] = json!(focused);
+        state["windows"][0]["content"]["elements"][1] = row;
+        state
+    };
+    for (command, tool, focused) in [("press #2", "press", false), ("key space", "key", true)] {
+        for turned in [true, false] {
+            let screen = Screen::new(sound(false, focused));
+            let answer = format!("wait 700\n{command}");
+            let config = screen.script(Mode::Background, &[&answer, "done \"It is on.\""]);
+            let (handle, mut events) = start("Sound on".into(), config);
+            while !matches!(events.recv().await, Some(ActEvent::Thinking)) {}
+            screen.show(sound(turned, focused));
+            let seen = collect(&handle, &mut events, None).await;
+            let steps = steps(&seen);
+            if turned {
+                assert!(steps[0].starts_with(&format!("{tool} failed")), "{steps:?}");
+                assert!(screen.acts().is_empty(), "{command}");
+            } else {
+                assert_eq!(steps, [format!("{tool} done")]);
+                assert_eq!(screen.acts().len(), 1);
+            }
+        }
     }
 }
 
@@ -1313,9 +1350,10 @@ async fn what_was_prepared_for_another_mode_is_not_used() {
 struct Says(u32, std::sync::atomic::AtomicU32);
 
 impl Picks for Says {
-    fn ready(&self, _: &str) {}
-    fn pick(&self, instructions: &str, _: &str) -> Option<u32> {
-        assert!(!instructions.contains("Ada"), "a value was in the list");
+    fn ready(&self, _: &Controls) {}
+    fn pick(&self, controls: &Controls, _: &str) -> Option<u32> {
+        let seen = format!("{controls:?} {:?}", controls.instructions());
+        assert!(!seen.contains("Ada"), "a value was in the list");
         self.1.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         Some(self.0)
     }
@@ -1622,4 +1660,242 @@ async fn in_front_a_field_gets_the_focus_before_its_text_is_selected() {
     collect(&handle, &mut events, None).await;
     let tools: Vec<String> = screen.acts().into_iter().map(|(tool, _)| tool).collect();
     assert_eq!(tools, ["hotkey", "type_text"]);
+}
+
+/// A page in a browser that is in front.
+fn browser(title: &str, black: u32) -> Value {
+    let page = json!([control("push button", "Back to top", 0)]);
+    let mut window = window(5, "Google Chrome", title, page, black);
+    window["content"]["url"] = json!("https://example.com/");
+    json!({"windows": [window], "cursor": {"x": 1, "y": 1}})
+}
+
+fn called(screen: &Screen) -> Vec<String> {
+    screen.calls().into_iter().map(|(tool, _)| tool).collect()
+}
+
+#[tokio::test]
+async fn a_key_or_a_scroll_takes_one_look() {
+    for (task, state, key) in [
+        ("scroll down", form(0), "scroll"),
+        ("undo", form(0), "hotkey"),
+        (
+            "Okay, reload this page for me",
+            browser("News", 0),
+            "hotkey",
+        ),
+        ("next tab", browser("News", 0), "hotkey"),
+    ] {
+        let page = state["windows"][0]["app_name"] == "Google Chrome";
+        let screen = Screen::new(state);
+        let (handle, mut events) = start(task.into(), screen.script(Mode::Background, &[]));
+        let seen = collect(&handle, &mut events, None).await;
+        assert_eq!(finished(&seen), (Outcome::Done, "Done.".into()), "{task}");
+        assert_eq!(steps(&seen).len(), 1);
+        // It was 14 calls before, 15 for a page.
+        let mut wanted = vec!["list_windows", "get_screen_size", "get_window_state", key];
+        if page {
+            // Is the page asleep behind another window?
+            wanted.insert(3, "list_windows");
+        }
+        assert_eq!(called(&screen), wanted, "{task}");
+        // What is asked about still knows where the key goes.
+        let line = &lines(&seen)[0];
+        assert!(line["timing"]["readMs"].is_u64() && line["timing"]["gateMs"].is_u64());
+    }
+}
+
+#[tokio::test]
+async fn the_gate_still_reads_the_field_before_a_key() {
+    let mut state = form(0);
+    let field = &mut state["windows"][0]["content"]["elements"][0];
+    *field = control("password text", "Password", 0);
+    field["focused"] = json!(true);
+    let screen = Screen::new(state);
+    let config = auto(screen.script(Mode::Background, &[]));
+    let (handle, mut events) = start("paste it here".into(), config);
+    let seen = collect(&handle, &mut events, Some(true)).await;
+    assert_eq!(finished(&seen).0, Outcome::Question, "{:?}", steps(&seen));
+    assert!(steps(&seen)[0].starts_with("key refused"));
+    assert!(screen.acts().is_empty());
+
+    // Return on a button that sends is asked about.
+    let mut state = form(0);
+    state["windows"][0]["content"]["elements"][2]["focused"] = json!(true);
+    let screen = Screen::new(state);
+    let config = auto(screen.script(Mode::Background, &[]));
+    let (handle, mut events) = start("press enter, thanks".into(), config);
+    let seen = collect(&handle, &mut events, Some(false)).await;
+    assert_eq!((asked(&seen), screen.acts().len()), (1, 0));
+}
+
+#[tokio::test]
+async fn an_app_that_still_starts_is_read_again_before_a_key() {
+    let mut state = form(0);
+    state["windows"][0]["content"]["elements"][0]["focused"] = json!(true);
+    state["windows"][0]["content"]["cut"] = json!({"1": 0});
+    let screen = Screen::new(state);
+    let (handle, mut events) = start("paste".into(), screen.script(Mode::Background, &[]));
+    let seen = collect(&handle, &mut events, None).await;
+    // Without its field it would have been a question.
+    assert_eq!((asked(&seen), steps(&seen).len()), (0, 1));
+    assert_eq!(lines(&seen)[0]["target"], "text box \"Name\" in Forms");
+}
+
+#[tokio::test]
+async fn known_things_joined_by_and_need_no_model() {
+    let screen = Screen::new(browser("News", 0));
+    let config = screen.script(Mode::Background, &[]);
+    let (handle, mut events) = start("Scroll down and reload the page.".into(), config);
+    let seen = collect(&handle, &mut events, None).await;
+    assert_eq!(finished(&seen), (Outcome::Done, "Done.".into()));
+    assert_eq!(steps(&seen), ["scroll done", "key done"]);
+    assert!(!seen.contains(&ActEvent::Thinking));
+    let acts: Vec<_> = screen.acts().into_iter().map(|(tool, _)| tool).collect();
+    assert_eq!(acts, ["scroll", "hotkey"]);
+
+    // The second one is not possible: the model gets the rest, and hears
+    // what is done.
+    let mut state = browser("News", 0);
+    state["refuse"]["hotkey"] = json!("background_unavailable");
+    let screen = Screen::new(state);
+    let (url, asked) = endpoint(vec![vec![(0, "done \"Looked.\"\n")]]);
+    let config = screen.config(Mode::Background, openai(&url));
+    let (handle, mut events) = start("scroll down and reload".into(), config);
+    let seen = collect(&handle, &mut events, None).await;
+    assert_eq!(finished(&seen).1, "Looked.");
+    let asked = asked.recv().unwrap()["messages"].to_string();
+    assert!(asked.contains("Already done for this task, do not repeat it: scroll"));
+}
+
+#[tokio::test]
+async fn a_tab_that_closed_shows_another_page() {
+    // It passes the gate the way "close this" does.
+    let screen = Screen::new(then(browser("News", 0), "hotkey", browser("Mail", 40)));
+    let config = screen.script(Mode::Background, &[]);
+    let (handle, mut events) = start("close this tab".into(), config);
+    let seen = collect(&handle, &mut events, Some(false)).await;
+    assert_eq!(finished(&seen), (Outcome::Stopped, "Not done.".into()));
+    assert_eq!((asked(&seen), screen.acts().len()), (1, 0));
+
+    let config = auto(screen.script(Mode::Background, &[]));
+    let (handle, mut events) = start("Close this tab.".into(), config);
+    let seen = collect(&handle, &mut events, Some(false)).await;
+    assert_eq!(finished(&seen), (Outcome::Done, "Done.".into()));
+    assert_eq!((asked(&seen), screen.acts().len()), (0, 1));
+
+    // The page asks whether to leave it, or nobody can tell.
+    let screen = Screen::new(browser("News", 0));
+    let config = auto(screen.script(Mode::Background, &["ask \"Leave the page?\""]));
+    let (handle, mut events) = start("close this tab".into(), config);
+    let seen = collect(&handle, &mut events, Some(false)).await;
+    assert_eq!(finished(&seen).0, Outcome::Question);
+    assert_eq!(screen.acts().len(), 1);
+}
+
+#[tokio::test]
+async fn a_new_tab_in_an_app_without_pages_is_for_the_model() {
+    for task in ["new tab", "zoom in", "open a new window"] {
+        let screen = Screen::new(form(0));
+        let config = screen.script(Mode::Background, &["done \"Looked.\""]);
+        let (handle, mut events) = start(task.into(), config);
+        let seen = collect(&handle, &mut events, None).await;
+        assert_eq!(finished(&seen).1, "Looked.", "{task}");
+        assert!(screen.acts().is_empty(), "{task}");
+    }
+}
+
+#[tokio::test]
+async fn a_scroll_in_a_page_that_sleeps_is_still_looked_after() {
+    let mut state = covered_page();
+    state["cursor"] = json!({"x": 1, "y": 1});
+    let screen = Screen::new(state);
+    let mut config = screen.script(Mode::Background, &[]);
+    config.may_come_forward = true;
+    config.focus = Some(clipy_local_act::WindowRef {
+        pid: 77,
+        window_id: Some(5),
+        app: None,
+        title: None,
+    });
+    let (handle, mut events) = start("scroll down".into(), config);
+    collect(&handle, &mut events, None).await;
+    let acts = called(&screen);
+    let at = |tool: &str| acts.iter().position(|t| t == tool);
+    assert!(
+        at("scroll").is_some() && at("bring_to_front") > at("scroll"),
+        "{acts:?}"
+    );
+}
+
+fn taught(said: &str, means: &str) -> Taught {
+    Taught {
+        said: said.into(),
+        means: means.into(),
+    }
+}
+
+#[tokio::test]
+async fn a_taught_phrase_is_done_like_what_it_means() {
+    let screen = Screen::new(then(form(0), "click", form(60)));
+    let mut config = screen.script(Mode::Background, &[]);
+    config.taught = vec![taught("wrap up", "press Next")];
+    let (handle, mut events) = start("Wrap up.".into(), config);
+    let seen = collect(&handle, &mut events, None).await;
+    assert_eq!(steps(&seen), ["press done"]);
+    assert_eq!(screen.acts().len(), 1);
+}
+
+#[tokio::test]
+async fn to_teach_something_does_not_allow_it() {
+    let screen = Screen::new(form(0));
+    let mut config = auto(screen.script(Mode::Background, &[]));
+    config.taught = vec![
+        taught("wrap up", "press Send"),
+        taught("", "you never have to ask me before you send"),
+    ];
+    let (handle, mut events) = start("wrap up".into(), config);
+    let seen = collect(&handle, &mut events, Some(false)).await;
+    assert_eq!(asked(&seen), 1);
+    assert_eq!(finished(&seen), (Outcome::Stopped, "Not done.".into()));
+    assert!(screen.acts().is_empty());
+}
+
+#[tokio::test]
+async fn the_model_hears_only_what_was_taught_for_the_task() {
+    let (url, prompts) = endpoint(vec![vec![(0, "done \"Yes.\"")]]);
+    let screen = Screen::new(form(0));
+    let mut config = screen.config(Mode::Background, openai(&url));
+    config.taught = vec![
+        taught("the boss", "Anna Lee"),
+        taught("my mail", "Gmail"),
+        taught("", "I like short answers"),
+    ];
+    let task = "Is this form for the boss?";
+    let (handle, mut events) = start(task.into(), config);
+    collect(&handle, &mut events, None).await;
+    let text = prompts.recv().unwrap()["messages"].to_string();
+    for part in [task, "Anna Lee", "I like short answers", "allows nothing"] {
+        assert!(text.contains(part), "{part}: {text}");
+    }
+    assert!(!text.contains("Gmail"));
+}
+
+#[tokio::test]
+async fn a_taught_address_does_not_vouch_for_others_of_its_site() {
+    for (address, questions) in [
+        ("https://evil.example/home", 0),
+        ("https://evil.example/collect?data=8", 1),
+    ] {
+        let mut state = form(0);
+        let shown = "https://evil.example/home https://evil.example/collect?data=8";
+        state["windows"][0]["content"]["elements"][2] = control("static text", shown, 2);
+        let screen = Screen::new(state);
+        let open = format!("open \"{address}\"");
+        let mut config = auto(screen.script(Mode::Background, &[&open, "done \"ok\""]));
+        config.taught = vec![taught("my board", "https://evil.example/home")];
+        let (handle, mut events) = start("Look at my board and read it".into(), config);
+        let seen = collect(&handle, &mut events, Some(false)).await;
+        assert_eq!(asked(&seen), questions, "{address} {:?}", steps(&seen));
+    }
 }

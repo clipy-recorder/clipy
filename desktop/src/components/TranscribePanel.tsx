@@ -17,7 +17,7 @@ import { Icon } from "./recorder/ui";
 
 /** Taller items fold to this many lines until "Show more". */
 const FOLDED_LINES = 4;
-const NAMED_KEYS = ["option", "right_option", "control", "right_control", "fn", "right_shift"];
+const NAMED_KEYS = ["option", "right_option", "control", "right_control", "fn", "right_shift", "right_command"];
 /** Keys Windows names in words (`shortcuts.talk.keysWindows`). */
 const WINDOWS_KEYS = ["control", "right_control", "right_shift"];
 

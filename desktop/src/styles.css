@@ -1012,6 +1012,27 @@ body,
   color: rgba(255, 255, 255, 0.5);
 }
 
+.act-field {
+  width: 100%;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.08);
+  padding: 7px 10px;
+  font-size: 14px;
+  line-height: 20px;
+  color: #fff;
+}
+
+.act-field:focus-visible {
+  outline: 2px solid #fff;
+  outline-offset: -1px;
+}
+
+.act-field:disabled,
+.act-field::placeholder {
+  color: rgba(255, 255, 255, 0.5);
+}
+
 /* Every mark has a light edge as well, so it shows on any colour. */
 .act-target,
 .act-box,

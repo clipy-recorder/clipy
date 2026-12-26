@@ -41,7 +41,7 @@ const ROWS: RecorderShortcutAction[] = [
   "clipboard_history",
 ];
 
-const NAMED_TALK_KEYS = ["option", "right_option", "control", "right_control", "fn", "right_shift"] as const;
+const NAMED_TALK_KEYS = ["option", "right_option", "control", "right_control", "fn", "right_shift", "right_command"] as const;
 type NamedTalkKey = (typeof NAMED_TALK_KEYS)[number];
 /** The keys Windows names in words (`talk.keysWindows`); the Mac uses symbols. */
 export const WINDOWS_TALK_KEYS = ["control", "right_control", "right_shift"] as const;
@@ -53,6 +53,9 @@ const TALK_KEY_CHOICES: Record<TalkSettingsDto["platform"], TalkKey[]> = {
   windows: ["right_control", "right_shift", "control", "f9"],
   linux: ["right_control", "right_shift", "control", "f9"],
 };
+
+/** For Do on a Mac: its default in the beta (`beta_do_key`), and the right Command key, which only Do takes (`key_allowed_here`). */
+const MAC_DO_KEY_CHOICES: TalkKey[] = ["Ctrl+Shift+KeyD", "right_command"];
 
 /** Option covers Right Option too (`TalkKey::overlaps` in talk.rs). */
 function sameTalkKey(a: TalkKey, b: TalkKey): boolean {
@@ -463,7 +466,7 @@ export function ShortcutsEditor({
     return (
       <div className="flex flex-wrap items-center gap-1.5">
         <span className="text-[12px] text-ink-secondary">{t("talk.orPick")}</span>
-        {TALK_KEY_CHOICES[talk.platform]
+        {[...(kind === "do" && talk.platform === "mac" ? MAC_DO_KEY_CHOICES : []), ...TALK_KEY_CHOICES[talk.platform]]
           .filter((key) => !taken.some((other) => sameTalkKey(key, other)))
           .map((key) => (
             <button

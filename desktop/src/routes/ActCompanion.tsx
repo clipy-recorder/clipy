@@ -44,8 +44,8 @@ export default function ActCompanion() {
 
   if (!ui) return null;
   const working = !listening && ui.phase !== "hearing" && ui.phase !== "stopped";
-  // While Do mode listens for the next task, the last one's result.
-  const last = listening && ui.handsFree ? ui.line : null;
+  // While it listens: the last task's result, or the step that is being done.
+  const last = listening ? ui.line : null;
   const aside = [
     last,
     ui.recording ? t(`recording.${ui.recording}`) : null,

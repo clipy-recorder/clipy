@@ -6583,6 +6583,7 @@ pub async fn update_hotkey(app: AppHandle, hotkey: String) -> Result<(), String>
     #[cfg(target_os = "linux")]
     crate::rebind_wayland_portal_hotkey(&hotkey);
     crate::recorder_actions::init(&app, &hotkey);
+    crate::talk::combo::a_shortcut_changed(&app);
     Ok(())
 }
 

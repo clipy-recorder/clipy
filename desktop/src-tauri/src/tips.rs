@@ -21,9 +21,10 @@
 //!   dropped. The tip stays unseen, so the same moment offers it again.
 //! - At least `SPACING_SECS` between two cards, across launches
 //!   (`tips_last_shown`). Only an urgent tip (`TipId::urgent`: how to stop
-//!   a hands-free take) skips the spacing.
+//!   a hands-free take, and that an update changed the Do key) skips the
+//!   spacing.
 //! - The triggers (`talk::tip_triggers`) offer at most one tip per moment,
-//!   and none in the middle of a take except that urgent one.
+//!   and none in the middle of a take except how to stop it.
 //! - On Linux nothing keeps a window out of a screen capture, so no card
 //!   shows while a recording or a Talk Show take is under way, and a card
 //!   up when a take starts hides and goes back to unseen.
@@ -46,6 +47,7 @@ use tauri_plugin_store::StoreExt;
 
 use crate::paste_fallback::{corner_position, hide_due, HoverWatch, MARGIN};
 use crate::talk::TalkKey;
+use crate::transcription_models::MoreLanguages;
 
 /// Store key: when the last card went on screen, in Unix seconds.
 pub(crate) const LAST_SHOWN_STORE: &str = "tips_last_shown";
@@ -81,6 +83,13 @@ pub(crate) enum TipId {
     DictateLearns,
     /// After a few takes: every take is in clipboard history and Transcribe.
     ClipboardHistory,
+    /// Do was used on a Mac where a language is probably spoken that the
+    /// speech model in use does not know: get the one that does
+    /// (`transcription_models::more_languages`).
+    DoLanguages,
+    /// An update changed the Do key of somebody who never picked one
+    /// (`talk::do_key_moved`): the new one.
+    DoKey,
     /// The first screen recording started: how to stop, pause and point.
     RecordStart,
     /// The first recording finished: where it is and how to hand it to an
@@ -89,7 +98,7 @@ pub(crate) enum TipId {
 }
 
 impl TipId {
-    pub(crate) const ALL: [TipId; 10] = [
+    pub(crate) const ALL: [TipId; 12] = [
         TipId::TalkIntro,
         TipId::TalkHandsFree,
         TipId::TalkHandsFreeStop,
@@ -98,6 +107,8 @@ impl TipId {
         TipId::DictateIntro,
         TipId::DictateLearns,
         TipId::ClipboardHistory,
+        TipId::DoLanguages,
+        TipId::DoKey,
         TipId::RecordStart,
         TipId::RecordDone,
     ];
@@ -112,15 +123,17 @@ impl TipId {
             TipId::DictateIntro => "dictateIntro",
             TipId::DictateLearns => "dictateLearns",
             TipId::ClipboardHistory => "clipboardHistory",
+            TipId::DoLanguages => "doLanguages",
+            TipId::DoKey => "doKey",
             TipId::RecordStart => "recordStart",
             TipId::RecordDone => "recordDone",
         }
     }
 
-    /// Skips the spacing between cards: how to stop a hands-free take,
-    /// which someone may need to know right now.
+    /// Skips the spacing between cards: how to stop a hands-free take, and
+    /// that the Do key changed, which someone may need to know right now.
     pub(crate) fn urgent(self) -> bool {
-        self == TipId::TalkHandsFreeStop
+        matches!(self, TipId::TalkHandsFreeStop | TipId::DoKey)
     }
 
     pub(crate) fn parse(id: &str) -> Option<TipId> {
@@ -142,6 +155,7 @@ pub struct TipDto {
     pub platform: &'static str,
     pub show_key: String,
     pub dictate_key: String,
+    pub do_key: String,
     /// The key the card should name for a talk tip: for the hands-free tips
     /// the key of the take that brought the tip up (Show or Dictate),
     /// otherwise the show key.
@@ -155,8 +169,13 @@ pub struct TipDto {
     /// Shown from Settings → Advanced → Preview, not by a trigger.
     pub preview: bool,
     /// The card's extra button, if it has one: "openShortcuts",
-    /// "openDictionary", "openClipboard" or "openLibrary" (`tip_action`).
+    /// "openDictionary", "openClipboard", "getLanguages" or "openLibrary"
+    /// (`tip_action`).
     pub action: Option<&'static str>,
+    /// DoLanguages: the language, as a primary subtag, and the size of its
+    /// model.
+    pub language: Option<String>,
+    pub size_mb: Option<u64>,
 }
 
 /// What Settings → Advanced reads.
@@ -192,7 +211,7 @@ const AUTO_HIDE_MS: u64 = 14_000;
 /// the paste and dictionary pop-ups, the dictation pill, the clipboard
 /// picker, the recording controls and hint, the camera bubble and its
 /// controls, speaker notes and the share window.
-const FLOATING_WINDOWS: [&str; 14] = [
+const FLOATING_WINDOWS: [&str; 15] = [
     "main",
     "paste-fallback",
     "dictionary-toast",
@@ -207,6 +226,7 @@ const FLOATING_WINDOWS: [&str; 14] = [
     "act-companion",
     "act-card",
     "act-box",
+    "act-task",
 ];
 /// The setup window. While it exists, setup is on screen.
 const ONBOARDING_LABEL: &str = "onboarding";
@@ -248,6 +268,8 @@ fn action_for(tip: TipId, show_key: TalkKey, recording_local: bool) -> Option<&'
         TipId::TalkIntro if show_key == TalkKey::Off => Some("openShortcuts"),
         TipId::DictateLearns => Some("openDictionary"),
         TipId::ClipboardHistory => Some("openClipboard"),
+        TipId::DoLanguages => Some("getLanguages"),
+        TipId::DoKey => Some("openShortcuts"),
         TipId::RecordDone if recording_local => Some("openLibrary"),
         _ => None,
     }
@@ -611,18 +633,28 @@ fn build_dto(app: &AppHandle, tip: TipId, seq: u64, preview: bool) -> TipDto {
         show_key,
         dictate_key,
     );
+    let more = (tip == TipId::DoLanguages).then(|| {
+        // A preview shows it to anybody.
+        crate::transcription_models::more_languages(app).unwrap_or(MoreLanguages {
+            language: "hi".into(),
+            size_mb: 664,
+        })
+    });
     TipDto {
         seq,
         id: tip.as_str(),
         platform: platform(),
         show_key: show_key.as_str().to_string(),
         dictate_key: dictate_key.as_str().to_string(),
+        do_key: crate::talk::listening_keys(app)[2].as_str().to_string(),
         talk_key: talk_key.as_str().to_string(),
         space_hands_free: crate::talk::space_hands_free(talk_key),
         index: TipId::ALL.iter().position(|t| *t == tip).unwrap_or(0) + 1,
         total: TipId::ALL.len(),
         preview,
         action: action_for(tip, show_key, LAST_RECORDING_LOCAL.load(Ordering::SeqCst)),
+        size_mb: more.as_ref().map(|more| more.size_mb),
+        language: more.map(|more| more.language),
     }
 }
 
@@ -909,6 +941,13 @@ async fn run_action(app: AppHandle, action: &'static str) {
     match action {
         "openShortcuts" => open_settings(&app, "shortcuts").await,
         "openDictionary" => open_settings(&app, dictionary_tab()).await,
+        "getLanguages" => {
+            // Settings shows how far the download is, and what is in use.
+            open_settings(&app, "transcription").await;
+            if let Err(err) = crate::transcription_models::use_more_languages(app.clone()).await {
+                tracing::warn!("the model for more languages did not download: {err}");
+            }
+        }
         "openClipboard" => {
             // The picker toggles: leave it open if it already is.
             if clipboard_open(&app) {
@@ -1082,6 +1121,11 @@ mod tests {
             Some("openClipboard")
         );
         assert_eq!(
+            action_for(TipId::DoLanguages, TalkKey::Off, true),
+            Some("getLanguages")
+        );
+        assert_eq!(action_for(TipId::DoKey, TalkKey::Off, true), Some("openShortcuts"));
+        assert_eq!(
             action_for(TipId::RecordDone, TalkKey::RightShift, true),
             Some("openLibrary")
         );
@@ -1116,9 +1160,10 @@ mod tests {
     }
 
     #[test]
-    fn only_how_to_stop_hands_free_is_urgent() {
+    fn only_how_to_stop_hands_free_and_a_new_do_key_are_urgent() {
         for tip in TipId::ALL {
-            assert_eq!(tip.urgent(), tip == TipId::TalkHandsFreeStop, "{tip:?}");
+            let urgent = [TipId::TalkHandsFreeStop, TipId::DoKey].contains(&tip);
+            assert_eq!(tip.urgent(), urgent, "{tip:?}");
         }
     }
 

@@ -64,13 +64,19 @@ pub(crate) fn private_dir(path: &Path) -> std::io::Result<()> {
     set_mode(path, 0o700)
 }
 
+/// A file only the user can read.
+pub(crate) fn private_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    std::fs::write(path, bytes)?;
+    set_mode(path, 0o600)
+}
+
 fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as i64)
 }
 
-fn stamp() -> String {
+pub(crate) fn stamp() -> String {
     time::OffsetDateTime::now_utc()
         .replace_nanosecond(0)
         .unwrap_or(time::OffsetDateTime::UNIX_EPOCH)
@@ -243,9 +249,7 @@ impl Folder {
     }
 
     fn write(&self, name: &str, bytes: &[u8]) -> std::io::Result<()> {
-        let path = self.dir.join(name);
-        std::fs::write(&path, bytes)?;
-        set_mode(&path, 0o600)
+        private_file(&self.dir.join(name), bytes)
     }
 
     /// Written beside and renamed, so a reader never sees half a file.
@@ -256,6 +260,21 @@ impl Folder {
         if self.write("run.json.tmp", &json).is_ok() {
             let _ = std::fs::rename(self.dir.join("run.json.tmp"), self.dir.join("run.json"));
         }
+    }
+
+    /// The person said more.
+    pub fn set_task(&mut self, task: &str) {
+        self.file.title = one_line(task, 120);
+        self.file.task = task.trim().to_string();
+        self.save();
+    }
+
+    /// Another model works on it now, alone or after the one before.
+    pub fn goes_on_with(&mut self, planner: &PlannerConfig, alone: bool) {
+        let before = self.file.agent.take().filter(|_| !alone);
+        let agents: Vec<String> = before.into_iter().chain(agent(planner)).collect();
+        self.file.agent = Some(agents.join(", ")).filter(|a| !a.is_empty());
+        self.save();
     }
 
     /// The video began then (Unix milliseconds): steps are timed from there.

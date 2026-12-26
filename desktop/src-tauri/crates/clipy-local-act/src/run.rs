@@ -7,26 +7,34 @@
 
 use std::collections::VecDeque;
 use std::convert::Infallible;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use serde_json::Value;
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::task::JoinHandle;
 
+use crate::backup;
 use crate::command::{quote, Button, Command, Place};
 use crate::config::{self, ActConfig, Mode, WindowRef};
-use crate::control::{Control, Stopped};
-use crate::desk::{belongs_to_the_system, whole_control, Desk};
+use crate::control::{Control, Said, Stopped};
+use crate::desk::{belongs_to_the_system, whole_control, Desk, TICK};
 use crate::driver::{self, Client, DriverError, Reply as Answer};
 use crate::event::{ActEvent, Bounds, Outcome, PauseReason, Shape, StepStatus, Timings};
 use crate::folder::{describe, one_line, random_u32, Confirmed, Folder, Step, StepTiming, Verdict};
+use crate::guide;
 use crate::history::History;
-use crate::look::{takes_text, Element, Look};
+use crate::instant::Closes;
+use crate::look::{is_switch, takes_text, Element, Look, Window};
 use crate::parse::{ParseError, Stream};
 use crate::pick;
-use crate::planner::{prompt, PlanError, Planner};
+use crate::planner::{prompt, PlanError, Planner, Short};
+use crate::pointed::{self, Pointed};
 use crate::recording::{clean_up, Recording};
 use crate::safety::{self, Action, Classification, ModeDecision, Risk, RiskKind, Target};
+use crate::saved::{Taken, Unsaveable};
+use crate::teach;
+
+mod repeat;
 
 /// The same press on the same control is not sent again this soon when
 /// nothing changed in between.
@@ -42,6 +50,8 @@ const ICON: f64 = 64.0;
 /// Turns in a row that did nothing, then it asks instead of going on.
 const IDLE_TURNS: u32 = 8;
 const MAX_TURNS: u32 = 80;
+/// A tutorial has more steps than a task that someone says.
+const MAX_GUIDE_TURNS: u32 = 240;
 /// Answers in a row that were not commands, or did not come.
 const BAD_ANSWERS: u32 = 3;
 /// Times the person said no before the run ends.
@@ -53,11 +63,18 @@ const GUIDE_WAIT: Duration = Duration::from_secs(15 * 60);
 /// Drive: the pointer moved this far without the run.
 const NUDGE: f64 = 4.0;
 
+/// What a note says about a text that did not arrive.
+const NOT_SHOWN: &str = "the field does not show the text.";
+
 /// Why a run ends.
 enum End {
     Stopped,
     Finished(Outcome, String),
     Failed(String),
+    /// This part of the task cannot be done here. The next one still can.
+    Cannot(String),
+    /// Not the end: the person said something that matters now.
+    Heard,
 }
 
 impl From<Stopped> for End {
@@ -78,6 +95,17 @@ enum Flow {
     Next,
     /// They were written for a window that is another one now.
     LookAgain,
+}
+
+/// What a command that needed no model is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum After {
+    /// Something else, or a look at what it did.
+    More,
+    /// Nothing follows it.
+    Nothing,
+    /// It closes a tab, and the window stays.
+    TabGone,
 }
 
 /// The last thing sent.
@@ -110,6 +138,8 @@ struct Times {
     gate: Vec<u64>,
     act: Vec<u64>,
     settle: Vec<u64>,
+    /// The first act was over.
+    acted: Option<Instant>,
 }
 
 fn ms(d: Duration) -> u64 {
@@ -122,14 +152,35 @@ fn median(values: &[u64]) -> Option<u64> {
     sorted.get(sorted.len() / 2).copied()
 }
 
+/// Where the run stood when a part of the task began.
+#[derive(Clone, Copy, Default)]
+struct Began {
+    turns: u32,
+    landed: u32,
+    opened: u32,
+    said_no: usize,
+    refused: u32,
+}
+
 struct Run {
     config: ActConfig,
+    /// What to do now: all of the task, or the part of it that was said last.
     task: String,
+    /// The same with what was taught in it: "open Gmail" for "open my mail".
+    meant: String,
+    /// Everything the person said for this run.
+    said: Vec<String>,
+    began: Began,
     control: Control,
     tx: UnboundedSender<ActEvent>,
     folder: Folder,
     desk: Desk,
     planner: Planner,
+    /// The name of the first model, once it is at its limit and the backup
+    /// has taken over.
+    used_up: Option<String>,
+    /// To be said when a model is needed: the backup is the one from the start.
+    ahead: Option<ActEvent>,
     recording: Option<Recording>,
     /// The recording has begun.
     filming: bool,
@@ -157,13 +208,25 @@ struct Run {
     refused: u32,
     /// Lines for the planner about what its commands did.
     notes: Vec<String>,
+    /// What the person pointed at, until the planner was told.
+    pointed: Vec<Pointed>,
+    /// When it was asked for.
+    started: Instant,
     /// This turn's timings.
     turn: StepTiming,
     times: Times,
     turns: u32,
     open: Option<Open>,
     asking: Option<String>,
+    /// What comes after the command that is sent next.
+    after: After,
     sending: Option<JoinHandle<Result<Answer, DriverError>>>,
+    /// What it did, to do it again.
+    taken: Taken,
+    /// A repeated task: it is in the window it began in.
+    entered: bool,
+    /// Guide: how many steps its material has, and the one it is at.
+    guide: (u32, u32),
 }
 
 pub(crate) async fn run(
@@ -173,6 +236,7 @@ pub(crate) async fn run(
     tx: UnboundedSender<ActEvent>,
     warm: Option<JoinHandle<Warm>>,
 ) {
+    let started = Instant::now();
     let task = task.trim().to_string();
     let fail = |message: String, folder: Option<&mut Folder>| {
         let run_dir = folder.map(|f| {
@@ -201,7 +265,11 @@ pub(crate) async fn run(
             None => warm_up(&config).await,
         }
     };
-    let (desk, planner) = match control.or_stop(ready).await {
+    let ready = async {
+        let (ready, plan) = tokio::join!(ready, guide::plan(&task, &config));
+        ready.and_then(|ready| Ok((ready, plan?)))
+    };
+    let ((desk, planner, on_backup), planned) = match control.or_stop(ready).await {
         Ok(Ok(ready)) => ready,
         Ok(Err(why)) => return fail(why, Some(&mut folder)),
         Err(Stopped) => {
@@ -219,15 +287,29 @@ pub(crate) async fn run(
         }
     };
     let mut run = Run {
-        history: History::new(&task, planner.sees()),
+        pointed: config.pointed.clone(),
+        history: {
+            let mut history = History::new(&task, &config.before, planner.sees());
+            history.taught(&teach::told(&task, &config.taught, true));
+            if let (Some(guide), Some(planned)) = (&config.guide, &planned) {
+                history.guides(&guide::told(&guide.material, &planned.plan));
+            }
+            history
+        },
+        meant: teach::meant(&task, &config.taught),
         deadline: Instant::now() + config.limits.max_duration,
+        started,
         config,
+        said: vec![task.clone()],
         task,
+        began: Began::default(),
         control: control.clone(),
         tx,
         folder,
         desk,
         planner,
+        used_up: None,
+        ahead: None,
         recording: None,
         filming: false,
         actions: 0,
@@ -248,13 +330,21 @@ pub(crate) async fn run(
         turns: 0,
         open: None,
         asking: None,
+        after: After::More,
         sending: None,
+        taken: Taken::default(),
+        entered: false,
+        guide: (planned.as_ref().map_or(0, |p| p.plan.steps()), 0),
     };
+    if on_backup {
+        run.begins_with_backup();
+    }
+    let limit = planned.and_then(|p| p.limit);
     // Whatever the run is waiting for, a stop ends it there.
     let end = tokio::select! {
         biased;
         () = control.stopped() => End::Stopped,
-        out = run.body() => match out {
+        out = run.from(limit) => match out {
             Err(end) => end,
             Ok(never) => match never {},
         },
@@ -262,20 +352,26 @@ pub(crate) async fn run(
     run.finish(end).await;
 }
 
-/// Longer than this and the planner is the faster one.
-const PICK_TIMEOUT: Duration = Duration::from_millis(1500);
-
 /// A click into a field did not leave the keyboard there.
 const FOCUS_MOVED: &str = "focus_moved";
 
 /// What a run needs before it can look at anything.
-pub(crate) type Warm = Result<(Desk, Planner), String>;
+/// True: the first model is known to be at its limit, so this is the backup.
+pub(crate) type Warm = Result<(Desk, Planner, bool), String>;
 
 async fn warm_up(config: &ActConfig) -> Warm {
-    let mut planner =
-        Planner::new(&config.planner, prompt::system(config.mode)).map_err(|PlanError(why)| why)?;
+    let new = |planner| Planner::new(planner, prompt::system(config.mode));
+    let backup = config.backup.as_ref();
+    let backup = backup.filter(|_| backup::used_up(&config.planner).is_some());
+    // One that cannot be used is no reason not to ask the first again.
+    let backup = backup.and_then(|b| new(&b.planner).ok());
+    let on_backup = backup.is_some();
+    let mut planner = match backup {
+        Some(planner) => planner,
+        None => new(&config.planner).map_err(|PlanError(why)| why)?,
+    };
     planner.warm();
-    Ok((start_driver(config).await?, planner))
+    Ok((start_driver(config).await?, planner, on_backup))
 }
 
 /// The same while the person still says what they want. The driver's first
@@ -285,15 +381,15 @@ async fn warm_up(config: &ActConfig) -> Warm {
 /// memory, until it is asked.
 pub(crate) async fn warm_ahead(config: ActConfig) -> Warm {
     std::thread::spawn(safety::prepare);
-    let (mut desk, planner) = warm_up(&config).await?;
+    let (mut desk, planner, on_backup) = warm_up(&config).await?;
     if desk.choose(config.focus.as_ref()).await.is_ok() {
         if let Ok(look) = desk.look(false).await {
-            if let (Some(picker), Some(text)) = (config.picker, pick::instructions(&look)) {
-                tokio::task::spawn_blocking(move || picker.0.ready(&text));
+            if let (Some(picker), Some(controls)) = (config.picker, pick::controls(&look)) {
+                tokio::task::spawn_blocking(move || picker.0.ready(&controls));
             }
         }
     }
-    Ok((desk, planner))
+    Ok((desk, planner, on_backup))
 }
 
 async fn start_driver(config: &ActConfig) -> Result<Desk, String> {
@@ -330,22 +426,185 @@ impl Run {
     async fn body(&mut self) -> Result<Infallible, End> {
         let focus = self.config.focus.clone();
         alive(self.desk.choose(focus.as_ref()).await)?;
-        let commands = Some(&self.task)
-            .filter(|_| self.config.mode != Mode::Guide)
-            .and_then(|task| crate::instant::instant(task));
+        self.to_where_they_pointed().await?;
         self.begin().await;
-        self.system().await?;
+        if let Some(steps) = self.config.repeat.take() {
+            return self.repeat(steps).await;
+        }
+        // "No, in Brave" alone says nothing to someone who was not there.
+        let mut fits = self.config.before.is_empty()
+            || !self.pointed.is_empty()
+            || !crate::sentence::leans_back(&self.task);
+        let mut did: Vec<String> = Vec::new();
+        loop {
+            if self.control.is_talking() {
+                self.notes.push("The person is still speaking. Do only what they said so far and answer done when that is done. More can follow.".into());
+            }
+            let Err(end) = self.part(fits).await;
+            let since = Instant::now();
+            let (said, end) = match end {
+                End::Heard => (self.control.heard(), None),
+                End::Cannot(_) | End::Finished(Outcome::Done | Outcome::Question, _) => {
+                    self.show_opened(&end).await;
+                    (self.control.next().await?, Some(end))
+                }
+                end => return Err(end),
+            };
+            // Waiting for their words does not use up the run's time.
+            self.deadline += since.elapsed();
+            match end {
+                Some(end) if said.is_empty() => return Err(together(did, end)),
+                Some(End::Finished(outcome, summary)) => {
+                    self.notes.clear();
+                    // Their words can be the answer to a question.
+                    let answered = said.iter().any(|s| matches!(s, Said::Now(_)));
+                    if outcome == Outcome::Done || !answered {
+                        did.push(summary);
+                    }
+                    fits = self.goes_on(said, true);
+                }
+                Some(End::Cannot(why)) => {
+                    did.push(why);
+                    fits = self.goes_on(said, true);
+                }
+                _ => {
+                    if self.dials(&said).await? {
+                        fits = false;
+                        continue;
+                    }
+                    fits = self.goes_on(said, false);
+                }
+            }
+            self.to_where_they_pointed().await?;
+        }
+    }
+
+    /// "Louder", said while the run is at something else. It is done at once
+    /// and changes nothing about that.
+    async fn dials(&mut self, said: &[Said]) -> Result<bool, End> {
+        let [Said::Now(words)] = said else {
+            return Ok(false);
+        };
+        let (what, how) = match self.system(&teach::meant(words, &self.config.taught)).await {
+            Ok(()) => return Ok(false),
+            Err(End::Finished(_, done)) => ("done", done),
+            Err(End::Cannot(why)) => ("not possible", why),
+            Err(end) => return Err(end),
+        };
+        self.notes.push(format!(
+            "The person also said {}. That is {what} already ({how}) Go on with the task.",
+            quote(words)
+        ));
+        Ok(true)
+    }
+
+    /// Takes in what the person said. `done`: what was asked before is over.
+    /// Says whether the words can be a task by themselves.
+    fn goes_on(&mut self, said: Vec<Said>, done: bool) -> bool {
+        let next = matches!(said.as_slice(), [Said::Next(_)]);
+        let words: Vec<String> = said
+            .into_iter()
+            .map(|(Said::Next(words) | Said::Now(words))| words)
+            .collect();
+        for words in &words {
+            self.history.goes_on(words);
+        }
+        if done {
+            self.pointed.clear();
+        }
+        self.pointed.extend(self.control.pointed());
+        let quoted: Vec<String> = words.iter().map(|w| quote(w)).collect();
+        let quoted = quoted.join(", then ");
+        self.notes.push(if next && done {
+            format!("The person goes on: {quoted}. What they asked before that is over. Do this now, from where the window is, and answer done when it is done.")
+        } else {
+            format!("The person says now: {quoted}. That can correct what they asked for, add to it, or answer you. Do what they want now. Leave what was done already, unless their words change that. Answer done when all they still want is done.")
+        });
+        let told = teach::told(&words.join(" "), &self.config.taught, false);
+        if !told.is_empty() {
+            self.notes.push(told.trim_end().into());
+        }
+        // They decide anew, so an earlier no does not stand in the way.
+        self.said_no.clear();
+        self.task = words.join(" ");
+        self.meant = teach::meant(&self.task, &self.config.taught);
+        self.said.extend(words);
+        let all = self.words();
+        self.folder.set_task(&all);
+        self.emit(ActEvent::Task { task: all });
+        next
+    }
+
+    /// The window that the person moved the mouse to while they spoke is the
+    /// one to work in, also when another one is in front.
+    async fn to_where_they_pointed(&mut self) -> Result<(), End> {
+        let Some(at) = self.pointed.iter().find(|at| at.moved).cloned() else {
+            return Ok(());
+        };
+        let windows = alive(self.desk.windows().await)?.unwrap_or_default();
+        let under = windows.iter().find(|w| w.bounds.holds(at.x, at.y));
+        let here = self.desk.window().map(|w| w.id);
+        if let Some(w) = under.filter(|w| Some(w.id) != here) {
+            let window = WindowRef {
+                pid: w.pid,
+                window_id: Some(w.id),
+                ..WindowRef::default()
+            };
+            alive(self.desk.choose(Some(&window)).await)?;
+        }
+        Ok(())
+    }
+
+    /// Everything the person said, for this run and right before it.
+    fn all_words(&self) -> String {
+        let before = self.config.before.iter().map(|b| b.task.as_str());
+        let words = before.chain(self.said.iter().map(String::as_str));
+        words.collect::<Vec<_>>().join(" ")
+    }
+
+    /// The whole task as one text.
+    fn words(&self) -> String {
+        self.said
+            .iter()
+            .map(|s| s.trim_end_matches([',', ' ']))
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+
+    /// One part of the task, from where the window is. `fits`: its words say
+    /// all of it, so it can be one that needs no model.
+    async fn part(&mut self, fits: bool) -> Result<Infallible, End> {
+        self.began = Began {
+            turns: self.turns,
+            landed: self.landed,
+            opened: self.opened,
+            said_no: self.said_no.len(),
+            refused: self.refused,
+        };
+        let task = self.meant.clone();
+        let alone = fits && self.config.mode != Mode::Guide;
+        let front = self.desk.window().map_or("", |w| &w.app);
+        let commands = alone
+            .then_some(&task)
+            .and_then(|task| crate::instant::in_front(task, front));
+        self.system(&task).await?;
         let mut seen = None;
-        if commands.is_some() || self.config.mode != Mode::Guide {
+        if alone {
             if commands.is_none() {
                 self.planner.warm();
             }
-            let look = self.look_to_plan().await?;
-            let front = &look.window.app;
-            let commands = commands
-                .or_else(|| crate::instant::quit(&self.task, front))
-                .or_else(|| crate::instant::browse(&self.task, front));
-            let commands = match self.named(&look, commands.as_deref()).await? {
+            // A key or a scroll is for no control in particular, so the read
+            // right before it is sent is enough.
+            let look = if commands.as_deref().is_some_and(crate::instant::are_keys) {
+                self.unread().await?
+            } else {
+                self.look_to_plan().await?
+            };
+            let named = match pointed::press(&self.task, &self.pointed, &look) {
+                Some(mark) => Some(mark),
+                None => self.named(&look, commands.as_deref()).await?,
+            };
+            let commands = match named {
                 Some(element) => {
                     self.roll().await;
                     Some(vec![Command::Press { element }])
@@ -360,12 +619,20 @@ impl Run {
         }
         let mut idle = 0;
         let mut bad = 0;
+        let mut busy = 0;
         loop {
             self.limits()?;
             if self.hold().await? {
                 seen = None;
             }
-            if self.turns >= MAX_TURNS {
+            if self.control.is_corrected() {
+                return Err(End::Heard);
+            }
+            let most = match self.config.guide {
+                Some(_) => MAX_GUIDE_TURNS,
+                None => MAX_TURNS,
+            };
+            if self.turns >= most {
                 return Err(End::Finished(
                     Outcome::Limit,
                     "It stopped at its limit.".into(),
@@ -385,11 +652,28 @@ impl Run {
             };
             let before = (self.landed, self.steps);
             match self.turn(&look).await? {
-                Ok(()) => bad = 0,
-                Err(why) => {
+                Ok(()) => (bad, busy) = (0, 0),
+                Err((why, short)) => {
                     bad += 1;
+                    busy = if short == Some(Short::Busy) {
+                        busy + 1
+                    } else {
+                        0
+                    };
+                    let limit = match short {
+                        Some(Short::Limit(until)) => {
+                            backup::remember(&self.config.planner, until);
+                            Some(until)
+                        }
+                        _ => (busy >= BAD_ANSWERS).then_some(None),
+                    };
+                    if let Some(until) = limit {
+                        self.go_on_with_backup(until)?;
+                        (bad, busy) = (0, 0);
+                        continue;
+                    }
                     if bad >= BAD_ANSWERS {
-                        return Err(End::Failed(why));
+                        return Err(End::Failed(self.names_both(why)));
                     }
                 }
             }
@@ -464,6 +748,11 @@ impl Run {
     /// Waits while the run is paused. In Drive, a pointer that moved without
     /// the run is the person's hand, and that pauses it too. True: it was.
     async fn hold(&mut self) -> Result<bool, End> {
+        let mut held = false;
+        if self.control.is_held() {
+            self.said_all().await?;
+            held = true;
+        }
         let mut reason = PauseReason::Asked;
         if self.config.mode == Mode::Drive && !self.control.is_paused() {
             if let (Some(left), Some(now)) = (self.cursor, self.desk.cursor().await) {
@@ -474,7 +763,7 @@ impl Run {
             }
         }
         if !self.control.is_paused() {
-            return Ok(false);
+            return Ok(held);
         }
         let since = Instant::now();
         self.emit(ActEvent::Paused { reason });
@@ -486,8 +775,30 @@ impl Run {
         Ok(true)
     }
 
-    /// The look the next plan is made from.
-    async fn look_to_plan(&mut self) -> Result<Look, End> {
+    /// Until the person is done speaking.
+    async fn said_all(&mut self) -> Result<(), End> {
+        let since = Instant::now();
+        self.control.said_all().await?;
+        self.deadline += since.elapsed();
+        // They used their hand to say so.
+        self.cursor = None;
+        Ok(())
+    }
+
+    /// The window as it is now, without what is in it.
+    async fn unread(&mut self) -> Result<Look, End> {
+        // It was chosen a moment ago when nothing happened yet.
+        if self.steps > 0 || self.turns > 0 {
+            self.at_rest().await?;
+        }
+        Ok(Look {
+            window: self.desk.window().cloned().unwrap_or_default(),
+            ..Look::nothing()
+        })
+    }
+
+    /// Finds the window to work in and waits until it stopped moving.
+    async fn at_rest(&mut self) -> Result<(), End> {
         alive(self.desk.follow().await)?;
         let start = Instant::now();
         if let Some(last) = self.last.as_ref().filter(|l| l.done.elapsed() < FRESH) {
@@ -496,6 +807,12 @@ impl Run {
             }
             self.turn.settle_ms = Some(ms(start.elapsed()));
         }
+        Ok(())
+    }
+
+    /// The look the next plan is made from.
+    async fn look_to_plan(&mut self) -> Result<Look, End> {
+        self.at_rest().await?;
         let start = Instant::now();
         let look = match alive(self.desk.look(true).await)? {
             // An app that is still starting answers with next to nothing.
@@ -517,15 +834,87 @@ impl Run {
         Ok(look)
     }
 
+    /// The first model is known to be at its limit and is not asked.
+    fn begins_with_backup(&mut self) {
+        let Some(backup) = self.config.backup.take() else {
+            return;
+        };
+        let until = backup::used_up(&self.config.planner).flatten();
+        self.ahead = Some(ActEvent::LimitReached {
+            until_ms: until.and_then(backup::unix_ms),
+            backup: true,
+            asked: false,
+        });
+        self.folder.goes_on_with(&backup.planner, true);
+        self.used_up = Some(backup::name(&self.config.planner));
+        self.config.planner = backup.planner;
+        self.history.passed_on(&backup.before, self.planner.sees());
+        self.config.before = backup.before;
+    }
+
+    /// `limit`: the model that made a guide's steps was found at its limit.
+    /// So it is not asked for the first of them either.
+    async fn from(&mut self, limit: Option<Option<SystemTime>>) -> Result<Infallible, End> {
+        if let Some(until) = limit {
+            self.go_on_with_backup(until)?;
+        }
+        self.body().await
+    }
+
+    /// The model is at its limit, so the backup does the rest, with the same
+    /// conversation. It has no backup of its own: two that are both used up
+    /// would take turns.
+    fn go_on_with_backup(&mut self, until: Option<SystemTime>) -> Result<(), End> {
+        let name = backup::name(&self.config.planner);
+        if let Some(first) = &self.used_up {
+            let message = format!("{first}'s limit is reached, and so is {name}'s.");
+            return Err(End::Failed(message));
+        }
+        let limit = |backup| ActEvent::LimitReached {
+            until_ms: until.and_then(backup::unix_ms),
+            backup,
+            asked: true,
+        };
+        let Some(backup) = self.config.backup.take() else {
+            self.emit(limit(false));
+            return Err(End::Failed(format!("{name}'s limit is reached.")));
+        };
+        self.used_up = Some(name);
+        self.config.planner = backup.planner;
+        self.planner = Planner::new(&self.config.planner, prompt::system(self.config.mode))
+            .map_err(|PlanError(why)| End::Failed(self.names_both(why)))?;
+        self.emit(limit(true));
+        self.folder.goes_on_with(&self.config.planner, false);
+        self.history.passed_on(&backup.before, self.planner.sees());
+        Ok(())
+    }
+
+    /// When the backup fails, the person has to know why it was asked at all.
+    fn names_both(&self, why: String) -> String {
+        let Some(first) = &self.used_up else {
+            return why;
+        };
+        let backup = backup::name(&self.config.planner);
+        format!("{first}'s limit is reached, and {backup} could not go on. {why}")
+    }
+
     /// Asks for the next commands and carries them out while they arrive.
     /// The inner error is an answer that could not be used.
-    async fn turn(&mut self, look: &Look) -> Result<Result<(), String>, End> {
+    async fn turn(&mut self, look: &Look) -> Result<Result<(), (String, Option<Short>)>, End> {
         let since = self.last.as_ref().map(|l| l.done);
         if let Some(note) = self.asleep_note(look).await? {
             self.notes.push(note);
         }
+        let pointed = std::mem::take(&mut self.pointed);
+        self.notes.extend(pointed::note(&pointed, look));
+        for (word, label) in pointed::labels(&pointed, look) {
+            self.emit(ActEvent::Pointed { word, label });
+        }
         let notes = std::mem::take(&mut self.notes);
         let messages = self.history.add(look, since, &notes);
+        if let Some(event) = self.ahead.take() {
+            self.emit(event);
+        }
         self.emit(ActEvent::Thinking);
         self.turns += 1;
         let mut reply = self.planner.ask(messages);
@@ -543,9 +932,21 @@ impl Run {
         let mut shown = Vec::new();
         // The window is another one now. Only "done" can still be meant.
         let mut only_done = false;
-        loop {
+        // Guide: what it told the person, for an answer that points at nothing.
+        let mut told = None;
+        // The answer ended the part, or the person said something.
+        let mut end = None;
+        'answer: loop {
             while lines.is_empty() && !over {
-                let piece = match tokio::time::timeout_at(until, reply.next()).await {
+                let piece = tokio::select! {
+                    biased;
+                    () = self.control.corrected() => {
+                        end = Some(End::Heard);
+                        break 'answer;
+                    }
+                    piece = tokio::time::timeout_at(until, reply.next()) => piece,
+                };
+                let piece = match piece {
                     Ok(piece) => piece,
                     Err(_) => Some(Err(PlanError("The model did not answer in time.".into()))),
                 };
@@ -597,17 +998,27 @@ impl Run {
                         break;
                     }
                     acted |= command.acts();
+                    match &command {
+                        Command::Say { text } => told = Some(text.clone()),
+                        // One that could not be drawn is tried again.
+                        c if c.draws() || matches!(c, Command::Wait { .. }) => told = None,
+                        _ => {}
+                    }
                     let landed = self.landed;
-                    match self.command(&command, look, acted, &mut shown).await? {
-                        Flow::Next => {}
-                        Flow::LookAgain
+                    match self.command(&command, look, acted, &mut shown).await {
+                        Ok(Flow::Next) => {}
+                        Ok(Flow::LookAgain)
                             if self.all_worked
                                 && self.landed > landed
                                 && self.last.as_ref().is_some_and(|l| l.ends) =>
                         {
                             only_done = true;
                         }
-                        Flow::LookAgain => break,
+                        Ok(Flow::LookAgain) => break,
+                        Err(why) => {
+                            end = Some(why);
+                            break;
+                        }
                     }
                 }
             }
@@ -616,18 +1027,36 @@ impl Run {
             self.times.think.push(all);
             self.turn.think_ms = Some(all);
         }
+        let short = reply.short();
         drop(reply);
         self.end_turn();
         self.history.answered(&text);
+        if let Some(end) = end {
+            if matches!(end, End::Heard) {
+                self.notes.push("Your last answer was broken off where the person spoke. Look at the window for what was done of it.".into());
+            }
+            return Err(end);
+        }
+        // "Open Excel": there is nothing to point at, and still it is their turn.
+        let told = told.filter(|_| self.config.mode == Mode::Guide && !acted && problem.is_none());
+        if let Some(text) = told.filter(|_| shown.is_empty()) {
+            shown.push(self.tell_to_do(&text));
+        }
         if !shown.is_empty() {
             self.wait_for_person(shown).await?;
         }
         Ok(match problem {
+            Some(why) if matches!(short, Some(Short::Limit(_))) => {
+                if acted {
+                    self.notes.push("Your last answer broke off. Look at the window for what was done of it, and do not do that again.".into());
+                }
+                Err((why, short))
+            }
             Some(why) => {
                 self.notes
                     .push(format!("Your last answer could not be used in full: {why}"));
                 tokio::time::sleep(Duration::from_millis(500)).await;
-                Err(why)
+                Err((why, short))
             }
             None => Ok(()),
         })
@@ -652,10 +1081,11 @@ impl Run {
         shown: &mut Vec<Open>,
     ) -> Result<Flow, End> {
         match command {
-            Command::Wait { ms } => {
-                tokio::time::sleep(Duration::from_millis(u64::from(*ms))).await;
-                Ok(Flow::Next)
-            }
+            Command::Wait { ms } => tokio::select! {
+                biased;
+                () = self.control.corrected() => Err(End::Heard),
+                () = tokio::time::sleep(Duration::from_millis(u64::from(*ms))) => Ok(Flow::Next),
+            },
             Command::Say { text } => {
                 let text = one_line(text, 500);
                 let mut line = self.line("note", None, None, Verdict::Note);
@@ -684,6 +1114,14 @@ impl Run {
             Command::Ask { question } => {
                 Err(End::Finished(Outcome::Question, one_line(question, 1000)))
             }
+            Command::Step { n } => {
+                let (of, _) = self.guide;
+                if *n <= of {
+                    self.guide.1 = *n;
+                    self.emit(ActEvent::GuideStep { n: *n, of });
+                }
+                Ok(Flow::Next)
+            }
             c if c.draws() => {
                 if self.config.mode == Mode::Guide {
                     Ok(self.show(c, look, shown))
@@ -708,16 +1146,24 @@ impl Run {
     async fn instant(&mut self, commands: Vec<Command>, look: &Look) -> Result<(), End> {
         let mut summary = "Done.".to_string();
         self.all_worked = true;
-        for command in &commands {
+        for (i, command) in commands.iter().enumerate() {
             let before = self.landed;
-            // The only keys said here that close something.
-            let closing = crate::instant::quit(&self.task, &look.window.app)
-                .is_some_and(|keys| keys.contains(command));
-            self.act(command, look).await?;
-            if !self.said_no.is_empty() {
+            let last = i + 1 == commands.len();
+            let closes = crate::instant::closes(&self.meant, &look.window.app, command);
+            let closes = closes.filter(|_| last);
+            // While the person speaks, more can come.
+            self.after = match closes {
+                Some(Closes::Tab) => After::TabGone,
+                None if last && !self.control.is_talking() => After::Nothing,
+                _ => After::More,
+            };
+            let sent = self.act(command, look).await;
+            self.after = After::More;
+            sent?;
+            if self.said_no.len() > self.began.said_no {
                 return Err(End::Finished(Outcome::Stopped, "Not done.".into()));
             }
-            if self.refused > 0 {
+            if self.refused > self.began.refused {
                 let summary = "Only you should do that.";
                 return Err(End::Finished(Outcome::Question, summary.into()));
             }
@@ -725,9 +1171,20 @@ impl Run {
                 continue;
             }
             if self.landed == before {
+                if i > 0 {
+                    let done: Vec<String> = commands[..i].iter().map(brief).collect();
+                    self.notes.push(format!(
+                        "Already done for this task, do not repeat it: {}.",
+                        done.join(", ")
+                    ));
+                }
                 return Ok(());
             }
-            if closing && !self.all_worked {
+            if closes == Some(Closes::Tab) && !self.all_worked {
+                self.notes.push("The tab was told to close already, and the window looks the same. Look whether the page asks something. If it does, ask the person. If it does not, the tab is gone: answer done. Never close another one.".into());
+                return Ok(());
+            }
+            if closes.is_some() && !self.all_worked {
                 self.notes.push("It was told to close, and a window is still there. Look whether it asks something. Do not discard anything the person did not ask to discard: ask them.".into());
                 return Ok(());
             }
@@ -754,7 +1211,7 @@ impl Run {
                     ));
                     return Ok(());
                 }
-                if !pick::says_all(&self.task, look, mark) {
+                if !pick::says_all(&self.meant, look, mark) {
                     self.notes.push(format!(
                         "{} was already pressed for this task. Look what is left to do, if anything.",
                         quote(name)
@@ -773,10 +1230,10 @@ impl Run {
 
     /// Does a task about the sound or the screen that `direct` left alone,
     /// because it did not know which app is in front.
-    async fn system(&mut self) -> Result<(), End> {
+    async fn system(&mut self, words: &str) -> Result<(), End> {
         let front = self.desk.window();
         let front = front.map_or(String::new(), |w| format!("{} {}", w.app, w.title));
-        let command = crate::system::command(&self.task, Some(&front));
+        let command = crate::system::command(words, Some(&front));
         let Some(command) = command.filter(|_| crate::system::on(&self.config)) else {
             return Ok(());
         };
@@ -797,11 +1254,14 @@ impl Run {
             return Err(End::Finished(Outcome::Done, summary.into()));
         }
         self.running(open);
+        let start = Instant::now();
         let result = command.run(&self.config).await;
+        self.acted(start);
         let mut open = self.running_step();
         match result {
             Ok(said) => {
                 self.landed += 1;
+                self.taken.cannot(Unsaveable::Other);
                 open.step.verdict = Verdict::Confirmed;
                 open.step.ok = true;
                 self.close(open, StepStatus::Done, None);
@@ -809,7 +1269,7 @@ impl Run {
             }
             Err(why) => {
                 self.close(open, StepStatus::Failed, Some(why.clone()));
-                Err(End::Failed(why))
+                Err(End::Cannot(why))
             }
         }
     }
@@ -828,10 +1288,10 @@ impl Run {
         if self.config.mode == Mode::Guide {
             return Ok(None);
         }
-        if let Some((name, other)) = crate::instant::swap(&self.task) {
+        if let Some((name, other)) = crate::instant::swap(&self.meant) {
             return Ok(look.named(&other).and_then(|_| look.named(&name)));
         }
-        let mark = match pick::find(&self.task, look) {
+        let mark = match pick::find(&self.meant, look) {
             pick::Found::One(mark) => Some(mark),
             pick::Found::Near(near) => self.ask_picker(look, &near).await,
             pick::Found::No => None,
@@ -840,6 +1300,7 @@ impl Run {
             // "Open" means an app or a site of that name first.
             let what = what.trim();
             let known = web_address(what).is_some()
+                || crate::instant::in_browser(what).is_some()
                 || crate::sites::site(what).is_some()
                 || self.desk.app(what).await?.is_ok();
             if known {
@@ -851,10 +1312,13 @@ impl Run {
 
     async fn ask_picker(&self, look: &Look, near: &[u32]) -> Option<u32> {
         let picker = self.config.picker.clone()?;
-        let text = pick::instructions(look)?;
-        let task = self.task.clone();
-        let asked = tokio::task::spawn_blocking(move || picker.0.pick(&text, &task));
-        let picked = tokio::time::timeout(PICK_TIMEOUT, asked).await.ok()?.ok()?;
+        let controls = pick::controls(look)?;
+        let task = self.meant.clone();
+        let asked = tokio::task::spawn_blocking(move || picker.0.pick(&controls, &task));
+        let picked = tokio::time::timeout(pick::PICK_TIMEOUT, asked)
+            .await
+            .ok()?
+            .ok()?;
         pick::chosen(look, near, picked)
     }
 
@@ -865,6 +1329,9 @@ impl Run {
     async fn act(&mut self, command: &Command, planned: &Look) -> Result<Flow, End> {
         self.limits()?;
         self.hold().await?;
+        if self.control.is_corrected() {
+            return Err(End::Heard);
+        }
         // The mode comes first, whatever else is true about the action.
         if self.config.mode == Mode::Guide {
             let e = command.element().and_then(|n| planned.find(n));
@@ -901,6 +1368,11 @@ impl Run {
         let (action, target) = aim.action(command);
         let decision = safety::enforce_mode(self.config.mode, &action);
         let mut class = self.judge(&action, &target);
+        let writes = safety::writes(&action, &target);
+        if self.waits_for_the_end(&class, writes).await? {
+            // The window can be another one by now.
+            return Box::pin(self.act(command, planned)).await;
+        }
         if self.goes_ahead(&class, &action, &target, &aim.look, aim.element.as_ref()) {
             class.risk = Risk::None;
         }
@@ -940,9 +1412,23 @@ impl Run {
         // The new text takes the place of what the last command selected.
         let over = self.last.as_ref().is_some_and(|l| l.selected);
 
+        // Nothing after it needs the window, so nobody waits to see what it
+        // did. A page that sleeps has to be seen to react.
+        let quick = self.after == After::Nothing
+            && !class_closes
+            && matches!(command, Command::Key { .. } | Command::Scroll { .. })
+            && !self.page_asleep(&aim.look).await?;
+
         // From here on it is on its way.
-        let before = alive(self.desk.thumb().await)?.flatten();
+        let before = if quick {
+            None
+        } else {
+            alive(self.desk.thumb().await)?.flatten()
+        };
         self.control.check()?;
+        if self.control.is_held() || self.control.is_corrected() {
+            return Ok(self.failed(command, open, "You spoke first, so it was not done."));
+        }
         self.actions += 1;
         self.running(open);
         let start = Instant::now();
@@ -992,24 +1478,35 @@ impl Run {
                 result = self.send_all(calls.collect()).await?;
             }
         }
-        let act = ms(start.elapsed());
-        self.times.act.push(act);
-        self.timing(|t| t.act_ms = Some(act));
+        self.acted(start);
         let data = match result {
             Ok(answer) => answer.data,
             Err(DriverError::Gone) => return Err(DriverError::Gone.into()),
             Err(DriverError::Refused { code, message }) => {
+                if code == "type_text_incomplete" {
+                    self.taken.cannot(Unsaveable::Other);
+                }
                 let open = self.running_step();
                 let why = driver_says(&code, &message);
                 return Ok(self.failed(command, open, why));
             }
         };
         let done = Instant::now();
-        let changed = self.desk.settle(before.as_ref()).await?;
+        let changed = if quick {
+            // The driver ends with the run, and has to let go of the key.
+            tokio::time::sleep(TICK).await;
+            true
+        } else {
+            self.desk.settle(before.as_ref()).await?
+        };
         // A window that is gone is proof enough that it closed.
         let closed = matches!(command, Command::Key { .. })
             && class_closes
-            && self.desk.gone(&aim.look.window, quits(command)).await?;
+            && if self.after == After::TabGone {
+                self.desk.tab_gone(&aim.look.window).await?
+            } else {
+                self.desk.gone(&aim.look.window, quits(command)).await?
+            };
         let settle = ms(done.elapsed());
         self.times.settle.push(settle);
         self.timing(|t| t.settle_ms = Some(settle));
@@ -1041,6 +1538,10 @@ impl Run {
         };
         let mut open = self.running_step();
         self.landed += 1;
+        let (e, over) = (aim.element.as_ref(), self.desk.is_over());
+        let keep = self.config.keep_text;
+        self.taken
+            .did(command, &aim.look, e, over, open.step.risk, keep);
         open.step.ok = true;
         open.step.verdict = match data["effect"].as_str() {
             _ if confirmed || typed == Some(true) => Verdict::Confirmed,
@@ -1051,6 +1552,9 @@ impl Run {
         // Something that moved is not proof: a form can show an error too.
         self.all_worked &= matches!(open.step.verdict, Verdict::Confirmed);
         self.close(open, StepStatus::Done, None);
+        if quick {
+            return Ok(Flow::Next);
+        }
         let moved = alive(self.desk.follow().await)?.unwrap_or(true);
         if !changed && !moved {
             if let Some(flow) = self.asleep(command, &aim.look).await? {
@@ -1060,7 +1564,7 @@ impl Run {
         self.film();
         if typed == Some(false) {
             self.notes.push(format!(
-                "{}: the field does not show the text. Look whether it is there before you type again.",
+                "{}: {NOT_SHOWN} Look whether it is there before you type again.",
                 brief(command)
             ));
         }
@@ -1336,7 +1840,15 @@ impl Run {
             _ => Vec::new(),
         };
         let picture = !points.is_empty() || matches!(command, Command::Scroll { .. });
-        let Some(fresh) = alive(self.desk.look(picture).await)? else {
+        let mut fresh = alive(self.desk.look(picture).await)?;
+        // Nothing was read before this, and an app that is still starting
+        // answers with next to nothing.
+        let few = |look: &Look| look.truncated && look.elements.len() < FEW;
+        if planned.elements.is_empty() && fresh.as_ref().is_none_or(few) {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            fresh = alive(self.desk.look(picture).await)?;
+        }
+        let Some(fresh) = fresh else {
             return Ok(Err("The window could not be read."));
         };
         if fresh.window.id == 0 {
@@ -1369,6 +1881,13 @@ impl Run {
         }
         if matches!(command, Command::Key { .. } | Command::Type { .. }) {
             if let Some(e) = aim.look.focus(self.touched).cloned() {
+                // Space turns a switch as well.
+                let turns = matches!(command, Command::Key { keys } if keys.as_slice() == ["space"])
+                    && is_switch(&e.role);
+                let seen = planned.find(e.mark).is_some();
+                if turns && seen && planned.same_control(&aim.look, e.mark).is_none() {
+                    return Ok(Err("That control changed or is not there any more."));
+                }
                 aim.set(e);
             }
             return Ok(Ok(aim));
@@ -1412,6 +1931,26 @@ impl Run {
             }
         }
         Ok(Ok(aim))
+    }
+
+    /// Nothing that needs a yes begins while the person can still say "not that
+    /// one", also when it would go ahead without asking. Nor is anything
+    /// written: "Alice" can go on with "Smith". True: it waited.
+    async fn waits_for_the_end(
+        &mut self,
+        class: &Classification,
+        writes: bool,
+    ) -> Result<bool, End> {
+        let waits = (class.risk == Risk::Confirm || writes)
+            && self.config.mode != Mode::Preview
+            && self.control.is_talking();
+        if waits {
+            self.said_all().await?;
+            if self.control.is_corrected() {
+                return Err(End::Heard);
+            }
+        }
+        Ok(waits)
     }
 
     fn judge(&self, action: &Action, target: &Target) -> Classification {
@@ -1506,10 +2045,29 @@ impl Run {
 
     /// Opens an app or a web page.
     async fn open(&mut self, command: &Command, what: &str, seen: &Look) -> Result<Flow, End> {
-        let what = what.trim();
+        let mut what = what.trim();
         let mut target = Target::default();
         let mut address = web_address(what);
         let mut named = false;
+        let mut browser = None;
+        // "example.com in Safari": what is judged is the address alone.
+        let within = crate::instant::in_browser(what);
+        if let Some((page, name)) = within
+            .as_ref()
+            .filter(|_| config::system_open(&self.config))
+        {
+            what = page;
+            address = web_address(page);
+            named = address.is_none();
+            address = address.or_else(|| crate::sites::site(page).map(str::to_string));
+            browser = match self.desk.browser(name).await? {
+                Ok(browser) => Some(browser),
+                Err(why) => {
+                    let open = self.begin_step(command, None, None);
+                    return Ok(self.failed(command, open, why));
+                }
+            };
+        }
         let apps = if address.is_some() || what.contains("://") {
             None
         } else {
@@ -1544,9 +2102,15 @@ impl Run {
         {
             // A page or a message can ask for a visit to an address of its
             // own, with what it wants to know in it.
+            let said = self.all_words();
             let on_screen = seen.words().any(|w| w.to_lowercase().contains(&host));
-            let known = self.config.auto && harmless_address(address.as_deref(), seen, &self.task);
-            if on_screen && !known && !self.task.to_lowercase().contains(&host) {
+            // What they taught names this one address, and no other of its site.
+            let taught = teach::used(&said, &self.config.taught)
+                .iter()
+                .any(|t| web_address(&t.means) == address);
+            let known =
+                taught || (self.config.auto && harmless_address(address.as_deref(), seen, &said));
+            if on_screen && !known && !said.to_lowercase().contains(&host) {
                 class = Classification {
                     risk: Risk::Confirm,
                     kind: Some(RiskKind::UnknownTarget),
@@ -1554,6 +2118,7 @@ impl Run {
                 };
             }
         }
+        self.waits_for_the_end(&class, false).await?;
         let mut open = self.begin_step(command, apps.is_some().then_some(&target), class.kind);
         match safety::enforce_mode(self.config.mode, &action) {
             ModeDecision::Allow => {}
@@ -1585,12 +2150,10 @@ impl Run {
         let start = Instant::now();
         let result = match (&apps, &address) {
             (Some(apps), _) => self.desk.open_app(apps).await,
-            (None, Some(url)) => self.desk.open_url(url).await,
+            (None, Some(url)) => self.desk.open_url(url, browser.as_ref()).await,
             (None, None) => Ok(false),
         };
-        let act = ms(start.elapsed());
-        self.times.act.push(act);
-        self.timing(|t| t.act_ms = Some(act));
+        self.acted(start);
         let shown = match result {
             Ok(shown) => shown,
             Err(DriverError::Gone) => return Err(DriverError::Gone.into()),
@@ -1625,6 +2188,10 @@ impl Run {
         }
         let mut open = self.running_step();
         self.landed += 1;
+        let app = target.app.as_deref().filter(|_| apps.is_some());
+        let browser = within.as_ref().filter(|_| browser.is_some());
+        let browser = browser.map(|(_, name)| *name);
+        self.taken.opened(app, address.as_deref(), browser);
         // Only what came up is brought to the front at the end.
         self.opened += u32::from(shown);
         open.step.ok = true;
@@ -1678,10 +2245,14 @@ impl Run {
             expires_in_ms: ms(timeout),
         });
         let start = Instant::now();
-        let said = tokio::time::timeout(timeout, answer).await;
+        let said = tokio::select! {
+            biased;
+            () = self.control.corrected() => None,
+            said = tokio::time::timeout(timeout, answer) => Some(said),
+        };
         self.control.close_question(&id);
         self.asking = None;
-        let allowed = matches!(said, Ok(Ok(true)));
+        let allowed = matches!(said, Some(Ok(Ok(true))));
         self.emit(ActEvent::ConfirmClosed { id, allowed });
         // Reading and deciding is not the run's time, and the hand that
         // answered moved the pointer.
@@ -1690,6 +2261,10 @@ impl Run {
         if let Some(t) = &mut open.step.timing {
             t.ask_ms = Some(ms(start.elapsed()));
         }
+        // Other words are neither a yes nor a no to this.
+        let Some(said) = said else {
+            return Err(End::Heard);
+        };
         Ok(match said {
             Ok(Ok(true)) => {
                 open.step.confirmed = Confirmed::Yes;
@@ -1792,6 +2367,16 @@ impl Run {
             Some(e) => Some(look.target(Some(e))),
             None => Some(look.target(None)),
         };
+        // What a stranger's tutorial says never leads to a password field.
+        if self.config.guide.is_some() && self.asks_for_a_password(&shape, look) {
+            let open = self.begin_step(command, target.as_ref(), None);
+            self.refuse(open, "Only you decide where your password goes.");
+            self.notes.push(format!(
+                "{}: a guide never points at a password field. Say that they can sign in themselves if they want to, and wait.",
+                brief(command)
+            ));
+            return Flow::Next;
+        }
         let mut open = self.begin_step(command, target.as_ref(), None);
         open.bounds = bounds;
         open.step.ok = true;
@@ -1803,14 +2388,67 @@ impl Run {
         Flow::Next
     }
 
+    /// Guide: what is marked is where a password goes.
+    fn asks_for_a_password(&self, shape: &Shape, look: &Look) -> bool {
+        let (x, y) = match *shape {
+            Shape::Point { x, y, .. } | Shape::Circle { x, y, .. } => (x, y),
+            Shape::Arrow { x2, y2, .. } => (x2, y2),
+            Shape::Highlight { x, y, w, h, .. } => (x + w / 2.0, y + h / 2.0),
+            Shape::Clear => return false,
+        };
+        look.under(x, y).is_some_and(|e| look.is_password(e))
+    }
+
+    /// Guide: a step with no place to point at.
+    fn tell_to_do(&mut self, text: &str) -> Open {
+        self.steps += 1;
+        let mut open = Open {
+            step: self.line("note", None, None, Verdict::Note),
+            verb: "say",
+            label: one_line(text, 500),
+            bounds: None,
+            app: None,
+        };
+        open.step.note = Some(open.label.clone());
+        self.report(&open, StepStatus::Waiting, None);
+        open
+    }
+
+    /// Guide: the person works in another window now. `seen`: the one that was
+    /// in front the last time. One that only comes by is not followed.
+    async fn went_elsewhere(&mut self, seen: &mut Option<WindowRef>) -> Result<bool, End> {
+        let Some(guide) = &self.config.guide else {
+            return Ok(false);
+        };
+        let front = guide.front.as_ref().and_then(|front| (front.0)());
+        let stays = front.is_some() && front == *seen;
+        *seen = front;
+        let Some(front) = seen.as_ref().filter(|_| stays) else {
+            return Ok(false);
+        };
+        let tutorial = |w: &Window| guide.material.is_in(&w.title);
+        Ok(alive(self.desk.turn_to(front, tutorial).await)?.unwrap_or(false))
+    }
+
+    /// Guide: the window shows the tutorial itself.
+    fn at_the_tutorial(&self) -> bool {
+        let guide = self.config.guide.as_ref();
+        guide
+            .zip(self.desk.window())
+            .is_some_and(|(guide, w)| guide.material.is_in(&w.title))
+    }
+
     /// Guide: until the person did it, or says so.
     async fn wait_for_person(&mut self, shown: Vec<Open>) -> Result<(), End> {
         let control = self.control.clone();
+        control.goes_back();
         let nudged = control.nudged();
         tokio::pin!(nudged);
         let start = Instant::now();
         let mut look = alive(self.desk.look(false).await)?;
         let mut thumb = alive(self.desk.thumb().await)?.flatten();
+        let mut seen = None;
+        let tutorial = self.at_the_tutorial();
         loop {
             let said_so = tokio::select! {
                 biased;
@@ -1818,11 +2456,37 @@ impl Run {
                 () = tokio::time::sleep(GUIDE_POLL) => false,
             };
             if said_so {
-                self.notes.push("The person says they did it.".into());
+                self.notes.push(match (control.goes_back(), self.guide.1) {
+                    (false, _) => "The person says they did it.".into(),
+                    (true, n @ 2..) => {
+                        format!("The person wants to go back: show step {} again.", n - 1)
+                    }
+                    (true, _) => "The person wants to see that again, from the start.".into(),
+                });
                 break;
             }
-            if alive(self.desk.follow().await)?.unwrap_or(false) {
+            if start.elapsed() > GUIDE_WAIT {
+                let summary = "Nothing happened for a while. Should it go on?";
+                return Err(End::Finished(Outcome::Question, summary.into()));
+            }
+            if self.went_elsewhere(&mut seen).await?
+                || alive(self.desk.follow().await)?.unwrap_or(false)
+            {
                 break;
+            }
+            if self.desk.window().is_none() {
+                // Nothing was open. The first window that is, is the one.
+                alive(self.desk.choose(None).await)?;
+                if self.desk.window().is_some() {
+                    break;
+                }
+                continue;
+            }
+            // What moves there is the video. Another page in it is not.
+            match (tutorial, self.at_the_tutorial()) {
+                (_, true) => continue,
+                (true, false) => break,
+                _ => {}
             }
             let now = alive(self.desk.thumb().await)?.flatten();
             let part = match (&now, &thumb) {
@@ -1830,6 +2494,8 @@ impl Run {
                     .changed_box(b)
                     .map_or(1.0, |(_, _, w, h)| (w * h) as f64 / (a.w * a.h) as f64),
                 (Some(_), Some(_)) => 0.0,
+                // No picture can be taken here: only what can be read counts.
+                (None, None) => f64::MIN_POSITIVE,
                 _ => 1.0,
             };
             if part > 0.0 {
@@ -1845,10 +2511,6 @@ impl Run {
                 }
                 look = fresh;
                 thumb = now;
-            }
-            if start.elapsed() > GUIDE_WAIT {
-                let summary = "Nothing happened for a while. Should it go on?";
-                return Err(End::Finished(Outcome::Question, summary.into()));
             }
         }
         self.deadline += start.elapsed();
@@ -2015,19 +2677,31 @@ impl Run {
     // The end
     // -----------------------------------------------------------------
 
+    /// Someone who only asked to open something wants to see it, not to find
+    /// it behind the other windows. When a model worked on more than that,
+    /// the person may be typing elsewhere by now.
+    async fn show_opened(&mut self, end: &End) {
+        let opened = self.opened - self.began.opened;
+        let done = matches!(end, End::Finished(Outcome::Done, _));
+        let may = self.turns == self.began.turns || self.config.may_come_forward;
+        if done && may && opened > 0 && opened == self.landed - self.began.landed {
+            let _ = self.desk.raise().await;
+        }
+    }
+
+    fn acted(&mut self, start: Instant) {
+        let act = ms(start.elapsed());
+        self.times.act.push(act);
+        self.times.acted.get_or_insert_with(Instant::now);
+        self.timing(|t| t.act_ms = Some(act));
+    }
+
     async fn finish(mut self, end: End) {
         if let Some(id) = self.asking.take() {
             self.control.close_question(&id);
             self.emit(ActEvent::ConfirmClosed { id, allowed: false });
         }
-        // Someone who only asked to open something wants to see it, not to
-        // find it behind the other windows. When a model worked on more than
-        // that, the person may be typing elsewhere by now.
-        let done = matches!(end, End::Finished(Outcome::Done, _));
-        let may = self.turns == 0 || self.config.may_come_forward;
-        if done && may && self.opened > 0 && self.opened == self.landed {
-            let _ = self.desk.raise().await;
-        }
+        self.control.close(false);
         // Something already sent may finish within a moment. After that the
         // driver goes, and the action with it.
         if let Some(mut task) = self.sending.take() {
@@ -2049,6 +2723,17 @@ impl Run {
                 shape: Shape::Clear,
             });
         }
+        // One that needed no model has nothing to gain.
+        if matches!(end, End::Finished(Outcome::Done, _))
+            && self.config.mode.acts()
+            && self.turns > 0
+        {
+            let (draft, why) = match self.taken.draft(&self.words()) {
+                Ok(draft) => (Some(draft), None),
+                Err(why) => (None, Some(why)),
+            };
+            self.emit(ActEvent::Repeatable { draft, why });
+        }
         let recording = self.recording.take().filter(|_| self.filming);
         let scope = recording.as_ref().map(|r| r.scope);
         if let (Some(_), End::Finished(outcome, summary)) = (&recording, &end) {
@@ -2063,8 +2748,13 @@ impl Run {
         };
         self.desk.client.kill();
         let t = &self.times;
+        // 0: it was before the last word, while the person still talked.
+        let said_at = self.control.last_word().or(self.config.said_at);
+        let since = |at: Instant| Some(ms(at.saturating_duration_since(said_at?)));
         let timings = Timings {
             turns: self.turns,
+            said_to_start_ms: since(self.started),
+            said_to_act_ms: t.acted.and_then(since),
             look_ms: median(&t.look),
             first_token_ms: median(&t.first_token),
             think_ms: median(&t.think),
@@ -2075,7 +2765,7 @@ impl Run {
         };
         let run_dir = self.folder.dir.clone();
         let (outcome, summary) = match end {
-            End::Failed(message) => {
+            End::Failed(message) | End::Cannot(message) => {
                 self.folder
                     .finish("failed", &message, video.as_deref(), Some(timings));
                 return self.emit(ActEvent::Failed {
@@ -2083,7 +2773,7 @@ impl Run {
                     run_dir: Some(run_dir),
                 });
             }
-            End::Stopped => (Outcome::Stopped, "Stopped.".to_string()),
+            End::Stopped | End::Heard => (Outcome::Stopped, "Stopped.".to_string()),
             End::Finished(outcome, summary) => (outcome, summary),
         };
         let status = if outcome == Outcome::Done {
@@ -2102,6 +2792,24 @@ impl Run {
             steps: self.steps,
             timings: Some(timings),
         });
+    }
+}
+
+/// How it ended, with what came of the parts before.
+fn together(mut did: Vec<String>, end: End) -> End {
+    let mut all = |last: String| {
+        did.push(last);
+        // Said for a part that needs no words, next to ones that have some.
+        if did.iter().any(|s| s != "Done.") {
+            did.retain(|s| s != "Done.");
+        }
+        did.dedup();
+        did.join(" ")
+    };
+    match end {
+        End::Finished(outcome, last) => End::Finished(outcome, all(last)),
+        End::Cannot(last) => End::Failed(all(last)),
+        end => end,
     }
 }
 

@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { useTranslations } from "use-intl";
+import { useLocale, useTranslations } from "use-intl";
 import {
   dismissTip,
   getAppSettings,
@@ -23,6 +23,7 @@ import {
   escLabel,
   inlineKeyLabel,
   isKnownTip,
+  languageName,
   talkKeyFor,
   tipBodyKey,
   tipNoteKey,
@@ -39,6 +40,7 @@ import "../components/tips/tips.css";
 export default function TipCard() {
   const t = useDesktopT();
   const rich = useTranslations("desktop.tips");
+  const locale = useLocale();
   const reducedMotion = useReducedMotion();
   const [tip, setTip] = useState<TipDto | null>(null);
   // The user's own stop, pause and clipboard keys; null until read.
@@ -132,6 +134,7 @@ export default function TipCard() {
   const values = {
     key: kbd(inlineKeyLabel(talkKeyFor(tip), tip.platform, t)),
     dictate: kbd(inlineKeyLabel(tip.dictateKey, tip.platform, t)),
+    doKey: kbd(inlineKeyLabel(tip.doKey, tip.platform, t)),
     point: kbd(inlineKeyLabel(POINTER_KEY, tip.platform, t)),
     esc: kbd(escLabel(tip.platform, t)),
     space: kbd(t("tips.keyNames.space")),
@@ -139,6 +142,8 @@ export default function TipCard() {
     stop: kbd(formatHotkey(keys.stop, tip.platform)),
     pause: kbd(formatHotkey(keys.pause, tip.platform)),
     device: t(deviceKey(tip.platform)),
+    language: languageName(tip.language, locale),
+    size: tip.sizeMb ?? 0,
   };
 
   const gotIt = () => {

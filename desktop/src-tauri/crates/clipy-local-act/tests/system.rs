@@ -6,6 +6,7 @@
 mod common;
 
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use clipy_local_act::{open_ahead, start, ActConfig, ActEvent, Mode, Outcome, WindowRef};
 use common::{collect, control, steps, window, Screen};
@@ -124,7 +125,9 @@ fn file(dir: &Path, name: &str) -> String {
 async fn the_volume_is_turned_without_a_driver_or_a_model() {
     let computer = Computer::new("Notes", "Shopping").await;
     let done = |said: &str| (Outcome::Done, said.to_string());
-    let config = computer.config(Mode::Background, &[]);
+    let mut config = computer.config(Mode::Background, &[]);
+    // Said a second ago.
+    config.said_at = Instant::now().checked_sub(Duration::from_secs(1));
     let seen = computer.run("Turn the volume up.", config).await;
     assert_eq!(finished(&seen), done("Volume 50%."));
     assert_eq!(steps(&seen), ["volume done"]);
@@ -139,6 +142,8 @@ async fn the_volume_is_turned_without_a_driver_or_a_model() {
         (&run["status"], &run["summary"]),
         (&json!("done"), &json!("Volume 50%."))
     );
+    let since = |what: &str| run["timings"][what].as_u64().unwrap();
+    assert!(since("saidToStartMs") >= 1_000 && since("saidToActMs") >= since("saidToStartMs"));
     let step: Value = serde_json::from_str(file(run_dir, "steps.jsonl").trim()).unwrap();
     assert_eq!(
         (&step["action"], &step["verdict"], &step["note"]),
