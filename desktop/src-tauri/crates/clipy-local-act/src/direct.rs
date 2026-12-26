@@ -1,6 +1,7 @@
-//! Opening an app or a page at once, with nothing in between: no driver, no
-//! model, no video. It is the task people give most, and the system does it
-//! in a few hundredths of a second.
+//! Opening an app or a page, or turning the sound or the brightness, at once
+//! and with nothing in between: no driver, no model, no video. These are the
+//! tasks people give most, and the system does them in a few hundredths of a
+//! second.
 
 use std::path::Path;
 use std::process::Stdio;
@@ -9,7 +10,7 @@ use std::time::Duration;
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::command::Command;
-use crate::config::{home_dir, system_open, ActConfig};
+use crate::config::{home_dir, system_open, ActConfig, Mode};
 use crate::control::Control;
 use crate::desk::{pick_app, App};
 use crate::event::{ActEvent, Outcome, StepStatus};
@@ -17,6 +18,7 @@ use crate::folder::{one_line, Confirmed, Folder, Step, Verdict};
 use crate::run::web_address;
 use crate::safety::{self, Action, ModeDecision, Risk};
 use crate::sites::site;
+use crate::system;
 
 const OPEN_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -108,14 +110,18 @@ fn thing(what: &str, installed: impl FnOnce() -> Vec<App>) -> Option<Thing> {
     }
 }
 
-/// Does the whole task when it is only opening one thing. False: nothing
-/// happened and nothing was reported, so it is a run like any other.
+/// Does the whole task when it is only opening one thing or turning a dial.
+/// False: nothing happened and nothing was reported, so it is a run like any
+/// other.
 pub(crate) async fn run(
     task: &str,
     config: &ActConfig,
     control: &Control,
     tx: &UnboundedSender<ActEvent>,
 ) -> bool {
+    if let Some(command) = system::command(task, in_front(config).as_deref()) {
+        return system::on(config) && turn(command, task, config, control, tx).await;
+    }
     let Some(thing) = only_opens(task, config) else {
         return false;
     };
@@ -123,7 +129,48 @@ pub(crate) async fn run(
     if control.check().is_err() || control.or_stop(open_thing(&thing)).await != Ok(true) {
         return false;
     }
-    report(task, config, &thing, tx);
+    let told = Told {
+        action: "open",
+        label: format!("Open {}", thing.name),
+        target: Some(thing.name.clone()),
+        app: thing.app,
+        end: End::Done(format!("Opened {}.", thing.name)),
+    };
+    report(task, config, told, tx);
+    true
+}
+
+/// The app in front and its window's title, when both are known.
+fn in_front(config: &ActConfig) -> Option<String> {
+    let front = config.focus.as_ref()?;
+    let (app, title) = (front.app.as_ref()?, front.title.as_ref()?);
+    Some(format!("{app} {title}"))
+}
+
+async fn turn(
+    command: system::SystemCommand,
+    task: &str,
+    config: &ActConfig,
+    control: &Control,
+    tx: &UnboundedSender<ActEvent>,
+) -> bool {
+    let end = if config.mode == Mode::Preview {
+        End::Planned
+    } else {
+        match control.or_stop(command.run(config)).await {
+            Ok(Ok(said)) => End::Done(said),
+            Ok(Err(why)) => End::Failed(why),
+            Err(_) => return false,
+        }
+    };
+    let told = Told {
+        action: command.action(),
+        label: command.label(),
+        target: None,
+        app: false,
+        end,
+    };
+    report(task, config, told, tx);
     true
 }
 
@@ -170,9 +217,37 @@ async fn open_thing(thing: &Thing) -> bool {
     false
 }
 
-fn report(task: &str, config: &ActConfig, thing: &Thing, tx: &UnboundedSender<ActEvent>) {
-    let label = format!("Open {}", thing.name);
-    let summary = format!("Opened {}.", thing.name);
+/// The one step of such a run, and how it ended.
+struct Told {
+    action: &'static str,
+    label: String,
+    target: Option<String>,
+    /// The target is an app.
+    app: bool,
+    end: End,
+}
+
+enum End {
+    Done(String),
+    /// Preview.
+    Planned,
+    Failed(String),
+}
+
+fn report(task: &str, config: &ActConfig, told: Told, tx: &UnboundedSender<ActEvent>) {
+    let (status, verdict, how, words) = match told.end {
+        // The system said it did it. An app it opened can still fail to come.
+        End::Done(said) if told.action == "open" => {
+            (StepStatus::Done, Verdict::Unverifiable, "done", said)
+        }
+        End::Done(said) => (StepStatus::Done, Verdict::Confirmed, "done", said),
+        End::Planned => {
+            let words = "Nothing was done. 1 steps planned.".into();
+            (StepStatus::Planned, Verdict::Preview, "done", words)
+        }
+        End::Failed(why) => (StepStatus::Failed, Verdict::Failed, "failed", why),
+    };
+    let failed = status == StepStatus::Failed;
     let folder = Folder::create(&config.runs_dir, task, config.mode, &config.planner);
     let mut run_dir = config.runs_dir.clone();
     let mut run_id = String::new();
@@ -181,49 +256,55 @@ fn report(task: &str, config: &ActConfig, thing: &Thing, tx: &UnboundedSender<Ac
             schema: 1,
             n: 1,
             t_ms: folder.elapsed_ms(),
-            action: "open".into(),
-            target: Some(thing.name.clone()),
+            action: told.action.into(),
+            target: told.target.clone(),
             text: None,
             text_length: None,
-            ok: true,
-            verdict: Verdict::Unverifiable,
+            ok: !failed,
+            verdict,
             confirmed: Confirmed::NotNeeded,
             risk: None,
-            note: Some(one_line(&thing.name, 200)),
+            note: Some(one_line(told.target.as_deref().unwrap_or(&told.label), 200)),
             timing: None,
         };
-        folder.step(&step, thing.app.then_some(thing.name.as_str()));
-        folder.finish("done", &summary, None, None);
+        folder.step(&step, told.target.as_deref().filter(|_| told.app));
+        folder.finish(how, &words, None, None);
         run_dir.clone_from(&folder.dir);
         run_id = folder.id().to_string();
     }
-    for event in [
-        ActEvent::Started {
-            run_id,
-            run_dir: run_dir.clone(),
-            mode: config.mode,
-            task: task.to_string(),
-            target: None,
-            recording: None,
-        },
-        ActEvent::Step {
-            n: 1,
-            action: "open".into(),
-            label,
-            bounds: None,
-            status: StepStatus::Done,
-            note: None,
-        },
+    let started = ActEvent::Started {
+        run_id,
+        run_dir: run_dir.clone(),
+        mode: config.mode,
+        task: task.to_string(),
+        target: None,
+        recording: None,
+    };
+    let step = ActEvent::Step {
+        n: 1,
+        action: told.action.into(),
+        label: told.label,
+        bounds: None,
+        status,
+        note: failed.then(|| words.clone()),
+    };
+    let last = if failed {
+        ActEvent::Failed {
+            message: words,
+            run_dir: Some(run_dir),
+        }
+    } else {
         ActEvent::Finished {
             outcome: Outcome::Done,
-            summary,
+            summary: words,
             run_dir,
             video: None,
             recording: None,
             steps: 1,
             timings: None,
-        },
-    ] {
+        }
+    };
+    for event in [started, step, last] {
         let _ = tx.send(event);
     }
 }

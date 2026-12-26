@@ -160,8 +160,12 @@ pub struct ActConfig {
     /// `safety::goes_ahead`. Off: every action the gate asks about is asked.
     pub auto: bool,
     /// Mac: apps and pages are opened by the system itself, which takes no
-    /// time, and a task that is only that needs no driver. Off in tests.
+    /// time, and a task that is only that needs no driver. With `auto`, on
+    /// every system: the sound and the screen's brightness too. Off in tests.
     pub system_open: bool,
+    /// The folder with the programs that turn the sound and the brightness,
+    /// instead of the system's own: for tests, where nothing else may.
+    pub programs: Option<PathBuf>,
     /// A small model on this computer for tasks that are one press.
     pub picker: Option<Picker>,
 }
@@ -186,6 +190,7 @@ impl ActConfig {
             may_come_forward: false,
             auto: false,
             system_open: false,
+            programs: None,
             picker: None,
         }
     }

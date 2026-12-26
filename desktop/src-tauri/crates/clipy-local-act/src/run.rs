@@ -334,13 +334,17 @@ impl Run {
             .filter(|_| self.config.mode != Mode::Guide)
             .and_then(|task| crate::instant::instant(task));
         self.begin().await;
+        self.system().await?;
         let mut seen = None;
         if commands.is_some() || self.config.mode != Mode::Guide {
             if commands.is_none() {
                 self.planner.warm();
             }
             let look = self.look_to_plan().await?;
-            let commands = commands.or_else(|| crate::instant::quit(&self.task, &look.window.app));
+            let front = &look.window.app;
+            let commands = commands
+                .or_else(|| crate::instant::quit(&self.task, front))
+                .or_else(|| crate::instant::browse(&self.task, front));
             let commands = match self.named(&look, commands.as_deref()).await? {
                 Some(element) => {
                     self.roll().await;
@@ -765,6 +769,49 @@ impl Run {
             summary
         };
         Err(End::Finished(Outcome::Done, summary))
+    }
+
+    /// Does a task about the sound or the screen that `direct` left alone,
+    /// because it did not know which app is in front.
+    async fn system(&mut self) -> Result<(), End> {
+        let front = self.desk.window();
+        let front = front.map_or(String::new(), |w| format!("{} {}", w.app, w.title));
+        let command = crate::system::command(&self.task, Some(&front));
+        let Some(command) = command.filter(|_| crate::system::on(&self.config)) else {
+            return Ok(());
+        };
+        self.hold().await?;
+        self.steps += 1;
+        let mut open = Open {
+            step: self.line(command.action(), None, None, Verdict::Failed),
+            verb: command.action(),
+            label: command.label(),
+            bounds: None,
+            app: None,
+        };
+        if self.config.mode == Mode::Preview {
+            open.step.verdict = Verdict::Preview;
+            open.step.ok = true;
+            self.close(open, StepStatus::Planned, None);
+            let summary = "Nothing was done. 1 steps planned.";
+            return Err(End::Finished(Outcome::Done, summary.into()));
+        }
+        self.running(open);
+        let result = command.run(&self.config).await;
+        let mut open = self.running_step();
+        match result {
+            Ok(said) => {
+                self.landed += 1;
+                open.step.verdict = Verdict::Confirmed;
+                open.step.ok = true;
+                self.close(open, StepStatus::Done, None);
+                Err(End::Finished(Outcome::Done, said))
+            }
+            Err(why) => {
+                self.close(open, StepStatus::Failed, Some(why.clone()));
+                Err(End::Failed(why))
+            }
+        }
     }
 
     /// The control that the task names, when it is one press.

@@ -680,6 +680,60 @@ async fn an_instant_command_that_does_not_work_goes_to_the_planner() {
 }
 
 #[tokio::test]
+async fn back_and_reload_press_keys_in_a_browser_only() {
+    let mac = cfg!(target_os = "macos");
+    let page = json!([control("push button", "Back to top", 0)]);
+    let state = json!({"windows": [window(5, "Google Chrome", "News", page, 0)]});
+    for (task, on_mac, elsewhere) in [
+        ("Go back.", ["cmd", "["], ["alt", "left"]),
+        ("reload the page", ["cmd", "r"], ["ctrl", "r"]),
+    ] {
+        let screen = Screen::new(state.clone());
+        let (handle, mut events) = start(task.into(), screen.script(Mode::Background, &[]));
+        let seen = collect(&handle, &mut events, None).await;
+        assert_eq!(finished(&seen), (Outcome::Done, "Done.".into()), "{task}");
+        assert_eq!(steps(&seen), ["key done"]);
+        assert!(!seen.contains(&ActEvent::Thinking));
+        let acts = screen.acts();
+        assert_eq!(acts.len(), 1);
+        let keys = if mac { on_mac } else { elsewhere };
+        assert_eq!(
+            (acts[0].0.as_str(), &acts[0].1["keys"]),
+            ("hotkey", &json!(keys))
+        );
+
+        // In another app the words mean something else.
+        let screen = Screen::new(form(0));
+        let config = screen.script(Mode::Background, &["done \"Looked.\""]);
+        let (handle, mut events) = start(task.into(), config);
+        let seen = collect(&handle, &mut events, None).await;
+        assert_eq!(finished(&seen).1, "Looked.");
+        assert!(seen.contains(&ActEvent::Thinking));
+        assert!(screen.acts().is_empty());
+    }
+
+    // More than that is for the model, also in a browser.
+    let screen = Screen::new(state.clone());
+    let config = screen.script(Mode::Background, &["done \"Replied.\""]);
+    let task = "go back to the email and reply";
+    let (handle, mut events) = start(task.into(), config);
+    let seen = collect(&handle, &mut events, None).await;
+    assert_eq!(finished(&seen).1, "Replied.");
+    assert!(screen.acts().is_empty());
+
+    // A preview says what it would press, and a guide points at the button.
+    let screen = Screen::new(state);
+    let (handle, mut events) = start("go back".into(), screen.script(Mode::Preview, &[]));
+    let seen = collect(&handle, &mut events, None).await;
+    assert_eq!(steps(&seen), ["key planned"]);
+    let config = screen.script(Mode::Guide, &["done \"There.\""]);
+    let (handle, mut events) = start("go back".into(), config);
+    let seen = collect(&handle, &mut events, None).await;
+    assert!(seen.contains(&ActEvent::Thinking));
+    assert!(screen.acts().is_empty());
+}
+
+#[tokio::test]
 async fn presses_a_control_by_its_name() {
     let mut state = form(0);
     state["effect"]["click"] = json!("confirmed");

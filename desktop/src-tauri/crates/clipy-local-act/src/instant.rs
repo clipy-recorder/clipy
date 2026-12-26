@@ -4,10 +4,13 @@
 //!
 //! The phrases are derived from Freefall (MIT, Copyright (c) 2026 Freefall
 //! contributors), <https://github.com/walidboulanouar/freefall> at commit
-//! c7435af74fcb071677eed4f248e99be0df3bfd54, `src/freefall/instant.py`. See
+//! c7435af74fcb071677eed4f248e99be0df3bfd54, `src/freefall/instant.py`. Those
+//! of `browse` are derived from jevdrive (MIT, Copyright (c) 2026 Samarth
+//! Saxena), <https://github.com/awesamarth/jevdrive> at commit
+//! 5280813c836b595ddde4550ba23e6fa755d7107d, `src/voice/reflex.ts`. See
 //! NOTICE.
 
-use std::sync::{LazyLock, Mutex};
+use std::sync::{LazyLock, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use regex::Regex;
@@ -15,6 +18,7 @@ use unicode_normalization::UnicodeNormalization;
 
 use crate::command::Command;
 use crate::parse::parse_keys;
+use crate::system::SystemCommand;
 
 /// One wheel step.
 pub(crate) const NOTCH: i32 = 120;
@@ -22,7 +26,72 @@ pub(crate) const NOTCH: i32 = 120;
 const REPEAT_FOR: Duration = Duration::from_secs(15);
 const MAX_APP_NAME: usize = 60;
 
-static LAST: Mutex<Option<(Vec<Command>, Instant)>> = Mutex::new(None);
+/// What "again" repeats.
+#[derive(Clone, Debug, PartialEq)]
+enum Repeat {
+    Commands(Vec<Command>),
+    Step(SystemCommand),
+}
+
+struct Memory(Option<(Repeat, Instant)>);
+
+static LAST: Mutex<Memory> = Mutex::new(Memory(None));
+
+fn last() -> MutexGuard<'static, Memory> {
+    LAST.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+impl Memory {
+    fn keep(&mut self, what: Option<Repeat>) {
+        self.0 = what.map(|what| (what, Instant::now()));
+    }
+
+    fn again(&mut self) -> Option<Repeat> {
+        let (what, at) = self.0.as_mut()?;
+        if at.elapsed() > REPEAT_FOR {
+            return None;
+        }
+        *at = Instant::now();
+        Some(what.clone())
+    }
+
+    fn commands(&mut self) -> Option<Vec<Command>> {
+        match self.again()? {
+            Repeat::Commands(commands) => Some(commands),
+            Repeat::Step(_) => None,
+        }
+    }
+
+    fn step(&mut self) -> Option<SystemCommand> {
+        match self.again()? {
+            Repeat::Step(step) => Some(step),
+            Repeat::Commands(_) => None,
+        }
+    }
+}
+
+pub(crate) fn is_repeat(low: &str) -> bool {
+    matches!(
+        low,
+        "again"
+            | "do it again"
+            | "do that again"
+            | "once more"
+            | "one more time"
+            | "repeat that"
+            | "more"
+    )
+}
+
+/// The step of the sound or the screen that "again" means now.
+pub(crate) fn last_step() -> Option<SystemCommand> {
+    last().step()
+}
+
+/// None: "again" means nothing from here on.
+pub(crate) fn remember_step(step: Option<SystemCommand>) {
+    last().keep(step.map(Repeat::Step));
+}
 
 fn re(pattern: &str) -> Regex {
     Regex::new(pattern).expect("a valid pattern")
@@ -66,33 +135,48 @@ pub fn instant(task: &str) -> Option<Vec<Command>> {
     let (low, said) = plain(task);
     let (low, said) = (low.as_str(), said.as_str());
 
-    let mut last = LAST.lock().unwrap_or_else(|p| p.into_inner());
-    if matches!(
-        low,
-        "again"
-            | "do it again"
-            | "do that again"
-            | "once more"
-            | "one more time"
-            | "repeat that"
-            | "more"
-    ) {
-        let (commands, at) = last.as_mut()?;
-        if at.elapsed() > REPEAT_FOR {
-            return None;
-        }
-        *at = Instant::now();
-        return Some(commands.clone());
+    if is_repeat(low) {
+        return last().commands();
     }
     let commands = match_phrase(low, said)?;
     // Repeating an "open" makes no sense, and a repeated key press is asked
     // for by name.
-    *last = matches!(
+    let repeats = matches!(
         commands.as_slice(),
         [Command::Scroll { .. }] | [Command::Key { .. }]
-    )
-    .then(|| (commands.clone(), Instant::now()));
+    );
+    last().keep(repeats.then(|| Repeat::Commands(commands.clone())));
     Some(commands)
+}
+
+static BROWSE: LazyLock<Regex> = LazyLock::new(|| {
+    re(
+        r"^(?:(?:go )?(back|forward)(?: (?:a|one) page)?|(?:reload|refresh)(?: (?:the|this) (?:page|tab|site|website))?)$",
+    )
+});
+
+/// "Go back" and "reload" while a browser is the app in front. Elsewhere they
+/// can mean anything. "Again" does not repeat them: a step too far back can
+/// lose what was typed into a page.
+pub(crate) fn browse(task: &str, front: &str) -> Option<Vec<Command>> {
+    let (low, _) = plain(task);
+    let found = BROWSE.captures(&low)?;
+    if !crate::desk::is_browser_name(front) {
+        return None;
+    }
+    let way = found.get(1).map(|m| m.as_str());
+    // On a Mac the arrows would move the cursor in a text field.
+    let keys = match (way, cfg!(target_os = "macos")) {
+        (Some("back"), true) => "cmd+[",
+        (Some("back"), false) => "alt+left",
+        (Some(_), true) => "cmd+]",
+        (Some(_), false) => "alt+right",
+        (None, true) => "cmd+r",
+        (None, false) => "ctrl+r",
+    };
+    let keys = parse_keys(keys)?;
+    last().keep(None);
+    Some(vec![Command::Key { keys }])
 }
 
 static QUIT: LazyLock<Regex> =
@@ -137,10 +221,14 @@ pub(crate) fn plain(task: &str) -> (String, String) {
     let lower = text.to_lowercase();
     // The cut is the same length in both only while lowering keeps lengths.
     let skip = POLITE.find(&lower).map_or(0, |m| m.end());
-    let low = lower[skip..].trim_end_matches(" please").trim();
+    // "Scroll down, please."
+    let end: &[char] = &[',', ' '];
+    let low = lower[skip..].trim_end_matches(" please");
+    let low = low.trim_end_matches(end).trim();
     let said = text.get(skip..).unwrap_or(low);
     let said = if said.to_lowercase().ends_with(" please") {
-        said.get(..said.len() - " please".len()).unwrap_or(said)
+        let rest = said.get(..said.len() - " please".len());
+        rest.unwrap_or(said).trim_end_matches(end)
     } else {
         said
     };
@@ -281,6 +369,7 @@ mod tests {
                 "open \"Text Editor\"".into(),
             ),
             ("open Safari please", "open \"Safari\"".into()),
+            ("Open Safari, please.", "open \"Safari\"".into()),
             ("go to YouTube", "open \"YouTube\"".into()),
             ("open youtube dot com", "open \"youtube.com\"".into()),
             (
@@ -331,6 +420,65 @@ mod tests {
             two("Save", "Cancel and then close the window")
         );
         assert_eq!(swap("click Dark"), None);
+    }
+
+    #[test]
+    fn back_and_reload_are_for_the_browser_in_front() {
+        let mac = cfg!(target_os = "macos");
+        let keys = |task: &str, front: &str| {
+            browse(task, front).map(|mut c| match c.remove(0) {
+                Command::Key { keys } => keys.join("+"),
+                other => panic!("{other:?}"),
+            })
+        };
+        for (task, on_mac, elsewhere) in [
+            ("Go back.", "cmd+[", "alt+left"),
+            ("back", "cmd+[", "alt+left"),
+            ("go back a page", "cmd+[", "alt+left"),
+            ("go forward", "cmd+]", "alt+right"),
+            ("forward", "cmd+]", "alt+right"),
+            ("reload", "cmd+r", "ctrl+r"),
+            ("Refresh this page, please.", "cmd+r", "ctrl+r"),
+            ("reload the page", "cmd+r", "ctrl+r"),
+        ] {
+            let wanted = if mac { on_mac } else { elsewhere };
+            assert_eq!(keys(task, "Google Chrome").as_deref(), Some(wanted));
+            assert_eq!(keys(task, "Safari").as_deref(), Some(wanted), "{task}");
+            assert_eq!(keys(task, "Finder"), None, "{task}");
+            assert_eq!(keys(task, ""), None, "{task}");
+            // It has no app to go by, so it leaves them alone.
+            assert_eq!(instant(task), None, "{task}");
+        }
+        for task in [
+            "go back to the email and reply",
+            "go back to YouTube",
+            "why did you go back",
+            "go back and forward",
+            "forward this to Ada",
+            "forward the email",
+            "reload the page and scroll down",
+            "refresh my memory",
+            "take it back",
+            "back up my files",
+        ] {
+            assert_eq!(keys(task, "Safari"), None, "{task}");
+        }
+    }
+
+    #[test]
+    fn again_repeats_a_step_of_the_sound_like_a_scroll() {
+        let step = crate::system::command("volume up", None).unwrap();
+        let scroll = match_phrase("scroll down", "scroll down").unwrap();
+        // Its own, because other tests use the shared one.
+        let mut last = Memory(None);
+        assert_eq!((last.step(), last.commands()), (None, None));
+        last.keep(Some(Repeat::Step(step)));
+        assert_eq!((last.step(), last.step()), (Some(step), Some(step)));
+        assert_eq!(last.commands(), None);
+        last.keep(Some(Repeat::Commands(scroll.clone())));
+        assert_eq!((last.step(), last.commands()), (None, Some(scroll)));
+        last.keep(None);
+        assert_eq!((last.step(), last.commands()), (None, None));
     }
 
     #[test]

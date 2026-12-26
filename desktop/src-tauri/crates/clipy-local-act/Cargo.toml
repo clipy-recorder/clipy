@@ -39,5 +39,14 @@ zip = { version = "4.6", default-features = false, features = ["deflate"] }
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
+# Core Audio, for the volume. The version the desktop app has already.
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.58", features = [
+    "Win32_Foundation",
+    "Win32_Media_Audio",
+    "Win32_Media_Audio_Endpoints",
+    "Win32_System_Com",
+] }
+
 [dev-dependencies]
 tokio = { version = "1", features = ["rt-multi-thread", "signal"] }
