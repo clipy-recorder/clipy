@@ -393,6 +393,7 @@ const MAX_TOKEN_DRIFT_SEC = 0.5;
  * pieces heard the same token in their shared audio, switch from one to the
  * other right after it (the match nearest the cut), so timing drift cannot
  * drop, double or reorder tokens there. With no match, each side keeps its core.
+ * Tokens timed outside the audio a piece was given are dropped.
  */
 export function mergeChunkTokens(chunks: ChunkTokenResult[]): TimedToken[] {
   let out: TimedToken[] = [];
@@ -402,6 +403,9 @@ export function mergeChunkTokens(chunks: ChunkTokenResult[]): TimedToken[] {
     for (let i = 0; i < tokens.length; i++) {
       const rel = timestamps[i];
       if (typeof rel !== "number" || !Number.isFinite(rel)) continue;
+      // A start outside the audio this piece was given cannot be placed on the
+      // recording's timeline; keeping it would place it inside another piece's range.
+      if (rel < 0 || rel >= plan.extractDurSec) continue;
       next.push({ token: tokens[i], t: rel + plan.extractStartSec });
     }
     if (!prev) {
