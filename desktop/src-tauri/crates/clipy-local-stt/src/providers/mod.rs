@@ -3,10 +3,7 @@
 
 use std::cell::OnceCell;
 
-use crate::audio::{
-    detect_silences, duration_sec, slice_secs, wav_from_pcm, SAMPLE_RATE, SILENCE_MIN_SEC,
-    SILENCE_NOISE_DB,
-};
+use crate::audio::{duration_sec, slice_secs, wav_from_pcm, Silences, SAMPLE_RATE};
 use crate::chunking::{
     merge_pieces, plan_chunks, speech_sec_in, trim_to_speech, ChunkPlan, ChunkPlanOptions,
     PieceResult, RelativeSegment, SilenceSpan,
@@ -246,7 +243,7 @@ pub fn transcribe_with_provider(
 pub(crate) struct AudioInput<'a> {
     pub pcm: &'a [f32],
     pub cancel: &'a CancelToken,
-    silences: OnceCell<Vec<SilenceSpan>>,
+    silences: OnceCell<Silences>,
 }
 
 impl<'a> AudioInput<'a> {
@@ -260,10 +257,9 @@ impl<'a> AudioInput<'a> {
     pub fn duration_sec(&self) -> f64 {
         duration_sec(self.pcm)
     }
-    /// Silence spans, computed once on first use.
-    pub fn silences(&self) -> &[SilenceSpan] {
-        self.silences
-            .get_or_init(|| detect_silences(self.pcm, SILENCE_NOISE_DB, SILENCE_MIN_SEC))
+    /// The recording's silences, computed once on first use.
+    pub fn silences(&self) -> &Silences {
+        self.silences.get_or_init(|| Silences::measure(self.pcm))
     }
     /// The whole recording as a 16-bit WAV.
     pub fn wav(&self) -> Vec<u8> {
@@ -325,10 +321,12 @@ pub(crate) fn run_in_pieces(
     mut run: impl FnMut(Vec<u8>, f64) -> Result<PieceOutput>,
 ) -> Result<(Vec<Segment>, Option<String>, Vec<Gap>)> {
     let total = input.duration_sec();
-    let silences: &[SilenceSpan] = if total > max_sec {
-        input.silences()
+    // Hosted engines invent words in noise.
+    let (silences, without_speech): (&[SilenceSpan], &[SilenceSpan]) = if total > max_sec {
+        let s = input.silences();
+        (&s.split, s.without_speech(true))
     } else {
-        &[]
+        (&[], &[])
     };
     let opts = ChunkPlanOptions {
         target_sec,
@@ -346,7 +344,7 @@ pub(crate) fn run_in_pieces(
         input.cancel.check()?;
         if plan.len() > 1
             && speech_sec_in(
-                silences,
+                without_speech,
                 p.extract_start_sec,
                 p.extract_start_sec + p.extract_dur_sec,
             ) < 0.3

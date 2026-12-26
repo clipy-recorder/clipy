@@ -142,8 +142,94 @@ pub(crate) fn duration_sec(pcm: &[f32]) -> f64 {
 
 /// Default silence threshold and minimum length, the same as the TS package
 /// and Clipy's hosted worker (ffmpeg `silencedetect=noise=-30dB:d=0.4`).
+/// A quiet recording gets lower thresholds (see [`silence_thresholds`]).
 pub const SILENCE_NOISE_DB: f64 = -30.0;
 pub const SILENCE_MIN_SEC: f64 = 0.4;
+
+/// A recording under this level is quiet. `QUIET_MEAN_DB` in the TS package.
+const QUIET_LEVEL_DB: f64 = -35.0;
+
+/// The recording's level in dBFS, or `None` when it is all digital silence.
+///
+/// The mean power, as ffmpeg's `volumedetect` reports it (which the TS
+/// package uses), except that 20 ms frames louder than 90% of the non-silent
+/// ones count only as loud as the 90th-percentile frame. With a plain mean,
+/// one second at -6 dBFS (a notification, a door) lifts two minutes of speech
+/// at -48 dB to about -27 dB, and the speech is taken for silence again.
+fn recording_level_db(pcm: &[f32]) -> Option<f64> {
+    let frames = pcm.chunks(SAMPLE_RATE as usize / 50);
+    let energies: Vec<f64> = frames
+        .map(|f| f.iter().map(|&s| f64::from(s).powi(2)).sum())
+        .collect();
+    let mut live: Vec<f64> = energies.iter().copied().filter(|&e| e > 0.0).collect();
+    if live.is_empty() {
+        return None;
+    }
+    let rank = (live.len() * 9).div_ceil(10) - 1;
+    let cap = *live.select_nth_unstable_by(rank, f64::total_cmp).1;
+    let total: f64 = energies.iter().map(|e| e.min(cap)).sum();
+    Some(10.0 * (total / pcm.len() as f64).log10())
+}
+
+/// Silence thresholds for one recording, from its level. A port of
+/// `silenceThresholds` in `packages/transcribe/src/audio.ts`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct SilenceThresholds {
+    /// Finds the pauses to cut long audio at: -30 dB, or 12 dB under the
+    /// level of a quiet recording.
+    split_db: f64,
+    /// Under this there is no speech at all. Skipping loses words when it is
+    /// wrong, so it is far stricter.
+    skip_db: f64,
+    quiet: bool,
+}
+
+fn silence_thresholds(level_db: Option<f64>) -> SilenceThresholds {
+    let level = level_db.unwrap_or(0.0);
+    let quiet = level < QUIET_LEVEL_DB;
+    SilenceThresholds {
+        split_db: if quiet {
+            (level - 12.0).clamp(-70.0, SILENCE_NOISE_DB)
+        } else {
+            SILENCE_NOISE_DB
+        },
+        skip_db: (level - 30.0).clamp(-80.0, -50.0),
+        quiet,
+    }
+}
+
+/// A recording's silences, at thresholds that follow its level.
+pub(crate) struct Silences {
+    /// Pauses to cut at and to trim segments to.
+    pub split: Vec<SilenceSpan>,
+    /// Spans too quiet to hold any speech.
+    no_speech: Vec<SilenceSpan>,
+    quiet: bool,
+}
+
+impl Silences {
+    pub fn measure(pcm: &[f32]) -> Self {
+        let t = silence_thresholds(recording_level_db(pcm));
+        Silences {
+            split: detect_silences(pcm, t.split_db, SILENCE_MIN_SEC),
+            no_speech: detect_silences(pcm, t.skip_db, SILENCE_MIN_SEC),
+            quiet: t.quiet,
+        }
+    }
+
+    /// The spans that decide whether a piece has speech, as in
+    /// `piecesWithoutSpeech` (`packages/transcribe/src/providers/common.ts`).
+    /// An engine that invents words in noise also skips what only the split
+    /// threshold calls silent, unless the recording is quiet, where those
+    /// spans could hide speech.
+    pub fn without_speech(&self, engine_invents_words: bool) -> &[SilenceSpan] {
+        if engine_invents_words && !self.quiet {
+            &self.split
+        } else {
+            &self.no_speech
+        }
+    }
+}
 
 /// Energy-based silence detection that mirrors ffmpeg's `silencedetect` on
 /// mono audio: a sample is quiet when its magnitude is under the threshold,
@@ -252,5 +338,41 @@ mod tests {
         assert_eq!(s.len(), 2);
         assert!((s[0].start_sec - 1.0).abs() < 0.01 && (s[0].end_sec - 1.5).abs() < 0.01);
         assert!((s[1].end_sec - duration_sec(&pcm)).abs() < 1e-9);
+    }
+
+    #[test]
+    fn thresholds_match_the_ts_package() {
+        // The cases of the TS package's silenceThresholds test.
+        for (level, split_db, skip_db, quiet) in [
+            (Some(-25.0), -30.0, -55.0, false),
+            (Some(-18.6), -30.0, -50.0, false),
+            (Some(-34.9), -30.0, -64.9, false),
+            (Some(-47.4), -59.4, -77.4, true),
+            (Some(-91.0), -70.0, -80.0, true),
+            (None, -30.0, -50.0, false),
+        ] {
+            let t = silence_thresholds(level);
+            assert!((t.split_db - split_db).abs() < 1e-9, "{level:?}: {t:?}");
+            assert!((t.skip_db - skip_db).abs() < 1e-9, "{level:?}: {t:?}");
+            assert_eq!(t.quiet, quiet, "{level:?}");
+        }
+    }
+
+    #[test]
+    fn a_short_loud_sound_does_not_raise_the_level() {
+        assert_eq!(recording_level_db(&[]), None);
+        assert_eq!(recording_level_db(&[0.0; 16_000]), None);
+        let mut pcm = tone(120.0, 0.004);
+        let steady = recording_level_db(&pcm).unwrap();
+        assert!((steady - -47.96).abs() < 0.01, "{steady}");
+        // One second at -6 dBFS: the plain mean would be about -27 dB.
+        pcm[16_000..32_000].copy_from_slice(&tone(1.0, 0.5));
+        let level = recording_level_db(&pcm).unwrap();
+        assert!((level - steady).abs() < 0.1, "{level}");
+        // Digital silence does not set the cap: 30 s of speech in 10 minutes counts in full.
+        let mut pcm = vec![0.0; 16_000 * 600];
+        pcm[..16_000 * 30].copy_from_slice(&tone(30.0, 0.4));
+        let level = recording_level_db(&pcm).unwrap();
+        assert!((level - -20.97).abs() < 0.01, "{level}");
     }
 }
