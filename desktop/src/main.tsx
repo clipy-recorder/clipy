@@ -8,6 +8,13 @@ import "./styles/motion.css";
 import "./styles.css";
 import { applyPlatformAttribute } from "./lib/platform";
 import { DesktopIntl } from "./lib/i18n";
+import { installWebviewErrorReporting } from "./lib/bridge";
+
+// Every webview (main + overlays) forwards unhandled errors and promise
+// rejections to Rust → Sentry when configured. Before the first render and
+// not from an effect: a page that fails to render never runs its effects,
+// and stays blank with nobody told.
+installWebviewErrorReporting();
 
 // Stamp `data-os` before the first render so platform-scoped CSS applies to
 // the initial paint rather than swapping in a frame later.

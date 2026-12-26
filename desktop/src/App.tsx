@@ -2,7 +2,6 @@ import { useEffect, useRef, useState } from "react";
 import { useTranslations } from "use-intl";
 import {
   getAuthState,
-  installWebviewErrorReporting,
   onAuthStateChanged,
   onScreenshotShortcut,
   getDistribution,
@@ -159,10 +158,6 @@ function AppRoutes() {
     window.addEventListener("hashchange", onHash);
     return () => window.removeEventListener("hashchange", onHash);
   }, []);
-
-  // Crash telemetry: every webview (main + overlays) forwards unhandled
-  // errors and promise rejections to Rust → Sentry when configured.
-  useEffect(() => installWebviewErrorReporting(), []);
 
   useEffect(() => {
     if (import.meta.env.VITE_SENTRY_SMOKE_TEST === "1") {

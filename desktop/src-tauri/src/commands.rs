@@ -4216,9 +4216,11 @@ pub fn report_webview_error(
     let source = source.map(|s| clip(s, 500));
     let _ = (stack, level);
 
+    // The label is the page's own address, which can name a recording.
+    let window = crate::webview_ended::window_kind(&window_label);
     tracing::warn!(
         surface = "desktop-webview",
-        window = %window_label,
+        window = %window,
         source = source.as_deref().unwrap_or("-"),
         error_message = %message,
         "desktop webview error"

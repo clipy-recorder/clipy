@@ -114,6 +114,7 @@ mod window_picker;
 mod thumbnails;
 #[cfg(target_os = "windows")]
 mod thumbnails_win;
+mod webview_ended;
 mod webview_scale;
 mod webview_visibility;
 mod window_refused;
@@ -436,6 +437,7 @@ pub fn run() {
         .plugin(tauri_plugin_notification::init());
     builder
         .plugin(tauri_plugin_process::init())
+        .plugin(webview_ended::init())
         .plugin(webview_scale::init())
         .plugin(webview_visibility::init())
         .plugin(window_refused::init())
