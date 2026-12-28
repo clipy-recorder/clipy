@@ -22,15 +22,19 @@ import { InlineSelect, SettingRow } from "./recorder/ui";
 
 // ─── Pure helpers (tested) ───────────────────────────────────────────────────
 
+const MB = 1024 ** 2;
 const GB = 1024 ** 3;
 const TB = 1024 ** 4;
 
 /** "412 GB", "3.7 GB", "1.6 TB". */
 export function formatSpace(bytes: number): string {
-  if (bytes >= TB) return `${(bytes / TB).toFixed(1)} TB`;
-  if (bytes >= 100 * GB) return `${Math.round(bytes / GB)} GB`;
-  if (bytes >= GB) return `${(bytes / GB).toFixed(1)} GB`;
-  return `${Math.round(bytes / 1024 ** 2)} MB`;
+  const mb = Math.round(bytes / MB);
+  if (mb < 1024) return `${mb} MB`;
+  const gbTenths = Math.round((bytes / GB) * 10);
+  if (gbTenths < 1000) return `${(gbTenths / 10).toFixed(1)} GB`;
+  const gb = Math.round(bytes / GB);
+  if (gb < 1024) return `${gb} GB`;
+  return `${(bytes / TB).toFixed(1)} TB`;
 }
 
 /** The folder picking `volume` saves to; `null` is Clipy's own folder. */
