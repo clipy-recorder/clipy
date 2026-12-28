@@ -579,7 +579,7 @@ export function groupWordsIntoSegments(words: TimedWord[], joiner: WordJoiner = 
             .join(joiner)
             // Punctuation sent as its own word ("Yes" ",") joins the word before it.
             // A word that only starts with a dot (".env", ".NET", ".5") keeps its space.
-            .replace(/\s+([,.!?;:]+)(?=\s|$)/g, "$1")
+            .replace(/\s+([,.!?;:\u060C\u061B\u061F]+)(?=\s|$)/g, "$1")
         : cur.map((w, i) => (i ? joiner(cur[i - 1], w) : "") + w.text).join("");
     const text = joined.trim();
     if (text) {
