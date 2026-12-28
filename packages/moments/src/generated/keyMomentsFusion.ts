@@ -67,6 +67,50 @@ interface PointerAnchor {
     readonly dwell: HoverDwell | null;
 }
 const MAX_CAPTION_CHARS = 220;
+const COMBINING_MARK_RE = /^\p{M}$/u;
+const VIRAMA_CHARS = new Set([
+    '\u094D',
+    '\u09CD',
+    '\u0A4D',
+    '\u0ACD',
+    '\u0B4D',
+    '\u0BCD',
+    '\u0C4D',
+    '\u0CCD',
+    '\u0D4D',
+    '\u0DCA',
+    '\u0E3A',
+    '\u0EBA',
+    '\u1039',
+    '\u17D2',
+]);
+function isClusterJoiner(ch: string): boolean {
+    return ch === '\u200C' || ch === '\u200D' || COMBINING_MARK_RE.test(ch);
+}
+export function cutText(text: string, maxUnits: number): string {
+    if (text.length <= maxUnits)
+        return text;
+    let i = Math.max(0, maxUnits);
+    while (i > 0) {
+        const unit = text.charCodeAt(i);
+        if (unit >= 0xDC00 && unit <= 0xDFFF) {
+            i -= 1;
+            continue;
+        }
+        const cp = text.codePointAt(i);
+        if (cp !== undefined && isClusterJoiner(String.fromCodePoint(cp))) {
+            i -= 1;
+            continue;
+        }
+        const prev = text.charAt(i - 1);
+        if (prev === '\u200C' || prev === '\u200D' || VIRAMA_CHARS.has(prev)) {
+            i -= 1;
+            continue;
+        }
+        break;
+    }
+    return text.slice(0, i);
+}
 export function clickTargetPhrase(label: string | null, selector: string | null | undefined, room = MAX_CAPTION_CHARS): string | null {
     const named = label ? `'${label}'` : null;
     if (!selector)
@@ -78,7 +122,7 @@ export function withClickedLabel(caption: string, label: string | null, selector
     const target = clickTargetPhrase(label, selector, MAX_CAPTION_CHARS - caption.length - ', clicked '.length);
     if (!target)
         return caption;
-    return `${caption}, clicked ${target}`.slice(0, MAX_CAPTION_CHARS);
+    return cutText(`${caption}, clicked ${target}`, MAX_CAPTION_CHARS);
 }
 export function assignClicks(deixis: readonly PlannedMoment[], clicks: readonly ClickCluster[]): Map<number, ClickCluster> {
     const pairs: Array<{
@@ -209,7 +253,7 @@ export function groupDrawAnnotations(strokes: readonly DrawStroke[]): DrawAnnota
 function describeAnnotation(strokes: readonly DrawStroke[]): string {
     const text = strokes.find((s) => s.kind === 'text' && s.text?.trim())?.text?.trim();
     if (text)
-        return `Writes '${text.slice(0, 40)}' here`;
+        return `Writes '${cutText(text, 40)}' here`;
     const step = strokes.find((s) => s.kind === 'step');
     if (step && typeof step.value === 'number')
         return `Marks step ${step.value} here`;
@@ -232,7 +276,7 @@ export function narrationAround(segments: readonly {
 }
 function sayingSuffix(narration: string): string {
     return narration
-        ? `, while saying: "${narration.slice(0, 110)}${narration.length > 110 ? '…' : ''}"`
+        ? `, while saying: "${cutText(narration, 110)}${narration.length > 110 ? '…' : ''}"`
         : ' (no narration at this moment)';
 }
 function flareFrameMs(flare: FlareSpan, durationMs: number): number {
@@ -401,7 +445,7 @@ export function fuseMoments(input: FuseInput): FusedMoment[] {
         moments.push({
             tMs: Math.round(flare.startMs),
             source: 'flare',
-            caption: `Highlights this spot with Flare for ${seconds}s${saying}`.slice(0, 220),
+            caption: cutText(`Highlights this spot with Flare for ${seconds}s${saying}`, 220),
             frameUrl: null,
             cropUrl: null,
             x: norm.x,
@@ -421,7 +465,7 @@ export function fuseMoments(input: FuseInput): FusedMoment[] {
         moments.push({
             tMs: annotation.startMs,
             source: 'draw',
-            caption: `${describeAnnotation(annotation.strokes)}${saying}`.slice(0, 220),
+            caption: cutText(`${describeAnnotation(annotation.strokes)}${saying}`, 220),
             frameUrl: null,
             cropUrl: null,
             x: annotation.x,
@@ -449,7 +493,7 @@ export function fuseMoments(input: FuseInput): FusedMoment[] {
         moments.push({
             tMs: click.tMs,
             source: 'click',
-            caption: `Clicks ${target}${countText}${saying}`.slice(0, MAX_CAPTION_CHARS),
+            caption: cutText(`Clicks ${target}${countText}${saying}`, MAX_CAPTION_CHARS),
             frameUrl: null,
             cropUrl: null,
             x: norm.x,
@@ -477,7 +521,7 @@ export function fuseMoments(input: FuseInput): FusedMoment[] {
         moments.push({
             tMs: dwell.startMs,
             source: 'hover',
-            caption: `Rests the pointer here for ${seconds}s${saying}`.slice(0, 220),
+            caption: cutText(`Rests the pointer here for ${seconds}s${saying}`, 220),
             frameUrl: null,
             cropUrl: null,
             x: norm.x,

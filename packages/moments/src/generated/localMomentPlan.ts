@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { chatJSON, LLMError } from '../llm.js';
 import { buildCursorEvidenceFromTrack, captureRectAt, normalizeClick, } from './keyMomentsCursorContext.js';
-import { fuseMoments, type FusedMoment } from './keyMomentsFusion.js';
+import { cutText, fuseMoments, type FusedMoment } from './keyMomentsFusion.js';
 import { MomentIndexAnswerError, readIndexAnswer, runMomentIndex, type IndexAnswer, type IndexMessage, } from './momentIndex.js';
 export const LOCAL_SPOKEN_MOMENTS_MAX = 52;
 export const LOCAL_FUSED_MOMENTS_MAX = 66;
@@ -129,7 +129,7 @@ function toLocalMomentWithOrigin(m: FusedMoment, durationMs: number, coordsTrust
     const moment: LocalMoment = {
         timestamp_ms: Math.min(Math.round(m.tMs), durationMs - 1),
         frame_at_ms: Math.min(Math.round(m.frameAtMs), durationMs - 1),
-        reason: m.caption.slice(0, 1000),
+        reason: cutText(m.caption, 1000),
         source: m.source === 'deixis' ? 'spoken' : m.source,
     };
     if (coordsTrusted && m.x != null && m.y != null) {
