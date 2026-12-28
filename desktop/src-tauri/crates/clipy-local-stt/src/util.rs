@@ -55,6 +55,11 @@ pub(crate) fn process_alive(pid: u32) -> bool {
     if pid == std::process::id() {
         return true;
     }
+    // Pid 0 is never a real process; on Unix `kill(0, 0)` signals the caller's
+    // own process group and would report a stale marker as alive.
+    if pid == 0 {
+        return false;
+    }
     #[cfg(unix)]
     {
         let Ok(pid) = libc::pid_t::try_from(pid) else {
@@ -143,5 +148,6 @@ mod tests {
     fn this_process_is_alive() {
         assert!(process_alive(std::process::id()));
         assert!(!process_alive(u32::MAX - 7));
+        assert!(!process_alive(0));
     }
 }
