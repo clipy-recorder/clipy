@@ -14,6 +14,7 @@ import {
   type LocalCloudCopyDto,
 } from "../lib/bridge";
 import { canExportLocal, savedFileName, suggestedName, type LocalExportKind } from "../lib/localExport";
+import { isImeComposing } from "../lib/hotkey";
 import { limitLocalTitle } from "../lib/localTitle";
 import { UploadToClipy } from "./UploadToClipy";
 
@@ -289,6 +290,7 @@ export default function LocalModePanel({ signedIn, listAll = false, onRetentionD
               placeholder={t("renamePlaceholder")}
               onChange={(e) => setRenaming({ ...renaming, draft: limitLocalTitle(e.target.value) })}
               onKeyDown={(e) => {
+                if (isImeComposing(e.nativeEvent)) return;
                 if (e.key === "Escape") {
                   e.preventDefault();
                   endRename(row.id);

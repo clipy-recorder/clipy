@@ -32,6 +32,7 @@ import {
   type LocalRecordingDto,
 } from "../lib/bridge";
 import { canExportLocal, suggestedName } from "../lib/localExport";
+import { isImeComposing } from "../lib/hotkey";
 import { limitLocalTitle } from "../lib/localTitle";
 import { useRecordingVideoSrc } from "../lib/recordingVideo";
 
@@ -527,6 +528,7 @@ export default function Viewer() {
                 placeholder={t("renamePlaceholder")}
                 onChange={(e) => setRenameDraft(limitLocalTitle(e.target.value))}
                 onKeyDown={(e) => {
+                  if (isImeComposing(e.nativeEvent)) return;
                   if (e.key === "Escape") {
                     e.preventDefault();
                     cancelRename();
@@ -825,6 +827,7 @@ export default function Viewer() {
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}
                     onKeyDown={(e) => {
+                      if (isImeComposing(e.nativeEvent)) return;
                       if (e.key === "Enter") {
                         e.preventDefault();
                         stepMatch(e.shiftKey ? -1 : 1);

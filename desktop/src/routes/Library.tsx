@@ -27,6 +27,7 @@ import { formatLocalRecordingBytes } from "../lib/byteSize";
 import { LOCAL_EDITION } from "../lib/edition";
 import { byPlatform, deviceName, isMacOS, isWindows } from "../lib/platform";
 import { canExportLocal, suggestedName } from "../lib/localExport";
+import { isImeComposing } from "../lib/hotkey";
 import { followSystemLook } from "../lib/recorderLook";
 import { groupTranscriptLines } from "../lib/transcriptLines";
 import { useRecordingVideoSrc } from "../lib/recordingVideo";
@@ -305,7 +306,7 @@ export default function Library() {
         searchRef.current?.select();
         return;
       }
-      if (event.key === "Escape" && typing && query) {
+      if (event.key === "Escape" && event.target === searchRef.current && query && !isImeComposing(event)) {
         setQuery("");
         return;
       }
