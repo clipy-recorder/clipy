@@ -137,7 +137,14 @@ export function shortcutCaptureAction(event: ShortcutEvent, { canClear }: { canC
   if (isImeComposing(event)) return { kind: "compose" };
   if (event.key === "Tab" && !event.ctrlKey && !event.metaKey && !event.altKey) return { kind: "leave" };
   if (event.key === "Escape") return { kind: "cancel" };
-  if (canClear && (event.key === "Backspace" || event.key === "Delete")) return { kind: "clear" };
+  if (
+    canClear &&
+    !event.ctrlKey &&
+    !event.metaKey &&
+    !event.altKey &&
+    !event.shiftKey &&
+    (event.key === "Backspace" || event.key === "Delete")
+  ) return { kind: "clear" };
   const hotkey = hotkeyFromEvent(event);
   if (hotkey) return { kind: "set", hotkey };
   return ["Meta", "Control", "Alt", "Shift", "Fn", "CapsLock", "Backspace", "Delete"].includes(event.key) ? { kind: "ignore" } : { kind: "alone" };
