@@ -140,7 +140,9 @@ function stripAccents(text: string): string {
 }
 
 function foldText(text: string): string {
-  return stripAccents(text.normalize("NFD")).normalize("NFC").toLowerCase();
+  // Normalize Greek final sigma (ς, U+03C2) to medial sigma (σ, U+03C3) so
+  // whole-word query folding matches character-by-character transcript folding.
+  return stripAccents(text.normalize("NFD")).normalize("NFC").toLowerCase().replace(/\u03c2/g, "\u03c3");
 }
 
 function extendsCharacter(codePoint: number): boolean {

@@ -86,3 +86,15 @@ test("finds non-overlapping matches across multiple transcript lines in order", 
     ]
   );
 });
+
+test("matches uppercase, final-sigma, and medial-sigma Greek queries identically", () => {
+  const text = "🎙 ΦΩΣ, φως";
+  for (const query of ["ΦΩΣ", "φως", "φωσ"]) {
+    const ranges = findTranscriptTextMatches(text, query);
+    assert.deepEqual(
+      ranges.map((r) => text.slice(r.start, r.end)),
+      ["ΦΩΣ", "φως"],
+      `expected both Greek words for query ${query}`
+    );
+  }
+});
