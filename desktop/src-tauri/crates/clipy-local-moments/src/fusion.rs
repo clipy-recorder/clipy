@@ -108,7 +108,7 @@ fn contains(set: &[f64], value: f64) -> bool {
 /// `caption, clicked 'Save'`, bounded.
 fn with_clicked_label(caption: &str, label: Option<&str>) -> String {
     match label {
-        Some(l) => js::slice_utf16(&format!("{caption}, clicked '{l}'"), 220),
+        Some(l) => js::cut_text(&format!("{caption}, clicked '{l}'"), 220),
         None => caption.to_string(),
     }
 }
@@ -288,7 +288,7 @@ fn saying_suffix(narration: &str) -> String {
     };
     format!(
         ", while saying: \"{}{ellipsis}\"",
-        js::slice_utf16(narration, 110)
+        js::cut_text(narration, 110)
     )
 }
 
@@ -460,7 +460,7 @@ pub(crate) fn fuse(input: &FuseInput) -> Vec<FusedMoment> {
         moments.push(FusedMoment {
             t_ms: js::round(flare.start_ms),
             source: FusedSource::Flare,
-            caption: js::slice_utf16(
+            caption: js::cut_text(
                 &format!("Highlights this spot with Flare for {secs}s{saying}"),
                 220,
             ),
@@ -487,7 +487,7 @@ pub(crate) fn fuse(input: &FuseInput) -> Vec<FusedMoment> {
         moments.push(FusedMoment {
             t_ms: drawing.start_ms,
             source: FusedSource::Draw,
-            caption: js::slice_utf16(&format!("Draws over this area{saying}"), 220),
+            caption: js::cut_text(&format!("Draws over this area{saying}"), 220),
             x: Some(drawing.x),
             y: Some(drawing.y),
             frame_at_ms: drawing.end_ms.min(duration_ms),
@@ -524,7 +524,7 @@ pub(crate) fn fuse(input: &FuseInput) -> Vec<FusedMoment> {
         moments.push(FusedMoment {
             t_ms: click.t_ms,
             source: FusedSource::Click,
-            caption: js::slice_utf16(&caption, 220),
+            caption: js::cut_text(&caption, 220),
             x: Some(x),
             y: Some(y),
             frame_at_ms: click.t_ms,
@@ -560,7 +560,7 @@ pub(crate) fn fuse(input: &FuseInput) -> Vec<FusedMoment> {
         moments.push(FusedMoment {
             t_ms: dwell.start_ms,
             source: FusedSource::Hover,
-            caption: js::slice_utf16(&format!("Rests the pointer here for {secs}s{saying}"), 220),
+            caption: js::cut_text(&format!("Rests the pointer here for {secs}s{saying}"), 220),
             x: Some(x),
             y: Some(y),
             frame_at_ms: at_ms,
