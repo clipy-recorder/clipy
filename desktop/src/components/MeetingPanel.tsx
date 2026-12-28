@@ -11,6 +11,7 @@ import {
   type MeetingDto,
   type MeetingSourceDto,
 } from "../lib/bridge";
+import { isImeComposing } from "../lib/hotkey";
 import { boldSpans, notesBlocks, speakerColour } from "../lib/meetingNotes";
 
 function clock(ms: number): string {
@@ -286,6 +287,7 @@ export function MeetingPanel({
                       value={draft}
                       onChange={(e) => setDraft(e.target.value)}
                       onKeyDown={(e) => {
+                        if (isImeComposing(e.nativeEvent)) return;
                         if (e.key === "Escape") setRenaming(null);
                       }}
                       placeholder={speaker.suggestedName ?? label(speaker.id)}
