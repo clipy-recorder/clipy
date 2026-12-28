@@ -29,6 +29,21 @@ describe("subtitleTime", () => {
 });
 
 describe("toSrt", () => {
+  it("protects literal tags on request without changing the default export", () => {
+    const text = 'Type <b>hello</b>\n<BR/> <font color="red">red</font>';
+    const segments = [{ startMs: 0, endMs: 1000, text }];
+    const prefix = "1\n00:00:00,000 --> 00:00:01,000\n";
+    expect(toSrt(segments, { literalTags: true })).toBe(
+      prefix + 'Type <\u200Bb>hello<\u200B/b>\n<\u200BBR/> <\u200Bfont color="red">red<\u200B/font>\n',
+    );
+    expect(toSrt(segments)).toBe(prefix + text + "\n");
+  });
+
+  it("leaves comparisons, ampersands and incomplete tags alone", () => {
+    const segments = [{ startMs: 0, endMs: 1000, text: "a < b && b > c & <unfinished" }];
+    expect(toSrt(segments, { literalTags: true })).toBe(toSrt(segments));
+  });
+
   it("numbers cues from 1 with HH:MM:SS,mmm times", () => {
     expect(toSrt(two)).toBe(
       "1\n00:00:00,000 --> 00:00:01,500\nHello there.\n\n" + "2\n00:00:02,000 --> 00:00:04,250\nThis button breaks.\n",
