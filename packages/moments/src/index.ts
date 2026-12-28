@@ -118,7 +118,7 @@ function controlReleaseMoves<T>(events: readonly T[], rest: number[], releases: 
 
 /** Whole units (a press and its release), spread evenly, holding at most `room` events. */
 function sampleUnits(units: number[][], room: number): number[] {
-  const eligible = units.filter((u) => u.length <= room);
+  const eligible = units.filter((u) => u.length > 0 && u.length <= room);
   if (eligible.length === 0) return [];
   const size = (list: number[][]) => list.reduce((n, u) => n + u.length, 0);
   if (size(eligible) <= room) return eligible.flat();
@@ -185,14 +185,22 @@ function thinEdges<T>(events: readonly T[], edges: number[], anchors: number[], 
       typeof code === "number" &&
       !isModifierKeycode(code)
     ) {
-      kept.push(i);
       if (!openKeys.has(code)) openKeys.set(code, []);
       // A key has one outstanding press at a time: auto-repeat presses it
       // again without a release, and only one release follows. A second
       // entry would outlive that release and be shifted by a later press's
       // release instead, keeping that release while its press can be dropped.
+      // If the hold started before Control, promote its earlier press(es) to
+      // kept as well so the repeat is never retained without its press and release.
       const pending = openKeys.get(code)!;
       if (pending.length === 0) pending.push(CHORD);
+      else if (pending[0] !== CHORD) {
+        const unitIndex = pending[0];
+        kept.push(...keyUnits[unitIndex]);
+        keyUnits[unitIndex] = [];
+        pending[0] = CHORD;
+      }
+      kept.push(i);
     } else if (e.kind === "key_down" || e.kind === "down") {
       const isKey = e.kind === "key_down";
       const open = isKey ? openKeys : openButtons;
@@ -227,7 +235,10 @@ function thinEdges<T>(events: readonly T[], edges: number[], anchors: number[], 
       else units.push([i]);
     }
   }
-  if (kept.length >= budget) return evenly(kept, budget);
+  if (kept.length >= budget) {
+    kept.sort((a, b) => time(a) - time(b) || a - b);
+    return evenly(kept, budget);
+  }
   const clicks = sampleUnits(clickUnits, budget - kept.length);
   const room = budget - kept.length - clicks.length;
   const keptAnchors = evenly(anchors, Math.min(room, anchorBudget));
