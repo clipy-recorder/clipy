@@ -76,6 +76,9 @@ export interface CameraPreviewConnection {
 /** Delays between reconnect attempts; the last one repeats. */
 export const RECONNECT_DELAYS_MS = [100, 250, 500, 1000, 2000] as const;
 export const UNAVAILABLE_AFTER_FAILURES = 5;
+/** An open socket that sends no frame for this long is treated as dropped, so a
+ *  silent stall (the camera froze, the sidecar wedged) reconnects and warns. */
+export const FRAME_TIMEOUT_MS = 5000;
 
 /**
  * Keeps one connection to the preview socket open until the returned
@@ -88,8 +91,16 @@ export function connectCameraPreview(connection: CameraPreviewConnection): () =>
   let disposed = false;
   let socket: CameraPreviewWebSocket | null = null;
   let timer: ReturnType<typeof setTimeout> | null = null;
+  let watchdog: ReturnType<typeof setTimeout> | null = null;
   let failures = 0;
   let reportedUnavailable = false;
+
+  const clearWatchdog = () => {
+    if (watchdog !== null) {
+      clearTimeout(watchdog);
+      watchdog = null;
+    }
+  };
 
   const reportUnavailable = (reason: string) => {
     if (reportedUnavailable) return;
@@ -97,12 +108,14 @@ export function connectCameraPreview(connection: CameraPreviewConnection): () =>
     connection.onUnavailable?.(reason);
   };
 
-  const scheduleReconnect = () => {
+  const scheduleReconnect = (countFailure: boolean) => {
     if (disposed || timer !== null) return;
     const delay = RECONNECT_DELAYS_MS[Math.min(failures, RECONNECT_DELAYS_MS.length - 1)];
-    failures += 1;
-    if (failures >= UNAVAILABLE_AFTER_FAILURES) {
-      reportUnavailable("Camera preview connection keeps failing.");
+    if (countFailure) {
+      failures += 1;
+      if (failures >= UNAVAILABLE_AFTER_FAILURES) {
+        reportUnavailable("Camera preview connection keeps failing.");
+      }
     }
     timer = setTimeout(() => {
       timer = null;
@@ -115,7 +128,7 @@ export function connectCameraPreview(connection: CameraPreviewConnection): () =>
     try {
       url = await connection.getUrl();
     } catch {
-      scheduleReconnect();
+      scheduleReconnect(true);
       return;
     }
     if (disposed) return;
@@ -127,15 +140,45 @@ export function connectCameraPreview(connection: CameraPreviewConnection): () =>
     try {
       next = createSocket(url);
     } catch {
-      scheduleReconnect();
+      scheduleReconnect(true);
       return;
     }
     socket = next;
     next.binaryType = "arraybuffer";
+    const dropped = (countFailure: boolean) => {
+      if (socket !== next) return;
+      socket = null;
+      clearWatchdog();
+      detach(next);
+      try {
+        next.close();
+      } catch {
+        // Already closed.
+      }
+      scheduleReconnect(countFailure);
+    };
+    // A connected socket that stops sending frames never fires onclose, so arm a
+    // timer on open and on each valid frame. A quiet camera (slow start, a
+    // paused native camera) is not an outage, so letting it elapse reconnects
+    // without a banner; only connection failures mark the preview unavailable.
+    const armWatchdog = () => {
+      clearWatchdog();
+      watchdog = setTimeout(() => {
+        watchdog = null;
+        if (disposed || socket !== next) return;
+        dropped(false);
+      }, FRAME_TIMEOUT_MS);
+    };
+    next.onopen = () => {
+      if (disposed || socket !== next) return;
+      armWatchdog();
+    };
     next.onmessage = (event) => {
       if (disposed || socket !== next) return;
       const frame = event.data instanceof ArrayBuffer ? parseCameraPreviewFrame(event.data) : null;
+      // A malformed frame is not a live frame, so it does not reset the timer.
       if (!frame) return;
+      armWatchdog();
       // A connection that delivers frames is healthy; start the backoff over,
       // and let the next outage be reported again.
       failures = 0;
@@ -145,20 +188,15 @@ export function connectCameraPreview(connection: CameraPreviewConnection): () =>
       }
       connection.onFrame(frame);
     };
-    const dropped = () => {
-      if (socket !== next) return;
-      socket = null;
-      detach(next);
-      scheduleReconnect();
-    };
-    next.onclose = dropped;
-    next.onerror = dropped;
+    next.onclose = () => dropped(true);
+    next.onerror = () => dropped(true);
   };
 
   void open();
 
   return () => {
     disposed = true;
+    clearWatchdog();
     if (timer !== null) {
       clearTimeout(timer);
       timer = null;
