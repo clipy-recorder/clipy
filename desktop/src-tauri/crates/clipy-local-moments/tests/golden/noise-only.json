@@ -1,0 +1,80 @@
+{
+  "name": "noise-only",
+  "description": "A transcript without a single word: the model is not asked.",
+  "input": {
+    "schemaVersion": 2,
+    "durationMs": 6000,
+    "transcript": [
+      {
+        "startMs": 500,
+        "endMs": 900,
+        "text": "..."
+      },
+      {
+        "startMs": 1000,
+        "endMs": 1200,
+        "text": " … "
+      }
+    ],
+    "interactions": [
+      {
+        "kind": "down",
+        "time_ms": 2000,
+        "x": 300,
+        "y": 300,
+        "button": 1
+      },
+      {
+        "kind": "up",
+        "time_ms": 2080,
+        "x": 300,
+        "y": 300,
+        "button": 1
+      }
+    ],
+    "clickElements": [
+      {
+        "time_ms": 2000,
+        "role": "AXButton",
+        "label": "Save"
+      }
+    ],
+    "interactionSelection": "bounded sample; full stream retained locally",
+    "capture": {
+      "x": 0,
+      "y": 0,
+      "width": 1440,
+      "height": 900,
+      "output_width": 1440,
+      "output_height": 900
+    }
+  },
+  "rules": {
+    "planner": "rules",
+    "moments": [
+      {
+        "timestamp_ms": 2000,
+        "frame_at_ms": 2000,
+        "reason": "Clicks 'Save', while saying: \"... …\"",
+        "source": "click",
+        "x": 0.2083,
+        "y": 0.3333
+      }
+    ]
+  },
+  "model": {
+    "replies": [],
+    "planner": "rules",
+    "moments": [
+      {
+        "timestamp_ms": 2000,
+        "frame_at_ms": 2000,
+        "reason": "Clicks 'Save', while saying: \"... …\"",
+        "source": "click",
+        "x": 0.2083,
+        "y": 0.3333
+      }
+    ],
+    "requests": []
+  }
+}

@@ -28,12 +28,19 @@ Then, in any Gemini CLI session:
 If another extension also defines `/watch`, Gemini prefixes this one with the
 extension name (`/gemini-watch.watch`).
 
+## What you need
+
+- The Clipy command line tool. To install or update it, with Node.js 18.17 or
+  later: `npm i -g @clipy/cli`.
+- ffmpeg, for the screenshots: `brew install ffmpeg` on macOS,
+  `winget install Gyan.FFmpeg` on Windows, `sudo apt install ffmpeg` on Linux.
+- yt-dlp, for YouTube and Loom links. If you do not have it, the Clipy command
+  line tool fetches a copy for itself.
+
 ## How it works
 
-The command runs the Clipy CLI (`@clipy/cli`). If you do not have it installed,
-it runs through `npx -y @clipy/cli@0.24.0`, so the only requirement is Node.js
-18.17 or later. Each import turns the video into an AREC file — the transcript,
-the key moments and timestamps in plain Markdown — which Gemini reads to answer.
+The command runs the Clipy command line tool. Each import turns the video into an AREC file (the transcript,
+the key moments and timestamps in plain Markdown), which Gemini reads to answer.
 
 AREC is the open format that makes a recording readable by AI agents. The spec
 is public domain (CC0); read it at [arecformat.org](https://arecformat.org).
@@ -41,7 +48,9 @@ is public domain (CC0); read it at [arecformat.org](https://arecformat.org).
 ## Privacy
 
 No Clipy account and no login. YouTube captions and Loom transcripts are fetched
-on your machine; a `--local` file import transcribes on your machine with an
+on your machine. To take the screenshots for a YouTube or Loom link, a copy of
+the video (720p at most, with its sound) is downloaded to your machine and cut
+there with ffmpeg; it stays in the import's folder so you can watch it. A `--local` file import transcribes on your machine with an
 on-device model, and so does an X post, whose video is downloaded to your
 machine from X's public embed service with no X account. Nothing is uploaded to Clipy unless you add `--sync` (which
 needs an account).

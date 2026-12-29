@@ -175,6 +175,21 @@ pub(crate) fn has_error_code(english: &str) -> bool {
         .is_some_and(|errors| errors.values().any(|value| value.as_str() == Some(english)))
 }
 
+/// Shows native strings in the shipped language closest to `tag`, for a
+/// message shown before the app (and its saved choice) exists.
+#[cfg(target_os = "windows")]
+pub(crate) fn use_language(tag: &str) {
+    if let Some(locale) = normalize(tag) {
+        set_locale(locale);
+    }
+}
+
+/// The string at `key` in one language. For tests of the catalog.
+#[cfg(test)]
+pub(crate) fn text_in(locale: &str, key: &str) -> String {
+    translate_in(locale, key)
+}
+
 fn locale_path<R: Runtime>(app: &AppHandle<R>) -> Option<PathBuf> {
     app.path().app_data_dir().ok().map(|dir| dir.join(LOCALE_FILE))
 }

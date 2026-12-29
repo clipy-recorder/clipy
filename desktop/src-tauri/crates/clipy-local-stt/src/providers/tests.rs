@@ -1165,7 +1165,9 @@ fn clipy_posts_wav_with_the_clipy_token_and_reads_the_deepgram_answer() {
     let r = &server.requests()[0];
     // Clipy chooses the model, so none is sent.
     assert!(
-        r.url.starts_with("/api/stt/v1/listen?smart_format=true&punctuate=true&utterances=true&detect_language=true"),
+        r.url.starts_with(
+            "/api/stt/v1/listen?smart_format=true&punctuate=true&utterances=true&language=multi"
+        ),
         "{}",
         r.url
     );
@@ -1210,7 +1212,28 @@ fn clipy_sends_dictionary_words_as_keyterms() {
     assert_eq!(terms.len(), 50, "{url}");
     assert_eq!(terms[0], "Sawyer");
     assert_eq!(terms[1], "term0");
-    assert!(url.contains("detect_language=true"));
+    assert!(url.contains("language=multi"));
+    assert!(!url.contains("detect_language"));
+}
+
+#[test]
+fn clipy_multi_answer_takes_the_language_heard_most() {
+    let server = TestServer::start(|_| {
+        Reply::json(
+            200,
+            json!({ "results": {
+                "channels": [{ "alternatives": [{ "languages": ["hi", "en"], "words": [] }] }],
+                "utterances": [{ "start": 0.2, "end": 1.4, "transcript": "तो sir, यह product." }]
+            }}),
+        )
+    });
+    let config = ProviderConfig::Clipy {
+        token: KEY.into(),
+        base_url: server.base(),
+        keyterms: vec![],
+    };
+    let t = transcribe_with_provider(&audio(2.0, &[]), &config, &CancelToken::new()).unwrap();
+    assert_eq!(t.language.as_deref(), Some("hi"));
 }
 
 #[test]

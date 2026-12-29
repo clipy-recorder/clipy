@@ -95,12 +95,14 @@ pub fn close_learned_toast(app: tauri::AppHandle) {
 mod mac {
     use super::*;
     use crate::clipboard_history::PasteTarget;
-    use crate::paste_fallback::{corner_position, hide_due, MARGIN};
+    use crate::paste_fallback::{corner_position, hide_due, HoverWatch, MARGIN};
     use parking_lot::Mutex;
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::time::{Duration, Instant};
     use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
 
+    /// How long the pop-up stays up.
+    const LEARNED_HIDE_MS: u64 = 10_000;
     const LABEL: &str = "dictionary-toast";
     const EVENT_SHOW: &str = "dictionary-toast-show";
 
@@ -218,24 +220,9 @@ mod mac {
         Ok(())
     }
 
-    fn pointer_over(app: &AppHandle, window: &tauri::WebviewWindow) -> bool {
-        let (Ok(pointer), Ok(origin), Ok(size)) = (
-            app.cursor_position(),
-            window.outer_position(),
-            window.outer_size(),
-        ) else {
-            return false;
-        };
-        let (left, top) = (f64::from(origin.x), f64::from(origin.y));
-        pointer.x >= left
-            && pointer.x <= left + f64::from(size.width)
-            && pointer.y >= top
-            && pointer.y <= top + f64::from(size.height)
-    }
-
     async fn auto_hide(app: AppHandle, generation: u64) {
         let shown = Instant::now();
-        let mut last_hover: Option<Instant> = None;
+        let mut hover = HoverWatch::default();
         loop {
             tokio::time::sleep(Duration::from_millis(250)).await;
             if GENERATION.load(Ordering::SeqCst) != generation {
@@ -244,15 +231,8 @@ mod mac {
             let Some(window) = app.get_webview_window(LABEL) else {
                 return;
             };
-            if !window.is_visible().unwrap_or(false) {
-                return;
-            }
-            let hovered = pointer_over(&app, &window);
-            if hovered {
-                last_hover = Some(Instant::now());
-            }
-            let since_hover = last_hover.map(|at| at.elapsed().as_millis() as u64);
-            if hide_due(shown.elapsed().as_millis() as u64, since_hover, hovered) {
+            let since_hover = hover.check(&app, &window);
+            if hide_due(LEARNED_HIDE_MS, shown.elapsed().as_millis() as u64, since_hover) {
                 hide(&app, false);
                 return;
             }

@@ -23,9 +23,9 @@ describe("capture source selection", () => {
     expect(sourceMatchesTab(null, "area")).toBe(false);
   });
 
-  it("falls back within the chosen tab and requires an explicit area", () => {
+  it("falls back to the first display only, and requires an explicit window or area", () => {
     expect(fallbackSourceForTab("display", sources)).toEqual({ type: "display", id: 10 });
-    expect(fallbackSourceForTab("window", sources)).toEqual({ type: "window", id: 3 });
+    expect(fallbackSourceForTab("window", sources)).toBeNull();
     expect(fallbackSourceForTab("area", sources)).toBeNull();
     expect(fallbackSourceForTab("window", { ...sources, windows: [] })).toBeNull();
     expect(fallbackSourceForTab("display", { ...sources, displays: [] })).toBeNull();

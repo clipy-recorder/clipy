@@ -55,7 +55,7 @@ interface ProviderPreset {
 const PROVIDERS: ProviderPreset[] = [
   { value: "none", label: "Rules only", key: "none", defaultModel: "", defaultUrl: "", url: false },
   { value: "openrouter", label: "OpenRouter", key: "required", defaultModel: "google/gemini-3.1-flash-lite", defaultUrl: "https://openrouter.ai/api/v1", url: false },
-  { value: "openai", label: "OpenAI", key: "required", defaultModel: "gpt-4.1-mini", defaultUrl: "https://api.openai.com/v1", url: false },
+  { value: "openai", label: "OpenAI", key: "required", defaultModel: "gpt-6-luna", defaultUrl: "https://api.openai.com/v1", url: false },
   { value: "gemini", label: "Gemini", key: "required", defaultModel: "gemini-2.5-flash", defaultUrl: "https://generativelanguage.googleapis.com/v1beta/openai", url: false },
   { value: "groq", label: "Groq", key: "required", defaultModel: "llama-3.3-70b-versatile", defaultUrl: "https://api.groq.com/openai/v1", url: false },
   { value: "ollama", label: "Ollama", key: "none", defaultModel: "", defaultUrl: "http://127.0.0.1:11434/v1", url: true },
@@ -123,7 +123,7 @@ function transcriptionLabel(option: TranscriptionOption, t: DesktopT): string {
   return t("local.preferences.transcription.withKey", { provider: option.provider });
 }
 
-const FIELD =
+export const FIELD =
   "w-full rounded-xl bg-row px-3 py-2 text-[14px] text-ink-text placeholder:text-ink-muted";
 const SMALL_BUTTON =
   "rounded-lg bg-row px-2.5 py-1 text-[12px] font-medium text-ink-text hover:bg-row-hover disabled:opacity-50";
@@ -238,7 +238,7 @@ function SaveRow({ section, message, saving, dirty = true, onSave, t }: {
   );
 }
 
-function ModelProviderSection({
+export function ModelProviderSection({
   settings,
   onSaved,
   t,

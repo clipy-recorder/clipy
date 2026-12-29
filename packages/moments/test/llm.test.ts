@@ -463,6 +463,18 @@ describe("chatJSON and OpenAI reasoning models", () => {
     expect(bodies[0]).not.toHaveProperty("max_completion_tokens");
   });
 
+  it("keeps the accepted form for the rest of a plan, and only for that plan", async () => {
+    const { baseUrl, bodies } = await stub(reasoningModel);
+    const one = () => chatJSON({ temperature: 0, maxTokens: 4096, messages: [{ role: "user", content: "hi" }] });
+    await withModelProvider({ baseUrl, model: "gpt-5-mini" }, async () => {
+      await one();
+      await one();
+    });
+    expect(bodies.map((body) => "max_tokens" in body)).toEqual([true, false, false]);
+    await ask(baseUrl);
+    expect(bodies.map((body) => "max_tokens" in body)).toEqual([true, false, false, true, false]);
+  });
+
   it("does not retry a 400 about something else", async () => {
     const { baseUrl, bodies } = await stub((_body, res) => badRequest(res, "messages", "Invalid 'messages'."));
     const err = await ask(baseUrl).catch((e: unknown) => e);

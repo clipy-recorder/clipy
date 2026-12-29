@@ -1,0 +1,265 @@
+/* Setup's hands-on steps and the helper docked to the system's settings. */
+
+/* ── A row waiting for the settings ────────────────────────────────────── */
+
+.setup-waiting {
+  display: flex;
+  min-height: 72px;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 4px 12px;
+  padding: 10px 16px;
+  border: 1.5px dashed rgb(var(--rc-strong));
+  border-radius: 20px;
+  font-size: 12px;
+  text-align: center;
+  animation: setup-in 260ms var(--ease-flash) both;
+}
+
+.setup-done { animation: setup-in 320ms var(--ease-spring) both; }
+
+@keyframes setup-in {
+  from { opacity: 0; transform: scale(0.96); }
+  to { opacity: 1; transform: none; }
+}
+
+/* ── The stage: dawn, with a keyboard or a scene on it ─────────────────── */
+
+.setup-stage {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: linear-gradient(180deg, #1c1f4a 0%, #6a4a8c 48%, #f0906f 88%, #ffc79a 100%);
+}
+
+.setup-scene {
+  gap: 14px;
+  padding: 16px 20px;
+  animation: setup-in 260ms var(--ease-flash) both;
+}
+
+/* ── Keyboard ──────────────────────────────────────────────────────────── */
+
+.setup-keyboard {
+  display: flex;
+  width: min(384px, 88%);
+  height: min(156px, 84%);
+  flex-direction: column;
+  gap: 3px;
+  padding: 7px;
+  border-radius: 11px;
+  background: #d9dce3;
+  box-shadow: 0 18px 34px -14px rgba(10, 13, 22, 0.7), inset 0 1px 0 #fff;
+}
+
+.setup-keyboard-row {
+  display: flex;
+  min-height: 0;
+  flex: 1 1 0;
+  gap: 3px;
+}
+
+.setup-keyboard-row.is-short { flex-grow: 0.62; }
+
+.setup-key {
+  display: flex;
+  min-width: 0;
+  flex: 1 1 0;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  border-radius: 4px;
+  background: #fbfbfd;
+  box-shadow: 0 1px 0 #b4b9c6;
+  color: #6a7183;
+  font-size: 8px;
+  font-weight: 500;
+  line-height: 1;
+  transition: transform 90ms ease-out, background-color 90ms ease-out;
+}
+
+.is-short .setup-key { font-size: 6px; }
+
+.setup-key.is-lit {
+  background: #ffe2d9;
+  box-shadow: 0 0 0 1.5px #ff4d29, 0 0 16px 3px rgba(255, 77, 41, 0.55);
+  color: #c22f12;
+  font-size: 11px;
+  font-weight: 700;
+  animation: setup-key-hint 1.8s ease-in-out infinite;
+}
+
+.setup-key.is-pressed {
+  background: #ff4d29;
+  color: #fff;
+  transform: translateY(1px) scale(0.96);
+  animation: none;
+}
+
+@keyframes setup-key-hint {
+  50% { box-shadow: 0 0 0 1.5px #ff4d29, 0 0 6px 1px rgba(255, 77, 41, 0.35); }
+}
+
+/* ── Scenes ────────────────────────────────────────────────────────────── */
+
+.setup-page,
+.setup-chat,
+.setup-message {
+  display: flex;
+  flex-direction: column;
+  border-radius: 12px;
+  background: #fff;
+  box-shadow: 0 16px 30px -14px rgba(10, 13, 22, 0.6);
+  color: #0a0d16;
+}
+
+.setup-page { width: 46%; height: 100%; gap: 9px; padding: 0 14px 14px; }
+.setup-page-bar { display: flex; gap: 4px; margin: 0 -14px 3px; padding: 8px 10px; border-bottom: 1px solid #eceae5; }
+.setup-page-bar > span { width: 6px; height: 6px; border-radius: 50%; background: #d3d0c9; }
+.setup-line { display: block; height: 8px; flex: none; border-radius: 4px; background: #eceae5; }
+
+.setup-target {
+  align-self: flex-start;
+  margin-top: auto;
+  padding: 8px 18px;
+  border-radius: 9px;
+  background: #0a0d16;
+  color: #fff;
+  font-size: 12px;
+  font-weight: 600;
+  transition: background-color 500ms 500ms ease;
+}
+
+.setup-target.is-blue { background: #1668e3; }
+
+.setup-chat { min-width: 0; height: 100%; flex: 1; align-items: flex-start; gap: 9px; padding: 12px 14px; }
+.setup-chat-title { display: flex; align-items: center; gap: 6px; font-size: 11px; font-weight: 600; color: #5c6270; }
+
+.setup-bubble {
+  display: flex;
+  max-width: 100%;
+  flex-direction: column;
+  gap: 7px;
+  padding: 9px 11px;
+  border-radius: 11px 11px 3px 11px;
+  background: #f5f2ec;
+  animation: setup-in 300ms var(--ease-flash) both;
+}
+
+.setup-words {
+  display: -webkit-box;
+  overflow: hidden;
+  font-size: 12.5px;
+  line-height: 1.35;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+}
+
+.setup-reply {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 500;
+  color: #047857;
+  animation: setup-in 300ms 900ms var(--ease-flash) both;
+}
+
+.setup-message { width: 72%; min-height: 104px; gap: 10px; padding: 14px 16px; align-items: flex-start; }
+.setup-message .setup-words { font-size: 15px; animation: setup-in 260ms var(--ease-flash) both; }
+
+/* ── The helper over the settings (its own window) ─────────────────────── */
+
+.guide {
+  display: flex;
+  width: 100%;
+  height: 100%;
+  align-items: center;
+  gap: 12px;
+  padding: 0 14px 0 12px;
+  border: 1px solid rgba(10, 13, 22, 0.12);
+  border-radius: 16px;
+  background: #f7f7f9;
+  color: #3b3f4a;
+  font-size: 13px;
+  user-select: none;
+  -webkit-user-select: none;
+  cursor: default;
+  animation: guide-in 380ms var(--ease-flash) both;
+}
+
+@keyframes guide-in {
+  from { opacity: 0; filter: blur(8px); }
+  to { opacity: 1; filter: none; }
+}
+
+.guide strong { font-weight: 600; color: #0a0d16; }
+
+.guide-back {
+  display: flex;
+  width: 28px;
+  height: 28px;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  background: rgba(10, 13, 22, 0.07);
+}
+.guide-back:hover { background: rgba(10, 13, 22, 0.13); }
+
+.guide-line { display: flex; align-items: center; gap: 10px; line-height: 1.3; }
+.guide-arrow { flex: none; animation: guide-arrow 1.3s ease-in-out infinite; }
+
+@keyframes guide-arrow {
+  0%, 100% { transform: translateY(2px); }
+  50% { transform: translateY(-4px); }
+}
+
+.guide-tile {
+  display: flex;
+  height: 40px;
+  align-items: center;
+  gap: 12px;
+  margin-top: 8px;
+  padding: 0 12px 0 7px;
+  border: 1px solid rgba(10, 13, 22, 0.1);
+  border-radius: 10px;
+  background: #fff;
+  cursor: grab;
+}
+.guide-tile:hover { border-color: rgba(10, 132, 255, 0.55); }
+
+.guide-app { display: flex; min-width: 0; align-items: center; gap: 9px; font-weight: 600; color: #0a0d16; }
+.guide-icon {
+  display: flex;
+  width: 26px;
+  height: 26px;
+  align-items: center;
+  justify-content: center;
+  border-radius: 7px;
+  background: #fff;
+  box-shadow: 0 0 0 1px rgba(10, 13, 22, 0.1), 0 1px 3px rgba(10, 13, 22, 0.18);
+}
+.guide-hint { margin-left: auto; overflow: hidden; font-size: 11.5px; text-overflow: ellipsis; white-space: nowrap; }
+
+/* The app is under the pointer now, not in the tile. */
+.guide-tile[data-dragging] { border-style: dashed; background: transparent; }
+.guide-tile[data-dragging] > * { visibility: hidden; }
+
+/* It sits on the system's settings, so it follows the system's look. */
+@media (prefers-color-scheme: dark) {
+  .guide { border-color: rgba(255, 255, 255, 0.16); background: #26272b; color: #b9bcc6; }
+  .guide strong, .guide-app { color: #fff; }
+  .guide-back { background: rgba(255, 255, 255, 0.1); }
+  .guide-back:hover { background: rgba(255, 255, 255, 0.18); }
+  .guide-tile { border-color: rgba(255, 255, 255, 0.13); background: #323338; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .setup-waiting, .setup-done, .setup-scene, .setup-bubble, .setup-reply, .setup-words,
+  .setup-key.is-lit, .guide, .guide-arrow { animation: none; }
+  .setup-target { transition: none; }
+}

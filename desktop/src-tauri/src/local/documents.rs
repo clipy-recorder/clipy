@@ -275,15 +275,16 @@ pub fn arec_section(dir: &Path) -> Option<String> {
     Some(section)
 }
 
-/// Puts the current section into an AREC: replaces the old one, or adds it
-/// before "How to use this recording" (at the end if that heading is gone).
-pub fn with_section(doc: &str, section: Option<&str>) -> String {
+/// Puts the current section under `heading` into an AREC: replaces the old one,
+/// or adds it before "How to use this recording" (at the end if that heading
+/// is gone).
+pub fn with_section(doc: &str, heading: &str, section: Option<&str>) -> String {
     let mut out = String::with_capacity(doc.len() + 512);
     let mut skipping = false;
     let mut inserted = section.is_none();
     for line in doc.split_inclusive('\n') {
         let trimmed = line.trim_end();
-        if trimmed == SECTION_HEADING {
+        if trimmed == heading {
             skipping = true;
             continue;
         }
@@ -309,13 +310,18 @@ pub fn with_section(doc: &str, section: Option<&str>) -> String {
 }
 
 pub fn refresh_arec(dir: &Path) -> Result<()> {
+    put_section(dir, SECTION_HEADING, arec_section(dir).as_deref())
+}
+
+/// The recording's AREC with this section under `heading`.
+pub(super) fn put_section(dir: &Path, heading: &str, section: Option<&str>) -> Result<()> {
     let path = dir.join("recording.arec");
     let doc = match std::fs::read_to_string(&path) {
         Ok(doc) => doc,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(error) => return Err(error).context("read recording.arec"),
     };
-    let updated = with_section(&doc, arec_section(dir).as_deref());
+    let updated = with_section(&doc, heading, section);
     if updated != doc {
         let temp = dir.join("recording.arec.tmp");
         std::fs::write(&temp, updated).context("update recording.arec")?;
@@ -490,8 +496,8 @@ mod tests {
 
     #[test]
     fn section_goes_at_the_end_when_the_arec_has_no_usage_heading() {
-        let out = with_section("# A\n\nText", Some("## Generated documents\n\nX\n\n"));
+        let out = with_section("# A\n\nText", SECTION_HEADING, Some("## Generated documents\n\nX\n\n"));
         assert_eq!(out, "# A\n\nText\n\n## Generated documents\n\nX\n\n");
-        assert_eq!(with_section(&out, None), "# A\n\nText\n\n");
+        assert_eq!(with_section(&out, SECTION_HEADING, None), "# A\n\nText\n\n");
     }
 }

@@ -175,11 +175,16 @@ const sample = {
   events,
   click_elements: clickElements,
   transcript,
-  llmMoments: [
-    { timestamp_ms: 10120, reason: "The speaker says the build on the test page keeps failing at the same step." },
-    { timestamp_ms: 15190, reason: "The speaker points at where the build fails." },
-    { timestamp_ms: 25130, reason: "The speaker asks for the failing step to be checked and fixed." },
-  ],
+  // What a model answers for this transcript (see the prompt in momentIndex.ts).
+  modelAnswer: {
+    kind: "bug_report",
+    kind_confidence: 0.9,
+    moments: [
+      { line: 1, quote: "the build on this test page", type: "problem", caption: "Test page build: fails at the same step on every run" },
+      { line: 1, quote: "it fails here", type: "state", caption: "Point where the build fails" },
+      { line: 3, quote: "can you check it and fix it", type: "request", caption: "Failing build step: check and fix it" },
+    ],
+  },
 };
 
 writeFileSync(OUT, `${JSON.stringify(sample, null, 2)}\n`);

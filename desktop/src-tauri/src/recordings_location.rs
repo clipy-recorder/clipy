@@ -818,12 +818,14 @@ mod tests {
             Stored::from_value(Some(&serde_json::json!("nonsense"))),
             Stored::default()
         );
+        // Windows paths are absolute only with a drive or a share.
+        let absolute = if cfg!(windows) { r"C:\ok" } else { "/ok" };
         let stored = Stored::from_value(Some(&serde_json::json!({
             "folder": "relative/path",
-            "previous": ["/ok", "also/relative"]
+            "previous": [absolute, "also/relative"]
         })));
         assert_eq!(stored.folder, None);
-        assert_eq!(stored.previous, vec![p("/ok")]);
+        assert_eq!(stored.previous, vec![p(absolute)]);
     }
 
     #[test]

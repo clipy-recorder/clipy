@@ -77,7 +77,7 @@ test("the compact Settings tablist names and links its single tab stop", () => {
   }));
   assert.ok(markup.includes(`role="tablist" aria-label="${title}"`));
   // The compact layout (four or more tabs); its gap is a styling choice.
-  assert.match(markup, /justify-between gap-\d/);
+  assert.match(markup, /flex-auto px-/);
   const buttons = markup.match(/<button\b[^>]*>/g);
   assert.equal(buttons.length, 4);
   assert.ok(buttons.every((button) => button.includes('aria-controls="panel"')));

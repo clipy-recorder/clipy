@@ -186,7 +186,7 @@ fn tick<R: Runtime>(app: &AppHandle<R>, state: HoverState) -> (HoverState, bool)
 }
 
 #[derive(Clone, Copy, Debug)]
-struct Frame {
+pub(crate) struct Frame {
     x: f64,
     y: f64,
     width: f64,
@@ -194,7 +194,7 @@ struct Frame {
 }
 
 impl Frame {
-    fn contains(&self, (px, py): (f64, f64), margin: f64) -> bool {
+    pub(crate) fn contains(&self, (px, py): (f64, f64), margin: f64) -> bool {
         px >= self.x - margin
             && px <= self.x + self.width + margin
             && py >= self.y - margin
@@ -208,7 +208,9 @@ fn pointer_position() -> Option<(f64, f64)> {
     crate::cursor_track::current_cursor_position().map(|(x, y)| (f64::from(x), f64::from(y)))
 }
 
-fn window_frame<R: Runtime>(window: &WebviewWindow<R>) -> Option<Frame> {
+/// A window's frame in the same space as
+/// `cursor_track::current_cursor_position`.
+pub(crate) fn window_frame<R: Runtime>(window: &WebviewWindow<R>) -> Option<Frame> {
     let position = window.outer_position().ok()?;
     let size = window.outer_size().ok()?;
     #[cfg(target_os = "macos")]

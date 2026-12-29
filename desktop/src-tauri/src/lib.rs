@@ -15,6 +15,7 @@ compile_error!(
     "Enable the `local` feature: `cargo build --features local` builds Clipy Local."
 );
 
+mod act;
 mod api_error;
 mod app_menu;
 // Local edition: small stand-ins in `edition_local/` that expose only what
@@ -32,13 +33,21 @@ mod keychain;
 mod login_item;
 mod notes_window;
 mod clipboard_history;
+// Saves the clipboard around a Talk paste and puts it back.
+mod clipboard_swap;
 // Every Talk take's text, kept locally for the Transcribe tab.
 mod dictation_history;
 // The Copy pop-up when a Talk take's paste may not have landed.
 mod paste_fallback;
 // "Added to your dictionary" with Undo, after Learn from my edits adds words.
 mod learned_toast;
+mod tips;
+mod fresh_reset;
 mod onboarding;
+// The helper over System Settings while setup waits for a grant.
+mod permission_guide;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod web_accessibility;
 mod whats_new;
 // The full Settings window, beside the popover's Settings sheet.
 mod settings_window;
@@ -51,9 +60,13 @@ mod screenshot_win;
 mod windows_privacy;
 mod native_webcam;
 mod webcam_controls;
+mod mic_echo;
 mod mic_monitor;
+mod avcc;
+mod mp4_avcc_repair;
 mod mp4_boxes;
 mod shutdown;
+mod startup_folder;
 mod telemetry;
 mod tray;
 mod types;
@@ -87,6 +100,8 @@ mod debug_overlay;
 mod denoise;
 mod encoder;
 mod encoder_guard;
+mod encoder_health;
+mod h264_bitstream;
 mod recording;
 mod recording_health;
 mod recording_intent;
@@ -102,7 +117,11 @@ mod window_picker;
 mod thumbnails;
 #[cfg(target_os = "windows")]
 mod thumbnails_win;
+mod problem_report;
+mod webview_ended;
 mod webview_scale;
+mod webview_visibility;
+mod window_refused;
 
 // Phase 3 — streaming upload + share link
 #[path = "edition_local/upload.rs"]
@@ -127,14 +146,19 @@ mod pointer;
 // Talk to your agent: hold a key, talk and point, let go, and the words and
 // the Local AREC path are pasted where you were typing.
 mod talk;
+// Setup's hands-on lesson: a real take that ends in the setup window.
+mod talk_practice;
 // Esc belongs to Clipy while a Talk take or the window picker is listening
 // for it, so the app in front never sees it.
 mod esc_swallow;
 // Dictation for the Dictate key: the microphone only, no recording.
 mod dictation;
+// Do mode: one tap, then one spoken task after the other.
+mod do_mode;
 // Dictation streamed to Clipy cloud while the key is held (Mac, Windows,
 // Linux).
 mod cloud_stream;
+mod ogg_opus;
 
 // Settings → Transcription: Apple Speech or a downloaded open-source model.
 mod transcription_models;
@@ -156,6 +180,11 @@ mod transcription_choice;
 // install and remove rules); pure, std only.
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 mod model_auto_download;
+// When the downloaded model takes over from Clipy cloud: loaded, warmed up
+// and fast enough on this computer; pure, std only.
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+#[allow(dead_code)]
+mod model_readiness;
 // Parakeet on the Neural Engine (FluidAudio), the recommended model: a dylib
 // opened at runtime on macOS 14+ when the build includes it.
 #[cfg(target_os = "macos")]
@@ -357,7 +386,15 @@ pub fn run() {
     tracing_subscriber::registry()
         .with(EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()))
         .with(tracing_subscriber::fmt::layer())
+        .with(problem_report::Recent)
         .init();
+
+    let context = tauri::generate_context!();
+    // Tauri would panic on this while building the first window.
+    #[cfg(target_os = "windows")]
+    if startup_folder::stop_if_refused(&context.config().identifier) {
+        return;
+    }
 
     // Loaded before the builder so plain, dependency-free state can be
     // managed up front (see the `.manage()` calls below).
@@ -407,7 +444,10 @@ pub fn run() {
         .plugin(tauri_plugin_notification::init());
     builder
         .plugin(tauri_plugin_process::init())
+        .plugin(webview_ended::init())
         .plugin(webview_scale::init())
+        .plugin(webview_visibility::init())
+        .plugin(window_refused::init())
         .on_window_event(|window, event| {
             #[cfg(target_os = "windows")]
             if let WindowEvent::ScaleFactorChanged { scale_factor, .. } = event {
@@ -449,7 +489,8 @@ pub fn run() {
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(|app, shortcut, event| {
-                    if event.state() != ShortcutState::Pressed {
+                    let pressed = event.state() == ShortcutState::Pressed;
+                    if talk::combo::on_shortcut(shortcut, pressed) || !pressed {
                         return;
                     }
                     if recorder_actions::handle(app, shortcut) { return; }
@@ -477,6 +518,7 @@ pub fn run() {
             camera_effects::read_camera_background,
             recorder_actions::get_recorder_shortcuts,
             recorder_actions::set_recorder_shortcut,
+            recorder_actions::reset_shortcuts,
             recorder_actions::show_screenshot_panel,
             notes_window::show_notes_window,
             clipboard_history::get_clipboard_history,
@@ -488,10 +530,45 @@ pub fn run() {
             clipboard_history::edit_clipboard_entry,
             clipboard_history::delete_clipboard_entry,
             clipboard_history::clear_clipboard_history,
+            clipboard_history::open_clipboard_history,
             clipboard_history::hide_clipboard_history,
             clipboard_history::get_clipboard_history_enabled,
             talk::get_talk_settings,
             talk::set_talk_settings,
+            act::get_act_settings,
+            act::set_act_settings,
+            act::agree_act,
+            act::install_act_driver,
+            act::control_model::download_act_control_model,
+            act::control_model::cancel_act_control_model_download,
+            act::control_model::remove_act_control_model,
+            act::act_ui_state,
+            act::act_marks_state,
+            act::act_card_height,
+            act::act_answer,
+            act::act_continue,
+            act::act_stop,
+            act::act_dismiss,
+            act::act_open_run,
+            act::act_close_box,
+            act::act_run_typed,
+            act::act_open_settings,
+            act::guide::act_guide_offer,
+            act::guide::act_guide_recording,
+            act::guide::act_start_guide,
+            act::guide::act_back,
+            act::teach::act_teach,
+            act::teach::act_forget,
+            act::saved::act_task_form,
+            act::saved::act_task_close,
+            act::saved::act_task_name,
+            act::saved::act_task_save,
+            act::saved::act_task_fill,
+            act::saved::get_saved_tasks,
+            act::saved::run_saved_task,
+            act::saved::rename_saved_task,
+            act::saved::delete_saved_task,
+            act::saved::act_finish_with_ai,
             talk::capture_talk_key,
             talk::cancel_talk_key_capture,
             dictation::dictation_pill_state,
@@ -511,6 +588,16 @@ pub fn run() {
             learned_toast::undo_learned_words,
             #[cfg(target_os = "macos")]
             learned_toast::close_learned_toast,
+            tips::get_tip,
+            tips::dismiss_tip,
+            tips::tip_action,
+            tips::set_tip_height,
+            tips::get_tips_settings,
+            tips::set_tips_enabled,
+            tips::reset_tips,
+            tips::preview_tip,
+            fresh_reset::get_fresh_reset_info,
+            fresh_reset::reset_to_fresh_install,
             meetings::get_meeting_settings,
             meetings::set_meeting_settings,
             meetings::get_meeting,
@@ -540,8 +627,8 @@ pub fn run() {
             transcript_cleanup::set_transcript_cleanup,
             dictation_style::get_dictation_style,
             dictation_style::set_dictation_style,
-            dictation_language::get_dictation_language,
-            dictation_language::set_dictation_language,
+            dictation_language::get_dictation_languages,
+            dictation_language::set_dictation_languages,
             clipboard_history::get_clipboard_key_clash,
             clipboard_history::set_clipboard_history_enabled,
             notes_window::hide_notes_window,
@@ -552,6 +639,11 @@ pub fn run() {
             onboarding::offer_onboarding_window,
             onboarding::relaunch_into_setup,
             onboarding::open_tray_settings,
+            talk_practice::set_talk_practice,
+            permission_guide::open_permission_guide,
+            permission_guide::get_permission_guide,
+            permission_guide::close_permission_guide,
+            permission_guide::drag_app_to_settings,
             whats_new::get_whats_new_state,
             whats_new::acknowledge_whats_new,
             whats_new::snooze_whats_new,
@@ -559,6 +651,7 @@ pub fn run() {
             whats_new::show_whats_new_window,
             whats_new::show_recorder_from_whats_new,
             settings_window::show_settings_window,
+            problem_report::problem_report_facts,
             screenshot::capture_screenshot,
             screenshot::reveal_screenshot,
             screenshot::screenshot_editor_pending,
@@ -609,6 +702,7 @@ pub fn run() {
             local::delete_local_recording,
             local::set_local_recording_kept,
             local::rename_local_recording,
+            local::get_local_retention_days,
             local::set_local_retention_days,
             local::settings::get_local_settings,
             local::settings::save_local_settings,
@@ -776,6 +870,9 @@ pub fn run() {
                 tracing::warn!("launch at login setup failed: {err}");
             }
 
+            #[cfg(target_os = "macos")]
+            shutdown::install_quit_guard(app.handle());
+
             let (show_in_dock, saved_hotkey) = match app.store(commands::SETTINGS_STORE) {
                 Ok(store) => {
                     let sid = store
@@ -827,6 +924,7 @@ pub fn run() {
             whats_new::init(app.handle());
             pointer::init(app.handle());
             talk::init(app.handle());
+            act::init(app.handle());
             transcription_dictionary::init(app.handle());
             transcript_cleanup::init(app.handle());
             dictation_style::init(app.handle());
@@ -844,8 +942,10 @@ pub fn run() {
                 app.env().appimage.is_some(),
                 &std::env::current_exe().unwrap_or_default(),
             );
+            // macOS reads the scheme from the app bundle and has no call to
+            // register one: trying only logged a warning at every launch.
             #[cfg(not(target_os = "linux"))]
-            let register_scheme = true;
+            let register_scheme = cfg!(not(target_os = "macos"));
             if register_scheme {
                 if let Err(e) = app.deep_link().register(edition::deep_link_scheme()) {
                     tracing::warn!("deep link registration failed (non-fatal): {e:#}");
@@ -970,19 +1070,23 @@ pub fn run() {
 
             Ok(())
         })
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("error while building Clipy desktop")
         .run(|app, event| {
-            // Both quit routes land here — the tray's Quit item calls
-            // `AppHandle::exit`, which raises ExitRequested just like Cmd-Q.
-            // Quitting mid-capture or mid-upload takes the uploader's retry
-            // loop down with the process, so this is the last chance to say so.
+            // The tray's Quit item calls `AppHandle::exit`, which raises
+            // ExitRequested. On macOS, Cmd-Q, the Dock and a logout do not:
+            // `shutdown::install_quit_guard` sends those here while a take
+            // is in progress.
             // A clean exit: an encoder still open now did not crash.
             if let tauri::RunEvent::Exit = event {
                 encoder_guard::clean_exit();
+                clipboard_swap::on_exit(app);
+                #[cfg(target_os = "macos")]
+                shutdown::release_speech_model();
             }
             if let tauri::RunEvent::ExitRequested { code, api, .. } = &event {
-                if shutdown::report_exit_with_work_in_flight(app, *code) {
+                shutdown::note_exit_code(*code);
+                if shutdown::defer_exit_for_work_in_flight(app, *code) {
                     api.prevent_exit();
                 } else {
                 }
@@ -1051,7 +1155,10 @@ fn init_main_window_recording_visibility(app: tauri::AppHandle) {
             if !hidden_by_us.swap(true, Ordering::SeqCst) {
                 // A talk take works like dictation: it never brings the
                 // popover back, so the paste lands where the user was typing.
-                let restore = window.is_visible().unwrap_or(false) && !talk::take_in_progress();
+                // Nor does an agent's take, which runs behind the user's work.
+                let restore = window.is_visible().unwrap_or(false)
+                    && !talk::take_in_progress()
+                    && !agent_bridge::take_in_progress();
                 was_visible.store(restore, Ordering::SeqCst);
             }
             if window.is_visible().unwrap_or(false) {
@@ -1119,8 +1226,27 @@ fn set_recording_controls_visible(app: &tauri::AppHandle, visible: bool) -> anyh
     capture_visibility::apply_affinity(&window, capture_visibility::Surface::Controls);
     crate::cursor_track::set_ignore_cursor_events(&window, false)?;
     window.set_always_on_top(true)?;
-    window.show()?;
+    // The recording ticker calls this about four times a second, and showing
+    // a window on macOS also makes it the key window. Repeating it took focus
+    // from whatever Clipy window the user was in, so clicks there were lost.
+    if window.is_visible()? {
+        #[cfg(target_os = "macos")]
+        cursor_track::note_controls_window(&window);
+        return Ok(());
+    }
+    show_without_taking_focus(&window)?;
     Ok(())
+}
+
+/// Puts a window on screen and leaves the keyboard where it is. The window
+/// can still take focus afterwards, when the user clicks it.
+pub(crate) fn show_without_taking_focus(window: &tauri::WebviewWindow) -> tauri::Result<()> {
+    #[cfg(target_os = "macos")]
+    window.set_focusable(false)?;
+    let shown = window.show();
+    #[cfg(target_os = "macos")]
+    window.set_focusable(true)?;
+    shown
 }
 
 #[cfg(test)]

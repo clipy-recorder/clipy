@@ -29,6 +29,28 @@ export function setRecorderLookAttribute(root: HTMLElement, look: RecorderLook |
   else delete root.dataset.recorderLook;
 }
 
+/**
+ * Switch the look with night (or day) spreading out from the destination
+ * switch (styles/motion.css). The first look, reduced motion and webviews
+ * without view transitions (macOS before 15) change at once.
+ */
+export function switchRecorderLook(look: RecorderLook): void {
+  const root = document.documentElement;
+  const apply = () => setRecorderLookAttribute(root, look);
+  const switching = root.dataset.recorderLook !== undefined && root.dataset.recorderLook !== look;
+  if (!switching || !document.startViewTransition || window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) {
+    apply();
+    return;
+  }
+  root.style.setProperty("--look-x", look === "night" ? "58%" : "24%");
+  // Leaving the recorder meanwhile clears the look; do not put it back.
+  const transition = document.startViewTransition(() => {
+    if (root.dataset.recorderLook !== undefined) apply();
+  });
+  // A skipped transition (another one started, window hidden) still applies.
+  transition.ready.catch(() => undefined);
+}
+
 export function setRecorderGlassAttribute(root: HTMLElement, on: boolean): void {
   if (on) root.dataset.recorderGlass = "on";
   else delete root.dataset.recorderGlass;

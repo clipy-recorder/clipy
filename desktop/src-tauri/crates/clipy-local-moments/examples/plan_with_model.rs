@@ -3,11 +3,12 @@
 //! `{"planner": ..., "moments": [...]}` (or `{"error": "..."}`) per line, in
 //! the same order. The model is whatever answers at `baseUrl`: in
 //! `packages/moments/scripts/parity-fuzz.mjs --model`, a local stub that
-//! gives both planners the same reply and records what each one sent.
+//! gives both planners the same replies and records what each one sent.
 //!
 //!   cargo run --release --example plan_with_model < cases.jsonl
 
 use std::io::{self, BufRead, Write};
+use std::time::Duration;
 
 use clipy_local_moments::{plan_with_provider, Input, ProviderConfig};
 use serde::Deserialize;
@@ -31,8 +32,9 @@ async fn main() -> io::Result<()> {
         }
         let answer = match serde_json::from_str::<Case>(&line) {
             Ok(case) => {
-                let config =
+                let mut config =
                     ProviderConfig::new(case.base_url, "test/model").with_api_key("test-key");
+                config.retry_delays = vec![Duration::ZERO, Duration::ZERO];
                 match plan_with_provider(&case.input, &config).await {
                     Ok(plan) => json!({ "planner": plan.planner, "moments": plan.moments }),
                     Err(error) => json!({ "error": error.to_string() }),

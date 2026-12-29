@@ -292,9 +292,11 @@ fn read_json(
             Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
             Err(_) => {
                 cancel.check()?;
-                return Err(ProviderError::new(provider, None, Some("the answer was cut off"))
-                    .transient_if(true)
-                    .into());
+                return Err(
+                    ProviderError::new(provider, None, Some("the answer was cut off"))
+                        .transient_if(true)
+                        .into(),
+                );
             }
         };
         if body.len() as u64 + n as u64 > max_bytes {

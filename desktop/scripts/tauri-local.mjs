@@ -16,6 +16,10 @@
  * SHERPA_ONNX_ARCHIVE_DIR so `sherpa-onnx-sys` never downloads an unchecked
  * copy itself.
  *
+ * Windows compiles against `FFMPEG_DIR` when it is set, and otherwise against
+ * the FFmpeg that scripts/setup-native-deps.mjs unpacks into
+ * `src-tauri/target/native-deps/` (`pnpm setup:native-deps`).
+ *
  * On Linux, Tauri merges `src-tauri/tauri.linux.conf.json` by itself (the deb,
  * AppImage and rpm bundles, the binary name, the `.arec` MIME type). The
  * verified static sherpa-onnx archive is staged here, for the same reason,
@@ -29,6 +33,7 @@ import path, { dirname, join, resolve } from "node:path";
 import { argv, env, exit, platform } from "node:process";
 import { fileURLToPath } from "node:url";
 
+import { missingLibclangMessage, windowsFfmpegDir } from "./setup-native-deps.mjs";
 import { stageLinuxSherpaOnnxArchive, stageSherpaOnnx } from "./stage-sherpa-onnx.mjs";
 
 const scriptsDir = dirname(fileURLToPath(import.meta.url));
@@ -124,6 +129,16 @@ const CARGO_ARGS = [];
 // tauri.conf.json is the local edition's config in this repository.
 const configs = [];
 const childEnv = { ...env };
+if (platform === "win32") {
+  try {
+    childEnv.FFMPEG_DIR = windowsFfmpegDir({ env: childEnv });
+  } catch (error) {
+    console.error(`[tauri-local] ${error.message}`);
+    exit(1);
+  }
+  const libclang = missingLibclangMessage({ env: childEnv });
+  if (libclang) console.warn(`[tauri-local] ${libclang}`);
+}
 ensureMacosXcodebuildShim(childEnv);
 ensureIcons(childEnv);
 ensureMacosFfmpegFrameworkLink();
@@ -142,12 +157,10 @@ if (platform === "win32") {
   // hand. This also guarantees that bindgen, the linker and the dev app use
   // the same shared build named by FFMPEG_DIR.
   const ffmpegDir = childEnv.FFMPEG_DIR;
-  if (ffmpegDir) {
-    const pathKey = Object.keys(childEnv).find((key) => key.toLowerCase() === "path") ?? "PATH";
-    childEnv[pathKey] = [path.join(ffmpegDir, "bin"), childEnv[pathKey]]
-      .filter(Boolean)
-      .join(path.delimiter);
-  }
+  const pathKey = Object.keys(childEnv).find((key) => key.toLowerCase() === "path") ?? "PATH";
+  childEnv[pathKey] = [path.join(ffmpegDir, "bin"), childEnv[pathKey]]
+    .filter(Boolean)
+    .join(path.delimiter);
 
   configs.push("--config", "src-tauri/tauri.local.windows.conf.json");
 }

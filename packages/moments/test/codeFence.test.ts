@@ -46,7 +46,7 @@ async function answering(content: string) {
 
 describe("a model answer with prose before the fenced JSON", () => {
   it("is used, not rejected as unparseable", async () => {
-    const moments = { moments: [{ timestamp_ms: 1000, reason: "The speaker points at the item." }] };
+    const moments = { moments: [{ line: 1, quote: "look at this item", caption: "Item being pointed at" }] };
     const baseUrl = await answering(`Here are the moments:\n\`\`\`json\n${JSON.stringify(moments)}\n\`\`\``);
     const { plan, planner } = await planMoments(
       {

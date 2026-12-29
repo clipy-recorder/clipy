@@ -22,6 +22,15 @@
 //! user picks a speech model. Same rules as a provider: the
 //! recipient is recorded before any audio leaves, a failure fails the take
 //! with Retry, nothing falls back, and Dictate keeps its engine.
+//!
+//! Recordings follow the cloud, not the choice: in the official
+//! app, signed in, every take except a Show take (the talk key's)
+//! is transcribed by Clipy, whatever "Transcribe with" says
+//! (`chosen_for_take`). "Transcribe with" decides only Dictate and Show.
+//! Signed out (a guest) and in Clipy Local, takes follow the choice as
+//! before, so audio never leaves without an account.
+
+use std::path::Path;
 
 use clipy_local_edition::disclosure::Recipient;
 use clipy_local_edition::settings::{stt_config, transcription_plan, TranscriptionPlan};
@@ -64,6 +73,44 @@ pub(crate) fn chosen<R: Runtime>(app: &AppHandle<R>) -> OwnKey {
         }
         _ => clipy_choice(app).unwrap_or(OwnKey::Off),
     }
+}
+
+/// What transcribes the take in `dir`: Clipy for any take but a Show take
+/// while someone is signed in to the official app, else the choice in
+/// Settings (`chosen`). A Show take is marked (`TALK_TAKE`) as it starts. A
+/// run that `process` marked as a guest's keeps following the choice, so
+/// signing in while a guest take is processing never sends it to Clipy (a
+/// Retry decides again).
+pub(crate) fn chosen_for_take<R: Runtime>(app: &AppHandle<R>, dir: &Path) -> OwnKey {
+    // Set to stay on this computer: no provider either, only the engine here.
+    if super::stays_on_device(dir) {
+        return OwnKey::Off;
+    }
+    if !super::is_talk_take(dir) && !made_signed_out(dir) {
+        if let Some(clipy) = clipy_for_recordings(app) {
+            return clipy;
+        }
+    }
+    chosen(app)
+}
+
+fn made_signed_out(_dir: &Path) -> bool {
+    false
+}
+
+/// Whether a new take goes to Clipy or a provider rather than an engine on
+/// this computer: `talk` is true for a Show take. The Mac uses it to skip
+/// Apple Speech's live pass.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) fn take_transcribed_elsewhere<R: Runtime>(app: &AppHandle<R>, talk: bool) -> bool {
+    (!talk && clipy_for_recordings(app).is_some()) || provider_chosen(app)
+}
+
+/// Clipy for a recording, whatever "Transcribe with" says: the official app
+/// with someone signed in. `None` signed out and in Clipy Local.
+
+fn clipy_for_recordings<R: Runtime>(_app: &AppHandle<R>) -> Option<OwnKey> {
+    None
 }
 
 /// Whether a provider, or Clipy transcription, is chosen for recordings
@@ -111,6 +158,8 @@ pub(crate) fn is_clipy(recipient: &Recipient) -> bool {
 fn clipy_chosen<R: Runtime>(_app: &AppHandle<R>) -> bool {
     false
 }
+
+/// Clipy transcription with the signed-in token, or `SignedOut`.
 
 fn clipy_choice<R: Runtime>(_app: &AppHandle<R>) -> Option<OwnKey> {
     None
@@ -176,8 +225,12 @@ fn sending_message(recipient: &Recipient) -> String {
 }
 
 /// Clipy's upload limit is 100 MB, about 54 minutes of the WAV sent. Longer
-/// takes get a gap rather than a request Clipy would refuse.
+/// takes are sent in pieces (`clipy_pieces`).
 const CLIPY_MAX_MS: u64 = 50 * 60 * 1000;
+
+/// How much of a longer take each Clipy request carries: under the limit, so
+/// the quiet moment a piece is cut at always fits.
+const CLIPY_PIECE_MS: u64 = 45 * 60 * 1000;
 
 /// The gap for a take Clipy transcription was chosen for while signed out.
 const SIGNED_OUT_GAP: &str = "0 ms: Sign in to Clipy to use Clipy transcription. No transcript was made; the recorded audio is unchanged. Sign in, then Retry.";
@@ -268,13 +321,14 @@ pub(crate) fn transcribe<R: Runtime>(
     }
     let pcm_ms = pcm.len() as u64 * 1000 / u64::from(media::AUDIO_SAMPLE_RATE);
     let through_ms = if duration_ms > 0 { duration_ms } else { pcm_ms };
-    if is_clipy(&recipient) && pcm_ms > CLIPY_MAX_MS {
-        let gap = format!(
-            "0 ms: Recording is longer than {} minutes, so no transcript was requested from Clipy; the recorded audio is unchanged. To transcribe it, choose Speech model in Settings, Transcription, then Retry.",
-            CLIPY_MAX_MS / 60_000
-        );
-        return finish(transcript, &gap, through_ms);
-    }
+    // Clipy takes at most `CLIPY_MAX_MS` a request, so a longer take goes in
+    // pieces, cut at a quiet moment, and the transcripts are joined. Other
+    // providers take the whole take (they split it themselves where needed).
+    let pieces = if is_clipy(&recipient) {
+        clipy_pieces(&pcm, media::AUDIO_SAMPLE_RATE as usize)
+    } else {
+        vec![(0, pcm.len())]
+    };
 
     // Recorded before any audio leaves the computer.
     before_send(&recipient)?;
@@ -297,17 +351,45 @@ pub(crate) fn transcribe<R: Runtime>(
         // Clipy cloud is asked again after a dropped connection, a timeout
         // or a server error, before the take fails with Retry.
         let waits: &[Duration] = if is_clipy(&recipient) { &CLIPY_RETRY_WAITS } else { &[] };
-        let result = clipy_local_stt::transcribe_with_provider_retrying(&pcm, &config, &token, waits, |attempt, error| {
-            tracing::warn!(attempt, "cloud transcription failed, trying again: {error}");
-            let _ = status(
-                app,
-                dir,
-                "transcribing",
-                &format!("Clipy did not answer, trying again ({attempt} of {})", waits.len() + 1),
+        let mut done = Vec::with_capacity(pieces.len());
+        let mut failed = None;
+        for (index, &(start, end)) in pieces.iter().enumerate() {
+            if pieces.len() > 1 {
+                let _ = status(
+                    app,
+                    dir,
+                    "transcribing",
+                    &format!("{} (part {} of {})", sending_message(&recipient), index + 1, pieces.len()),
+                );
+            }
+            let piece = clipy_local_stt::transcribe_with_provider_retrying(
+                &pcm[start..end],
+                &config,
+                &token,
+                waits,
+                |attempt, error| {
+                    tracing::warn!(attempt, "cloud transcription failed, trying again: {error}");
+                    let _ = status(
+                        app,
+                        dir,
+                        "transcribing",
+                        &format!("Clipy did not answer, trying again ({attempt} of {})", waits.len() + 1),
+                    );
+                },
             );
-        });
+            match piece {
+                Ok(piece) => done.push((samples_ms(start, media::AUDIO_SAMPLE_RATE), piece)),
+                Err(error) => {
+                    failed = Some(error);
+                    break;
+                }
+            }
+        }
         finished.store(true, Ordering::SeqCst);
-        result
+        match failed {
+            Some(error) => Err(error),
+            None => Ok(join_pieces(done)),
+        }
     });
     drop(pcm);
 
@@ -343,9 +425,136 @@ pub(crate) fn transcribe<R: Runtime>(
     }
 }
 
+/// Where a take is cut for Clipy: pieces of at most `CLIPY_PIECE_MS`, each
+/// ending at the quietest tenth of a second in the 30 s before its limit, so
+/// a cut rarely splits a word. A take within `CLIPY_MAX_MS` is one piece.
+fn clipy_pieces(pcm: &[f32], rate: usize) -> Vec<(usize, usize)> {
+    let max = (CLIPY_MAX_MS as usize / 1000) * rate;
+    if pcm.len() <= max {
+        return vec![(0, pcm.len())];
+    }
+    let piece = (CLIPY_PIECE_MS as usize / 1000) * rate;
+    let search = 30 * rate;
+    let window = (rate / 10).max(1);
+    let mut pieces = Vec::new();
+    let mut start = 0;
+    while pcm.len() - start > piece {
+        let limit = start + piece;
+        let from = limit - search;
+        let mut cut = limit;
+        let mut quietest = f32::INFINITY;
+        let mut at = from;
+        while at + window <= limit {
+            let energy: f32 = pcm[at..at + window].iter().map(|x| x * x).sum();
+            if energy < quietest {
+                quietest = energy;
+                cut = at + window / 2;
+            }
+            at += window;
+        }
+        pieces.push((start, cut));
+        start = cut;
+    }
+    pieces.push((start, pcm.len()));
+    pieces
+}
+
+fn samples_ms(samples: usize, rate: u32) -> u64 {
+    samples as u64 * 1000 / u64::from(rate)
+}
+
+/// Joins the pieces' transcripts on the take's clock. The language is the
+/// one of the piece with the most words.
+fn join_pieces(pieces: Vec<(u64, clipy_local_stt::Transcript)>) -> clipy_local_stt::Transcript {
+    let mut joined = clipy_local_stt::Transcript {
+        segments: Vec::new(),
+        engine: String::new(),
+        language: None,
+        gaps: Vec::new(),
+    };
+    let mut most_words = 0;
+    for (offset, piece) in pieces {
+        let words: usize = piece.segments.iter().map(|s| s.text.split_whitespace().count()).sum();
+        if joined.engine.is_empty() {
+            joined.engine = piece.engine;
+        }
+        if piece.language.is_some() && (joined.language.is_none() || words > most_words) {
+            joined.language = piece.language;
+            most_words = words;
+        }
+        joined.segments.extend(piece.segments.into_iter().map(|mut s| {
+            s.start_ms += offset;
+            s.end_ms += offset;
+            s
+        }));
+        joined.gaps.extend(piece.gaps.into_iter().map(|mut g| {
+            g.start_ms += offset;
+            g.end_ms += offset;
+            g
+        }));
+    }
+    joined
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn long_takes_go_to_clipy_in_pieces_cut_at_a_quiet_moment() {
+        let rate = 100; // samples a second, so the test stays small
+        let ms = |samples: usize| samples as u64 * 1000 / rate as u64;
+        // Within the limit: one piece.
+        let short = vec![0.5f32; (CLIPY_MAX_MS as usize / 1000) * rate];
+        assert_eq!(clipy_pieces(&short, rate), vec![(0, short.len())]);
+        // Two hours of sound with one quiet moment 10 s before each limit.
+        let mut long = vec![0.5f32; 2 * 3600 * rate];
+        let piece = (CLIPY_PIECE_MS as usize / 1000) * rate;
+        for limit in [piece, 2 * piece] {
+            for x in &mut long[limit - 10 * rate..limit - 10 * rate + rate / 10] {
+                *x = 0.0;
+            }
+        }
+        let pieces = clipy_pieces(&long, rate);
+        assert_eq!(pieces.len(), 3);
+        assert_eq!(pieces[0].0, 0);
+        assert_eq!(pieces.last().unwrap().1, long.len());
+        for pair in pieces.windows(2) {
+            assert_eq!(pair[0].1, pair[1].0, "pieces meet");
+        }
+        for &(start, end) in &pieces {
+            assert!(ms(end - start) <= CLIPY_MAX_MS);
+        }
+        // The first cut is in the quiet tenth of a second.
+        let quiet = piece - 10 * rate;
+        assert!(pieces[0].1 >= quiet && pieces[0].1 <= quiet + rate / 10, "{pieces:?}");
+    }
+
+    #[test]
+    fn joined_pieces_keep_the_take_clock_and_the_main_language() {
+        let segment = |start_ms, text: &str| clipy_local_stt::Segment {
+            start_ms,
+            end_ms: start_ms + 1000,
+            text: text.into(),
+        };
+        let first = clipy_local_stt::Transcript {
+            segments: vec![segment(0, "namaste")],
+            engine: "clipy".into(),
+            language: Some("hi".into()),
+            gaps: vec![],
+        };
+        let second = clipy_local_stt::Transcript {
+            segments: vec![segment(500, "this part is mostly in English")],
+            engine: "clipy".into(),
+            language: Some("en".into()),
+            gaps: vec![clipy_local_stt::Gap { start_ms: 2000, end_ms: 3000, reason: "noise".into() }],
+        };
+        let joined = join_pieces(vec![(0, first), (60_000, second)]);
+        assert_eq!(joined.segments[1].start_ms, 60_500);
+        assert_eq!(joined.gaps[0].start_ms, 62_000);
+        assert_eq!(joined.language.as_deref(), Some("en"));
+        assert_eq!(joined.engine, "clipy");
+    }
 
     #[test]
     fn clipy_is_named_at_its_api_host() {

@@ -43,6 +43,7 @@ export const SETTINGS_HANDLERS = [
   "onWindowCapture",
   "onShowRecordingControls",
   "onHotkeyChange",
+  "onResetShortcuts",
   "onShowInDock",
   "onOpenLocalArec",
   "onScreenshotEditor",

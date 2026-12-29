@@ -1,5 +1,13 @@
 {
   "native": {
+    "startup": {
+      "dataFolderTitle": "Não foi possível abrir o Clipy",
+      "dataFolderBody": "O Windows não permitiu que o Clipy criasse a própria pasta:\n{path}\n\nPermita o Clipy no seu programa de segurança ou verifique quem pode gravar nessa pasta e abra o Clipy de novo."
+    },
+    "windowRefused": {
+      "title": "Não foi possível abrir uma janela do Clipy",
+      "body": "O Windows não conseguiu iniciar esta janela. Reinicie o Clipy para tentar de novo. Suas gravações estão seguras."
+    },
     "tray": {
       "openClipy": "Abrir o Clipy",
       "openRecordingsFolder": "Abrir pasta de gravações",
@@ -24,7 +32,10 @@
       "localProcessing": "Processando…",
       "localReady": "Pronto",
       "signedInAs": "Conectado como {email}",
-      "signOut": "Sair"
+      "signOut": "Sair",
+      "doTask": "Fazer uma tarefa (beta)…",
+      "clipboardHistory": "Histórico da área de transferência…",
+      "reportProblem": "Relatar um problema…"
     },
     "appMenu": {
       "checkForUpdates": "Procurar atualizações…",
@@ -65,25 +76,38 @@
       "clipboardCopiedOnly": "Copiado. O Clipy não conseguiu colar para você, então pressione {key}.",
       "linkCopied": "Link do vídeo pronto e copiado para a área de transferência.",
       "linkReady": "O link do seu vídeo está pronto.",
-      "talkTitle": "Fale com seu agente",
+      "talkTitle": "Clipy Talk e Clipy Show",
       "talkStartFailed": "O Clipy não conseguiu começar a gravar: {reason}",
       "talkStopFailed": "O Clipy não conseguiu terminar esta gravação. Ela fica em Gravações locais.",
-      "talkEndingSoon": "Ainda gravando. Esta gravação para sozinha em 30 segundos. Toque na sua tecla de fala para terminar agora.",
-      "dictateEndingSoon": "Ainda ouvindo. Este ditado para sozinho em 30 segundos. Toque na sua tecla de ditado para terminar agora.",
+      "talkEndingSoon": "Ainda gravando. Esta gravação para sozinha em 30 segundos. Toque na sua tecla do Clipy Show para terminar agora.",
+      "dictateEndingSoon": "Ainda ouvindo. Este ditado para sozinho em 30 segundos. Toque na sua tecla do Clipy Talk para terminar agora.",
       "talkNoWords": "Nenhuma fala foi ouvida, então nada foi colado. A gravação fica em Gravações locais.",
       "talkCopiedOnly": "Copiado. Pressione ⌘V para colar. Ative o Clipy em Ajustes do Sistema, Privacidade e Segurança, Acessibilidade para colar automaticamente.",
       "dictateNoWords": "Nenhuma fala foi ouvida, então nada foi colado.",
       "dictateStartFailed": "O Clipy não conseguiu começar o ditado: {reason}",
       "dictateFailed": "O Clipy não conseguiu transformar este ditado em texto, então nada foi colado.",
       "dictateInterrupted": "O ditado parou porque uma gravação começou. Nada foi colado.",
-      "dictateNeedsModelWindows": "O Ditado transforma suas palavras em texto neste PC. Baixe o modelo de transcrição em Configurações do Clipy, Transcrição e segure a tecla de novo.",
+      "dictateNeedsModelWindows": "O Clipy Talk transforma suas palavras em texto neste PC. Baixe o modelo de transcrição em Configurações do Clipy, Transcrição e segure a tecla de novo.",
       "talkCopiedOnlyWindows": "Copiado. Pressione Ctrl+V para colar.",
       "talkCopiedWhileRecording": "Copiado. Pressione Ctrl+V para colar. Suas palavras não aparecem na tela enquanto você grava e ficam guardadas no Clipy, em Transcribe.",
       "talkKeptWhileRecording": "Suas palavras não aparecem na tela enquanto você grava. Elas ficam guardadas no Clipy, em Transcribe.",
       "clipboardClosedWhileRecording": "O histórico da área de transferência fica fechado enquanto você grava, para que o que você copiou fique fora da gravação.",
-      "dictateNeedsModelLinux": "O Ditado transforma suas palavras em texto neste computador. Baixe um modelo de transcrição em Configurações do Clipy, Transcrição e segure a tecla de novo.",
+      "dictateNeedsModelLinux": "O Clipy Talk transforma suas palavras em texto neste computador. Baixe um modelo de transcrição em Configurações do Clipy, Transcrição e segure a tecla de novo.",
       "updateReady": "O Clipy {version} foi baixado. Ele é instalado quando você fecha o Clipy, ou escolha Reiniciar para concluir a atualização no menu do Clipy.",
-      "updateReadyRestart": "O Clipy {version} foi baixado. Para instalar, escolha Reiniciar para concluir a atualização no menu do Clipy."
+      "updateReadyRestart": "O Clipy {version} foi baixado. Para instalar, escolha Reiniciar para concluir a atualização no menu do Clipy.",
+      "doDone": "Sua tarefa está pronta. Veja o que o Clipy fez no cartão na sua tela.",
+      "doQuestion": "O Clipy tem uma pergunta sobre a sua tarefa. Ela está no cartão na sua tela.",
+      "doNotFinished": "Sua tarefa não foi concluída. O cartão na sua tela diz o motivo.",
+      "doCarriesOn": "O limite do {name} foi atingido. Continuando com {next}.",
+      "doTookOver": "O limite do {name} foi atingido, então {next} continuou.",
+      "doPointed": "“{word}” é {name}",
+      "doStartFailed": "O Clipy não conseguiu ouvir sua tarefa: {reason}",
+      "doEndingSoon": "Ainda ouvindo. Sua tarefa começa sozinha em 30 segundos. Toque na sua tecla do Do para começar agora.",
+      "doNoWords": "Nenhuma fala foi ouvida, então nada foi feito.",
+      "doFailed": "O Clipy não conseguiu transformar suas palavras em texto, então nada foi feito.",
+      "doInterrupted": "O Clipy parou de ouvir porque uma gravação começou. Nada foi feito.",
+      "doNeedsModel": "O Do transforma suas palavras em texto neste computador. Baixe um modelo de transcrição em Configurações do Clipy, Transcrição e segure a tecla de novo. Você também pode digitar uma tarefa pelo menu do Clipy.",
+      "practiceNotReady": "A transcrição ainda está sendo preparada. Tente de novo em instantes."
     },
     "windowTitles": {
       "whatsNew": "Novidades do Clipy",
@@ -95,7 +119,8 @@
       "notes": "Notas",
       "localRecording": "Gravação do Clipy",
       "localLibrary": "Biblioteca local do Clipy",
-      "dictation": "Ditado do Clipy"
+      "dictation": "Ditado do Clipy",
+      "do": "Clipy Do"
     },
     "localExport": {
       "saveVideoTitle": "Salvar vídeo",
@@ -112,11 +137,14 @@
       "dontAllow": "Não permitir"
     },
     "errors": {
+      "localVideoUnreadable": "O Clipy não conseguiu ler o arquivo de vídeo desta gravação, então ela não foi processada. Clique em Tentar de novo para tentar outra vez.",
       "recordingFileMissing": "O Clipy não encontrou o arquivo desta gravação. Ele pode ter sido movido ou excluído.",
       "revealRecordingFileFailed": "O Clipy não conseguiu mostrar o arquivo da gravação. Tente novamente.",
       "notSignedIn": "Você não entrou na sua conta",
       "offline": "Você está offline. Conecte-se à internet e tente de novo.",
       "offlineRecover": "Você está offline. Conecte-se à internet e tente Recuperar de novo.",
+      "networkBlocked": "Sua rede bloqueou a conexão segura do Clipy. Isso costuma acontecer em redes de trabalho ou VPNs que inspecionam o tráfego. Tente outra rede ou grave no navegador em clipy.online.",
+      "networkBlockedRecover": "Sua rede bloqueou a conexão segura do Clipy. Isso costuma acontecer em redes de trabalho ou VPNs que inspecionam o tráfego. A gravação está salva neste computador: tente Recuperar de novo em outra rede.",
       "micUnavailable": "Microfone indisponível. Desative o Microfone para gravar sem ele.",
       "noScreenFrames": "O Clipy não conseguiu capturar a sua tela, então a gravação foi interrompida e nada foi enviado. Abra Ajustes do Sistema > Privacidade e Segurança > Gravação de Tela, confirme que o Clipy está ativado, depois feche e abra o Clipy e tente de novo.",
       "noScreenFramesMacos12": "O Clipy interrompeu esta gravação e nada foi enviado. O app do Clipy para Mac grava a tela no macOS 13 (Ventura) ou mais recente. Para gravar a tela deste Mac, use a extensão do Clipy para o Chrome ou o gravador web em clipy.online.",
@@ -140,11 +168,11 @@
       "micStoppedWindows": "Nenhum som do microfone detectado. O microfone parou de enviar áudio. Verifique se ele está conectado ou escolha outra entrada.",
       "micStartFailedLinux": "O Clipy não conseguiu iniciar o seu microfone, então esta gravação não tem áudio do microfone. Verifique se há um microfone conectado e sem mudo nas configurações de som, ou escolha outro microfone.",
       "micSilentLinux": "Nenhum som do microfone detectado. Verifique se o microfone não está mudo nas configurações de som, ou escolha outra entrada.",
-      "talkKeyUnsupported": "Use uma tecla sozinha: Option, Option direito, Control, Fn, Shift direito ou F1 a F20. Letras seriam digitadas enquanto você segura, e Command impediria o Control de destacar.",
+      "talkKeyUnsupported": "Essa tecla não funciona sozinha. Pressione Fn, Option, Option direito, Control, Shift direito ou F1 a F20, ou uma combinação como Control+D. Em um notebook, segure Fn para pressionar F1 a F12.",
       "dictationMicUnavailable": "Não foi possível abrir o microfone. Confira o microfone escolhido nas configurações de gravação do Clipy e o acesso ao Microfone em Ajustes do Sistema, Privacidade e Segurança.",
       "talkKeyInUse": "Essa tecla já é usada pelo outro tipo de gravação (Option inclui o Option direito). Escolha outra tecla ou remova-a lá primeiro.",
       "dictationMicUnavailableWindows": "Não foi possível abrir o microfone. Confira o microfone escolhido nas configurações de gravação do Clipy e se o acesso ao microfone está ativado em Configurações do Windows, Privacidade e segurança, Microfone.",
-      "talkKeyUnsupportedWindows": "Use uma tecla sozinha: Ctrl, Ctrl direito, Shift direito ou F1 a F20. Letras seriam digitadas enquanto você segura, o Alt abre o menu do app quando você solta, e a tecla do Windows pertence a atalhos do Windows como Win+H.",
+      "talkKeyUnsupportedWindows": "Essa tecla não funciona sozinha. Pressione Ctrl, Ctrl direito, Shift direito ou F1 a F20, ou uma combinação como Ctrl+Alt+D. Alt sozinho abre o menu do app, e a tecla do Windows é do Windows.",
       "waylandNoPortalLinux": "O Clipy grava o Wayland pelo portal de compartilhamento de tela da área de trabalho, e esta sessão não tem nenhum. Instale o xdg-desktop-portal e o backend da sua área de trabalho (xdg-desktop-portal-gnome, -kde, -wlr ou -hyprland) e entre de novo, ou escolha uma sessão “X11” ou “Xorg” na tela de login.",
       "x11NoDisplayLinux": "O Clipy não conseguiu acessar a sua tela do X11, então não pode gravar a tela. Inicie o Clipy pela sua sessão da área de trabalho (DISPLAY precisa estar definido) e tente de novo.",
       "waylandPickWindowLinux": "No Wayland, as janelas são escolhidas na caixa de diálogo do sistema. Escolha “Escolher na caixa de diálogo do sistema” e depois selecione a janela lá.",
@@ -163,7 +191,7 @@
       "noGraphicalSessionLinux": "Nenhuma sessão gráfica encontrada (nem WAYLAND_DISPLAY nem DISPLAY está definido). Inicie o Clipy de dentro da sua sessão da área de trabalho.",
       "cameraPermissionLinux": "O Clipy não consegue abrir a câmera. Confirme que o seu usuário pode usar dispositivos de vídeo (na maioria dos sistemas, o grupo “video”) e tente de novo.",
       "cameraBusyLinux": "A câmera está sendo usada por outro app. Feche-a nesse app e tente de novo.",
-      "talkKeyUnsupportedLinux": "Use uma tecla sozinha: Ctrl, Ctrl direito, Shift direito ou F1 a F20. Letras seriam digitadas enquanto você segura, o Alt abre o menu do app quando você solta, e a tecla Super pertence aos atalhos da sua área de trabalho.",
+      "talkKeyUnsupportedLinux": "Essa tecla não funciona sozinha. Pressione Ctrl, Ctrl direito, Shift direito ou F1 a F20, ou uma combinação como Ctrl+Alt+D. Alt sozinho abre o menu do app, e a tecla Super é da sua área de trabalho.",
       "dictationMicUnavailableLinux": "Não foi possível abrir o microfone. Confira o microfone escolhido nas configurações de gravação do Clipy e se ele não está mudo nas configurações de som.",
       "localUploadBusyRecording": "Termine a gravação atual primeiro e depois envie esta.",
       "localUploadBusyUpload": "Outro envio ainda está em andamento. Tente de novo quando ele terminar.",
@@ -172,7 +200,49 @@
       "localUploadSignIn": "Entre no Clipy para enviar esta gravação.",
       "localUploadCancelled": "Envio cancelado.",
       "localUploadFailed": "O envio não terminou. Verifique sua conexão e tente de novo.",
-      "advancedDuringRecording": "Termine ou cancele a gravação primeiro. As configurações avançadas valem a partir da próxima gravação."
+      "advancedDuringRecording": "Termine ou cancele a gravação primeiro. As configurações avançadas valem a partir da próxima gravação.",
+      "doKeyInUse": "O Clipy Show, o Clipy Talk ou o Do já usa essa tecla. Escolha outra tecla ou remova-a lá primeiro.",
+      "doUnsupported": "O Do precisa de uma sessão X11 no Linux. No Wayland, os apps não conseguem ver o Esc fora da própria janela, então nada poderia parar uma tarefa.",
+      "doOff": "O Do está desativado. Ative-o em Configurações do Clipy, Do.",
+      "doRunning": "O Clipy já está fazendo uma tarefa. Pressione Esc duas vezes para pará-la primeiro.",
+      "doRecording": "O Clipy está gravando. Termine a gravação primeiro e peça de novo.",
+      "doNeedsAccessibility": "O Do precisa de acesso de Acessibilidade. Ative o Clipy em Ajustes do Sistema, Privacidade e Segurança, Acessibilidade.",
+      "doNoDriver": "O Do precisa do app auxiliar. Instale-o em Configurações do Clipy, Do.",
+      "doNoProvider": "Escolha um provedor de modelo em Configurações do Clipy, Do.",
+      "doNoLocalModel": "Digite o nome de um modelo deste computador em Configurações do Clipy, Do.",
+      "doCloudModel": "Esse é um modelo na nuvem: ele não roda neste computador. Escolha um modelo que você baixou.",
+      "doNotAgreed": "O Clipy pergunta antes de uma tarefa enviar algo a um modelo. Leia e aceite em Configurações do Clipy, Do.",
+      "doLimit": "O limite do {name} foi atingido.",
+      "doChooseBackup": "Você pode escolher uma reserva em Configurações do Clipy, Do.",
+      "doBackupNotReady": "Sua reserva ainda não está pronta. Veja em Configurações do Clipy, Do.",
+      "doNoStopKey": "O Clipy não conseguiu monitorar a tecla Esc, então a tarefa não começou. Feche outros apps que controlam o teclado e tente de novo.",
+      "doInstalling": "O app auxiliar já está sendo instalado.",
+      "doInstallFailed": "O app auxiliar não foi instalado: {reason}",
+      "doNotYourClick": "Clique em Permitir (Allow) com o seu próprio mouse. Cliques enviados por outros apps não contam.",
+      "doNoRecording": "Esta tarefa não tem gravação na sua biblioteca.",
+      "talkComboInUse": "O Clipy já usa essa combinação. Escolha outra ou remova-a lá primeiro.",
+      "talkComboTypes": "Shift com uma letra ou um número digita. Adicione Control, Option, Command ou Alt, ou use Shift com F1 a F20.",
+      "talkComboPoints": "Segurar Control aponta para as coisas enquanto você mostra. Para o Clipy Show, escolha uma combinação sem Control.",
+      "talkComboTaken": "Outro app já usa essa combinação. Escolha outra.",
+      "shortcutsBusy": "Termine de falar e depois restaure os atalhos.",
+      "doControlModelUnsupported": "O modelo que escolhe controles não funciona neste computador.",
+      "doControlModelFailed": "O modelo não foi baixado: {reason}",
+      "doControlModelRoom": "Não há espaço livre suficiente para o modelo. Libere mais {gigabytes} GB.",
+      "doSavedMode": "As tarefas salvas são executadas em Background ou Drive. Escolha um em Configurações do Clipy, Do.",
+      "doSavedText": "Preencha todos os textos primeiro.",
+      "doSavedName": "Dê à tarefa um nome com letras ou números.",
+      "doSavedNameTaken": "Outra tarefa salva já tem esse nome. Escolha outro.",
+      "doSavedSecret": "Isso parece uma senha, um código ou uma chave. O Clipy não guarda isso. Deixe que ele pergunte toda vez.",
+      "doSavedGone": "Essa tarefa não existe mais.",
+      "doSavedFailed": "A tarefa não foi salva: {reason}",
+      "guideNoLink": "Esse não é o link de um tutorial que o Clipy consegue ler. Cole o link de um vídeo.",
+      "guideHelper": "Não foi possível baixar o yt-dlp, que lê as legendas. Verifique sua conexão e tente de novo.",
+      "guideOffline": "Não foi possível ler o tutorial. Verifique sua conexão e tente de novo.",
+      "guideSignIn": "O YouTube não está compartilhando as legendas com este computador agora. Espere alguns minutos e tente de novo.",
+      "guideNotShared": "O YouTube não liberou esse vídeo. Verifique se o link está certo e se o vídeo é público.",
+      "guideNoCaptions": "Este vídeo não tem legendas, então não há texto para montar os passos. Tente outro tutorial.",
+      "guideNotOpen": "Essa gravação não existe mais, ou você não pode abri-la com esta conta.",
+      "guideNoWords": "Nada é dito nem clicado nessa gravação, então não há passos para mostrar."
     },
     "sources": {
       "chooseInSystemDialogLinux": "Escolher na caixa de diálogo do sistema"
@@ -188,6 +258,46 @@
       "meetingProcessing": "As notas da reunião ainda estão sendo escritas. Tente de novo quando estiverem prontas.",
       "modelDownload": "Um modelo de transcrição ainda está sendo baixado. Tente de novo quando terminar.",
       "noneStaged": "Ainda não há nenhuma atualização pronta para instalar."
+    },
+    "freshReset": {
+      "busy": {
+        "recording": "Há uma gravação em andamento. Pare-a antes de começar do zero.",
+        "upload": "Um envio ainda está terminando. Tente de novo em instantes.",
+        "talkTake": "O Clipy Talk ou o Clipy Show está em andamento. Termine antes de começar do zero.",
+        "processing": "O Clipy ainda está processando uma gravação. Tente de novo em instantes.",
+        "modelDownload": "Um modelo de fala está sendo baixado. Espere terminar ou cancele o download primeiro."
+      },
+      "failed": "O Clipy não conseguiu redefinir tudo ({parts}). Tente de novo.",
+      "parts": {
+        "signOut": "saída da conta",
+        "clipboardHistory": "histórico da área de transferência",
+        "dictationHistory": "histórico de ditados",
+        "tips": "dicas",
+        "savedFiles": "arquivos salvos",
+        "settings": "configurações"
+      }
+    },
+    "tips": {
+      "previewDuringRecording": "Termine a gravação primeiro."
+    },
+    "doTeach": {
+      "saved": "Quando você disser “{said}”, o Clipy vai entender “{means}”. Diga “forget that” para desfazer.",
+      "savedNote": "O Clipy vai considerar isto em todas as tarefas: “{means}”. Diga “forget that” para desfazer.",
+      "forgot": "Esquecido: “{what}”.",
+      "nothing": "Nada foi salvo ainda. Tente “Remember, my mail means Gmail.”",
+      "listed": "O que você ensinou ao Clipy está em Configurações do Clipy, Do. Você pode remover por lá.",
+      "empty": "Diga ou digite o que significa, por exemplo “Remember, my mail means Gmail.”",
+      "secret": "Isso parece uma senha, um código ou um número de cartão. Guarde em um gerenciador de senhas.",
+      "stop": "Essas palavras sempre param uma tarefa, então não podem significar outra coisa.",
+      "full": "Não há mais espaço. Remova algo em Configurações do Clipy, Do."
+    },
+    "guide": {
+      "name": "Guia ao vivo",
+      "title": "Guia: {title}",
+      "untitled": "Sem título",
+      "reading": "Lendo o tutorial",
+      "gettingHelper": "Baixando o yt-dlp, que lê as legendas",
+      "making": "Montando os passos"
     }
   },
   "app": {
@@ -204,6 +314,22 @@
       "body": "O Clipy {version} já saiu. Estamos baixando agora para você começar na versão mais nova.",
       "installing": "Instalando. O Clipy vai abrir de novo em instantes.",
       "percent": "{percent}%"
+    }
+  },
+  "upgradeOffer": {
+    "standard": {
+      "title": "Fazer upgrade para o Clipy Pro",
+      "text": "{monthly} por mês ou {yearly} por ano.",
+      "firstYear": "{monthly} por mês ou {price} no primeiro ano.",
+      "cta": "Fazer upgrade"
+    },
+    "sale": {
+      "title": "{sale}: Pro por {price}",
+      "text": "No primeiro ano; depois, {listPrice} por ano."
+    },
+    "assigned": {
+      "text": "Aplicado automaticamente no checkout. Nenhum código para digitar.",
+      "cta": "Usar minha oferta"
     }
   },
   "local": {
@@ -259,7 +385,10 @@
       "video": "Vídeo e áudio",
       "preferences": "Preferências",
       "shortcuts": "Atalhos",
-      "advanced": "Avançado"
+      "advanced": "Avançado",
+      "show": "Mostrar e contar",
+      "clipboard": "Área de transferência",
+      "report": "Relatar um problema"
     },
     "clipboardSubtitle": {
       "off": "Cole qualquer coisa que você copiou antes. Fica neste {device}.",
@@ -269,7 +398,7 @@
     },
     "reduceNoise": {
       "title": "Reduzir ruído de fundo",
-      "subtitle": "Diminui ruídos constantes do ambiente, como ventilador ou ar-condicionado. Desativado até você ativar.",
+      "subtitle": "Diminui ruídos constantes do ambiente, como ventilador ou ar-condicionado.",
       "needsMic": "Disponível quando o microfone está ligado"
     },
     "cameraEffects": {
@@ -347,11 +476,13 @@
     },
     "recordingControls": {
       "title": "Controles de gravação",
-      "subtitle": "O dock flutuante ao lado da sua captura. Desativado, grava sem aparecer; pare pelo atalho ou por aqui."
+      "subtitle": "O dock flutuante ao lado da sua captura.",
+      "more": "Quando está desativado, o Clipy grava sem mostrá-lo. Pare pelo atalho ou por aqui."
     },
     "annotate": {
       "title": "Anotar antes de copiar",
-      "subtitle": "Abre cada captura de tela no editor para adicionar setas, caixas, texto ou uma tarja. Desativado: a captura é copiada na hora."
+      "subtitle": "Abre cada captura de tela no editor primeiro.",
+      "more": "Adicione setas, caixas, texto ou uma tarja por lá. Quando está desativado, a captura é copiada na hora."
     },
     "clipboardHistory": "Histórico da área de transferência",
     "clipboardClash": "{app} também abre com {hotkey}, então pode receber a tecla no lugar do Clipy. Desinstale o {app} ou escolha outra tecla para Área de transferência em Atalhos.",
@@ -368,7 +499,8 @@
     },
     "openArec": {
       "title": "Abrir o AREC quando estiver pronto",
-      "subtitle": "As gravações locais abrem no visualizador assim que terminam. Desativado: nenhuma janela, mas o caminho do AREC é copiado de qualquer forma, pronto para colar no seu agente."
+      "subtitle": "As gravações locais abrem no visualizador assim que terminam.",
+      "more": "Quando está desativado, nenhuma janela abre. O caminho do AREC é copiado de qualquer forma, pronto para colar no seu agente."
     },
     "links": {
       "recordings": "Suas gravações",
@@ -407,19 +539,170 @@
       },
       "overlay": {
         "title": "Mostrar um painel de depuração nas gravações",
-        "subtitle": "Um pequeno painel no canto superior do que você grava mostra dados ao vivo da gravação, como taxa de quadros, áudio, envio e memória, e é gravado junto com ela."
+        "subtitle": "Um pequeno painel com dados ao vivo, gravado junto com a sua tela.",
+        "more": "Fica no canto superior do que você grava e mostra taxa de quadros, áudio, envio e memória."
       },
       "footer": {
         "mac": "Uma gravação de uma única janela nunca os mostra. Grave a tela ou uma área.",
         "other": "Gravações feitas com estas opções indicam que as janelas do Clipy estão na imagem."
       }
+    },
+    "clipboardTab": {
+      "title": "Copie agora, cole quando quiser",
+      "body": "O Clipy lembra os textos e as imagens que você copia. Abra a lista em qualquer app e escolha um item para colar.",
+      "open": "Abrir histórico da área de transferência",
+      "shortcut": "Atalho",
+      "shortcutHint": "Abre seu histórico da área de transferência em qualquer app.",
+      "change": "Alterar",
+      "set": "Definir um atalho",
+      "sample": {
+        "text": "Obrigado pela conversa de hoje. Aqui está o que combinamos."
+      },
+      "tricks": {
+        "title": "Bom saber",
+        "search": {
+          "title": "Digite para buscar",
+          "body": "Abra a lista e comece a digitar para achar algo que você copiou dias atrás."
+        },
+        "star": {
+          "title": "Marque com estrela o que você reutiliza",
+          "body": "Os favoritos ficam no topo e nunca são apagados sozinhos."
+        },
+        "images": {
+          "title": "Imagens e ditados também",
+          "body": "Capturas de tela, imagens copiadas e as palavras que você dita ficam na lista."
+        },
+        "private": {
+          "title": "Fica com você",
+          "body": "Seu histórico fica só neste {device}. Senhas copiadas de um gerenciador de senhas ficam de fora."
+        }
+      }
+    },
+    "showTab": {
+      "intro": "Algumas coisas são mais fáceis de mostrar do que de digitar. Segure uma tecla, fale e aponte na tela. Seu agente de IA recebe suas palavras e uma gravação do que você mostrou.",
+      "lesson": "Como funciona o Clipy Show",
+      "step": "Etapa {number}: {title}",
+      "pause": "Pausar",
+      "play": "Reproduzir",
+      "sayings": {
+        "title": "O que dizer enquanto mostra",
+        "design": {
+          "who": "Para mudar um design",
+          "words": "“Deixe este botão igual àquele ali.”"
+        },
+        "bug": {
+          "who": "Para relatar um problema",
+          "words": "“Quando clico aqui, o total vai para zero. Descubra por quê.”"
+        },
+        "support": {
+          "who": "Para responder a um cliente",
+          "words": "“Ele travou nesta tela. Escreva uma resposta explicando o passo a passo.”"
+        },
+        "report": {
+          "who": "Para entender um relatório",
+          "words": "“Este número caiu na semana passada. O que mudou?”"
+        }
+      },
+      "keys": "Suas teclas",
+      "noKey": "Não definida",
+      "showHint": "Suas palavras e uma gravação da tela, para um agente de IA.",
+      "dictateHint": "Só suas palavras, digitadas onde está o cursor.",
+      "changeKeys": "Quer outras teclas?",
+      "changeKeysHint": "Escolha uma tecla fácil de segurar enquanto você fala.",
+      "openShortcuts": "Abrir Atalhos",
+      "unsupported": "O Clipy Show precisa de uma sessão X11. Escolha uma ao entrar no computador e abra o Clipy de novo."
+    },
+    "report": {
+      "intro": "Conte à equipe do Clipy o que deu errado. O relato fica neste {device} até você clicar em Enviar.",
+      "introLocal": "Nada é enviado daqui. Copie o relato ou abra uma issue no GitHub.",
+      "message": {
+        "label": "O que aconteceu?",
+        "placeholder": "O que você fez, o que esperava e o que aconteceu no lugar."
+      },
+      "email": {
+        "label": "Seu e-mail (opcional)",
+        "hint": "Só para podermos responder a você."
+      },
+      "items": {
+        "title": "O que enviamos",
+        "titleLocal": "O que o relato contém",
+        "intro": "O que você escreveu acima e cada item abaixo que estiver ativado. Nada mais. Gravações, sua tela, ditado e tarefas do Do nunca fazem parte do relato.",
+        "account": "Sua conta do Clipy",
+        "app": "Versão do app",
+        "system": "Seu sistema",
+        "unknown": "Não foi possível ler"
+      },
+      "log": {
+        "title": "Registro recente do app",
+        "subtitle": "O que o app fez desde que foi aberto, com horários em UTC. É o que mais ajuda a encontrar a causa. Nomes, caminhos de arquivos, links e tudo o que o app não reconhece aparecem como [hidden]. Leia e depois ative.",
+        "empty": "O registro ainda está vazio.",
+        "refresh": "Ler o registro de novo"
+      },
+      "exact": "Ver o relato exato",
+      "send": "Enviar relato",
+      "sending": "Enviando…",
+      "copy": "Copiar relato",
+      "copied": "Copiado",
+      "openIssue": "Abrir uma issue pública",
+      "publicNote": "As issues no GitHub são públicas: qualquer pessoa pode ler. Só a versão do app e o seu sistema são preenchidos para você.",
+      "errors": {
+        "email": "Esse endereço de e-mail não parece certo. Corrija ou deixe em branco.",
+        "sign_in": "Não foi enviado: sua sessão terminou. Entre de novo, ou desative Sua conta do Clipy acima e envie sem ela.",
+        "busy": "Não foi enviado: houve relatos demais na última hora. Seu texto continua aqui. Tente mais tarde.",
+        "offline": "Não foi enviado: não foi possível conectar ao Clipy. Seu texto continua aqui. Tente quando estiver online, ou copie e escreva para {support}.",
+        "unconfirmed": "Não conseguimos confirmar que chegou. Seu texto continua aqui. Tente de novo, ou copie e escreva para {support}.",
+        "failed": "Não foi enviado. Seu texto continua aqui. Tente de novo, ou copie e escreva para {support}."
+      },
+      "sent": {
+        "title": "Enviado. Obrigado.",
+        "confirmed": "Enviamos uma confirmação para {email} e vamos responder nessa mesma conversa de e-mail.",
+        "typed": "Vamos escrever para {email} se precisarmos saber mais.",
+        "noAnswer": "Você não deixou um e-mail, então não podemos responder.",
+        "again": "Enviar outro relato"
+      }
+    },
+    "do": {
+      "controlModel": {
+        "title": "Modelo Gemma para o Do (opcional)",
+        "choice": "Você escolhe: o Do funciona sem ele. Nada é baixado nem usado até você clicar em Baixar, e você pode desativar ou remover quando quiser.",
+        "what": "Quando você pede um único clique e suas palavras quase dizem o nome de um botão ou link, um modelo pequeno neste Mac escolhe qual deles é. É mais rápido do que perguntar ao modelo acima, que continua decidindo quando este não tem certeza. O Clipy pergunta antes de qualquer ação arriscada, como antes.",
+        "facts": "O download tem {size} GB e vem do Hugging Face. O modelo fica neste Mac e funciona sem internet, e nada do que ele lê é enviado para lugar nenhum. Ele entende melhor o inglês e usa cerca de 3 GB de memória enquanto você usa este recurso. A primeira inicialização leva cerca de meio minuto.",
+        "licence": "Gemma 4 E2B Skyfall, de Kamil Pyć, feito a partir do Gemma 4 do Google. Licença Apache 2.0.",
+        "about": "Sobre o modelo e a licença",
+        "needs": "Este Mac não consegue executá-lo. Ele precisa do macOS 27 ou mais recente e de 16 GB de memória.",
+        "download": "Baixar ({size} GB)",
+        "goOn": "Continuar o download",
+        "starting": "Iniciando…",
+        "downloading": "Baixando… {percent}%",
+        "stop": "Parar",
+        "ready": "Baixado.",
+        "remove": "Remover",
+        "removing": "Removendo…"
+      },
+      "saved": {
+        "title": "Tarefas salvas",
+        "hint": "O Clipy repete estas tarefas passo a passo, sem IA. Diga ou digite o nome, ou clique em Executar. Elas ficam neste computador.",
+        "last": "Última tarefa",
+        "saveLast": "Salvar para repetir",
+        "steps": "{count, plural, one {# etapa.} other {# etapas.}}",
+        "asks": "Pergunta por: {fields}",
+        "run": "Executar",
+        "runNamed": "Executar {name}",
+        "rename": "Renomear",
+        "delete": "Excluir",
+        "name": "Nome",
+        "save": "Salvar",
+        "cancel": "Cancelar"
+      },
+      "data": {
+        "guide": "Quando você inicia um guia a partir de uma gravação ou de um tutorial, o título e o texto dele também vão junto. O Clipy avisa antes de cada um."
+      }
     }
   },
   "ui": {
-    "on": "Ligado",
-    "off": "Desligado",
     "back": "Voltar",
-    "more": "Mais"
+    "more": "Mais",
+    "moreInfo": "Mais informações"
   },
   "camera": {
     "touchUp": {
@@ -510,7 +793,16 @@
     "clearLabel": "Limpar atalho",
     "clear": "Limpar",
     "startStop": "Iniciar / parar",
-    "worksAnywhere": "Funciona em qualquer lugar"
+    "worksAnywhere": "Funciona em qualquer lugar",
+    "needsModifier": "Adicione Command, Control ou Option a essa tecla.",
+    "needsModifierPc": "Adicione Ctrl ou Alt a essa tecla.",
+    "reset": {
+      "action": "Restaurar padrões",
+      "hint": "Deixa todos os atalhos como vieram no Clipy.",
+      "ask": "Isso substitui os atalhos que você escolheu. Continuar?",
+      "confirm": "Restaurar",
+      "cancel": "Cancelar"
+    }
   },
   "effects": {
     "title": "Efeitos",
@@ -560,7 +852,8 @@
   },
   "recovery": {
     "failed": "Não foi possível recuperar esta gravação: {error}",
-    "offline": "Você está offline. Conecte-se à internet e tente Recuperar de novo."
+    "offline": "Você está offline. Conecte-se à internet e tente Recuperar de novo.",
+    "networkBlocked": "Sua rede bloqueou a conexão segura do Clipy. Isso costuma acontecer em redes de trabalho ou VPNs que inspecionam o tráfego. A gravação está salva neste computador: tente Recuperar de novo em outra rede."
   },
   "home": {
     "localStage": {
@@ -654,6 +947,7 @@
       "settingsUnavailable": "Configurações da câmera indisponíveis: {error}",
       "permissionList": "É preciso permissão de câmera para usar a bolha da câmera. Ative o acesso à Câmera para o Clipy nos Ajustes do Sistema.",
       "listFailed": "Não foi possível listar as câmeras: {error}",
+      "off": "Câmera desligada",
       "systemDefault": "Câmera padrão do sistema",
       "choose": "Escolha uma câmera",
       "turnOff": "Desligar câmera",
@@ -739,6 +1033,16 @@
       "whatLocal": "O que o Local AI faz",
       "preferences": "Preferências de gravação"
     },
+    "localInfo": {
+      "title": "Local AI",
+      "stays": "O vídeo e as capturas de tela ficam neste {device}.",
+      "sent": "Enquanto você está conectado, o áudio vai para o Clipy para ser transcrito, e suas palavras e cliques ajudam a escolher os momentos-chave.",
+      "nothingSent": "Nada é enviado ao Clipy.",
+      "agent": "Quando fica pronto, o caminho é copiado. Cole no seu agente de IA para mostrar o que você gravou.",
+      "share": "Quer um link para enviar a alguém? Escolha Nuvem ou envie a gravação depois.",
+      "knowMore": "Saiba mais",
+      "close": "Fechar"
+    },
     "whatToRecord": "O que gravar",
     "hoverWindow": "Passe o mouse sobre uma janela para selecioná-la…",
     "loadingSources": "Carregando origens…",
@@ -807,6 +1111,14 @@
           "cta": "Garantir vitalício"
         }
       }
+    },
+    "showIntro": {
+      "title": "Mostre ao seu agente de IA o que você quer dizer",
+      "hold": "Segure {key} em qualquer app, fale e solte.",
+      "noKey": "Escolha uma tecla, segure e fale.",
+      "seeHow": "Ver como",
+      "pickKey": "Escolher tecla",
+      "notNow": "Agora não"
     }
   },
   "notes": {
@@ -893,6 +1205,27 @@
     "clearAnnotations": "Limpar anotações",
     "clear": "Limpar",
     "done": "Concluído"
+  },
+  "signInHelp": {
+    "trouble": "Problemas para entrar?",
+    "body": "O Clipy não abriu? Na página \"Você entrou\" do navegador, clique em Copiar link de login e cole aqui.",
+    "label": "Link de login",
+    "placeholder": "clipy://auth?code=…",
+    "submit": "Entrar",
+    "signingIn": "Entrando…",
+    "paste": "Colar",
+    "errors": {
+      "notASignInLink": "Esse não é um link de login do Clipy. Copie-o da página \"Você entrou\" no navegador.",
+      "staleLink": "Esse link é de uma tentativa anterior. Copie o link da aba mais recente do navegador.",
+      "emptyClipboard": "Sua área de transferência ainda não tem um link de login. Copie-o do navegador primeiro.",
+      "failed": "O Clipy não conseguiu concluir o login. Abra o navegador de novo e tente mais uma vez."
+    },
+    "failedReasons": {
+      "certificate": "O Clipy não conseguiu se conectar com segurança ao clipy.online. Um programa de segurança ou a rede do trabalho pode estar verificando as conexões seguras. Tente outra rede ou peça à equipe de TI para liberar o clipy.online.",
+      "unreachable": "O Clipy não conseguiu acessar o clipy.online. Verifique a internet, a VPN ou o firewall e clique de novo em Abrir o Clipy no navegador.",
+      "refused": "Esse login expirou antes de terminar. Clique em Entrar com o Google para começar de novo.",
+      "staleLink": "Esse link é de uma tentativa anterior. Clique em Entrar com o Google para começar de novo."
+    }
   },
   "webcam": {
     "effectUnavailable": "O efeito de fundo da câmera não está disponível. Escolha Original para continuar.",
@@ -1110,8 +1443,7 @@
     "steps": {
       "welcome": "Boas-vindas",
       "signin": "Entrar",
-      "screen": "Gravação de tela",
-      "accessibility": "Acessibilidade",
+      "permissions": "Permissões",
       "media": "Câmera e microfone",
       "menuBar": "Barra de menus",
       "systemTray": "Bandeja do sistema",
@@ -1138,7 +1470,7 @@
       "eyebrow": "Boas-vindas ao Clipy",
       "title": "Grave uma vez. Todo mundo consegue acompanhar, até seus agentes.",
       "start": "Começar",
-      "body": "Grave sua tela, câmera e voz, receba um link assim que parar e entregue a gravação ao Claude Code ou ao Codex como contexto legível. Vamos configurar tudo.",
+      "body": "Segure uma tecla, fale e aponte para a tela: seu agente de IA recebe o que você disse e o que mostrou. Grave vídeos para outras pessoas também, com um link assim que parar. Vamos configurar tudo.",
       "bodyLocal": "Grave sua tela, câmera e voz. O vídeo fica neste {device}, e o Clipy gera uma transcrição e um AREC que agentes de IA como Claude Code, Codex ou Cursor podem ler. Vamos configurar o aplicativo."
     },
     "signIn": {
@@ -1149,21 +1481,35 @@
       "signedInAs": "Conectado como <b>{email}</b>.",
       "signedIn": "Você está conectado.",
       "waiting": "Termine de entrar no navegador. Esta janela avança sozinha.",
-      "body": "Suas gravações, links e transcrições ficam na sua conta do Clipy. Vamos abrir o navegador para você entrar com o Google e depois trazer você direto de volta."
+      "body": "Suas gravações, links e transcrições ficam na sua conta do Clipy. Vamos abrir o navegador para você entrar com o Google e depois trazer você direto de volta.",
+      "withoutAccount": "Usar sem conta",
+      "withoutAccountHint": "Grave e transcreva neste {device}. Entre quando quiser para ter links de compartilhamento."
     },
-    "screen": {
-      "title": "Deixe o Clipy ver sua tela",
-      "body": "O macOS pede isso uma vez. Ative o Clipy em Gravação de Tela e Áudio do Sistema. O Clipy só captura enquanto você grava.",
-      "pane": "Gravação de Tela e Áudio do Sistema",
-      "allow": "Permitir gravação de tela",
-      "granted": "Gravação de tela ativada"
+    "permissions": {
+      "title": "Deixe o Clipy trabalhar com o seu Mac",
+      "body": "Permita os dois em {settings}. O Clipy só captura a tela enquanto você grava.",
+      "clicksDetail": "Marca seus cliques e permite que o Clipy cole por você.",
+      "screenDetail": "Permite que o Clipy veja sua tela enquanto você grava.",
+      "allow": "Permitir",
+      "done": "Pronto",
+      "inSettings": "Conclua em {settings}",
+      "showAgain": "Mostrar de novo"
     },
-    "accessibility": {
-      "title": "Mostre onde você clica",
-      "body": "A Acessibilidade permite que o Clipy marque seus cliques e o ponteiro na gravação, para que espectadores e agentes acompanhem cada passo. Ative o Clipy em Acessibilidade.",
-      "pane": "Acessibilidade",
-      "allow": "Permitir acessibilidade",
-      "granted": "Acessibilidade ativada"
+    "guide": {
+      "drag": "Arraste <b>{app}</b> para a lista acima para permitir <b>{permission}</b>",
+      "listed": "Já está na lista? É só ativar.",
+      "switch": "Ative <b>{app}</b> na lista acima para permitir <b>{permission}</b>",
+      "windowsCamera": "Ative o acesso à câmera acima e, mais abaixo, <b>Permitir que aplicativos da área de trabalho acessem a câmera</b>",
+      "windowsMicrophone": "Ative o acesso ao microfone acima e, mais abaixo, <b>Permitir que aplicativos da área de trabalho acessem o microfone</b>",
+      "back": "Voltar à configuração"
+    },
+    "practice": {
+      "skip": "Pular",
+      "working": "Transformando o que você disse em texto…",
+      "workingShort": "Processando…",
+      "noWords": "O Clipy não ouviu nenhuma palavra. Verifique o microfone, segure <key></key> e tente de novo.",
+      "tooShort": "Continue segurando <key></key> enquanto fala e depois solte.",
+      "failed": "Não funcionou: {reason}"
     },
     "permission": {
       "opening": "Abrindo…",
@@ -1231,19 +1577,13 @@
       "screenUnconfirmed": "O macOS ainda não confirmou o acesso à tela. Se verificar de novo não ajudar, reinicie o Clipy; a configuração volta em seguida.",
       "windowsUnread": "O Clipy não conseguiu ler as configurações de privacidade do Windows. Verifique de novo ou reinicie o Clipy se isso continuar.",
       "loginItem": "Abrir o Clipy quando eu iniciar a sessão",
-      "approve": "(aprove em {settings})"
+      "approve": "(aprove em {settings})",
+      "readyShow": "Experimente o Clipy Show primeiro: abra seu agente de IA, segure <key></key>, diga o que quer e solte. Para fazer um vídeo, abra o gravador."
     },
     "visuals": {
       "linkCopied": "Link copiado",
       "arecSaved": "AREC salvo",
       "agentRead": "Seu agente leu",
-      "settings": {
-        "general": "Geral",
-        "appearance": "Aparência",
-        "privacy": "Privacidade e Segurança",
-        "desktopDock": "Mesa e Dock",
-        "displays": "Telas"
-      },
       "menu": {
         "file": "Arquivo",
         "edit": "Editar",
@@ -1255,6 +1595,32 @@
       "trayTime": "9:41",
       "trayDay": "terça-feira",
       "startRecording": "Iniciar gravação"
+    },
+    "show": {
+      "title": "Mostre ao seu agente de IA o que você quer dizer",
+      "body": "Segure <key></key> no Claude, ChatGPT, Cursor ou qualquer app, fale e solte. O Clipy cola suas palavras com uma gravação da sua tela, para seu agente ver o que você vê.",
+      "point": "Segure <point></point> enquanto fala para apontar coisas na tela.",
+      "turnOn": "Ativar o Clipy Show",
+      "unsupported": "O Clipy Show funciona em uma sessão X11. Entre em uma para falar assim com seu agente de IA.",
+      "try": "<b>Experimente agora:</b> segure <key></key> e continue segurando.",
+      "say": "Diga <b>“Deixe este botão azul”</b> e solte.",
+      "done": "É isso. Faça o mesmo no seu agente de IA: ele recebe suas palavras e uma gravação da sua tela.",
+      "donePointed": "É isso. Faça o mesmo no seu agente de IA: ele recebe suas palavras, uma gravação da sua tela e o que você apontou.",
+      "notKept": "Este teste não fica na sua biblioteca.",
+      "sceneButton": "Criar conta",
+      "sceneAgent": "Seu agente de IA",
+      "sceneReply": "Pronto, agora está azul."
+    },
+    "dictation": {
+      "eyebrow": "Opcional",
+      "title": "Fale em vez de digitar",
+      "hold": "Segure <key></key> onde quer que você digite, fale e solte. O Clipy digita o que você disse. Experimente agora.",
+      "say": "Diga algo, como <b>“Até amanhã às quatro”</b>, e solte.",
+      "done": "É isso. Funciona em qualquer lugar onde você digita.",
+      "sceneMessage": "Nova mensagem",
+      "keyOff": "Escolha uma tecla do Clipy Talk em Configurações, Atalhos, e fale em vez de digitar em qualquer lugar.",
+      "learnBody": "Se o Clipy entender errado um nome, corrija ali mesmo e depois envie ou clique em outro lugar. O Clipy adiciona a palavra ao seu dicionário e mostra um aviso com Desfazer, para acertar a grafia da próxima vez.",
+      "learnHint": "Usa a Acessibilidade. Campos de senha nunca são lidos, e só as palavras que você corrigiu ficam guardadas, no seu dicionário, que é salvo na sua conta do Clipy quando você está conectado."
     }
   },
   "clipboard": {
@@ -1427,6 +1793,17 @@
       "saving": "Salvando…",
       "savePdf": "Salvar como PDF…",
       "disclosure": "Envia a transcrição, as legendas dos momentos principais e os rótulos dos elementos clicados ao Clipy para escrever o documento. O vídeo e as capturas de tela ficam neste {device}, e o documento é salvo junto da gravação."
+    },
+    "retention": {
+      "label": "Manter gravações por",
+      "confirm": "{count, plural, one {# gravação tem} other {# gravações têm}} mais de {days} dias e vão para o Lixo agora. As marcadas com estrela ficam.",
+      "confirmWindows": "{count, plural, one {# gravação tem} other {# gravações têm}} mais de {days} dias e vão para a Lixeira agora. As marcadas com estrela ficam.",
+      "apply": "Alterar",
+      "cancel": "Cancelar"
+    },
+    "actions": {
+      "guideMe": "Me guie",
+      "guideMeHint": "Faça você mesmo: o Clipy mostra cada passo desta gravação na sua tela e espera por você."
     }
   },
   "cloudUpload": {
@@ -1443,5 +1820,49 @@
     "hint": "Adiciona esta gravação à sua biblioteca do Clipy e copia um link de compartilhamento. A cópia neste {device} continua.",
     "title": "Compartilhar um link",
     "body": "Adiciona esta gravação à sua biblioteca do Clipy com um link de compartilhamento. Qualquer pessoa com o link pode assistir, sem cadastro. O Clipy transcreve, escreve um resumo e escolhe os momentos principais. O vídeo e os dados de cliques e ponteiro vão para o Clipy; a cópia neste {device} continua como está."
+  },
+  "act": {
+    "ended": {
+      "title": {
+        "lost": "Uma etapa não se encaixa mais"
+      },
+      "saveToRepeat": "Salvar para repetir",
+      "finishWithAi": "Terminar com IA",
+      "cannotSave": {
+        "place": "Não dá para salvar para repetir: clicou em um lugar sem nome.",
+        "drag": "Não dá para salvar para repetir: arrastou algo.",
+        "text": "Não dá para salvar para repetir: digitou onde nenhum campo tem nome.",
+        "address": "Não dá para salvar para repetir: abriu um endereço privado.",
+        "other": "Não dá para salvar para repetir."
+      }
+    },
+    "saved": {
+      "title": "Salvar para repetir",
+      "name": "Nome",
+      "textFor": "Texto para \"{field}\"",
+      "textToType": "Texto a digitar",
+      "asked": "Você digita quando a tarefa for executada",
+      "ask": "Perguntar toda vez",
+      "secret": "Perguntado toda vez. O Clipy nunca guarda códigos nem logins.",
+      "hint": "Diga ou digite este nome para repetir. Fica neste computador e não precisa de IA.",
+      "fillHint": "Usado só desta vez.",
+      "save": "Salvar",
+      "run": "Executar",
+      "cancel": "Cancelar"
+    },
+    "guide": {
+      "step": "Passo {at} de {of}",
+      "back": "Voltar"
+    },
+    "box": {
+      "hint": "Enter para começar, Esc para fechar. Cole um link do YouTube para ser guiado por ele.",
+      "guide": {
+        "what": "O Clipy mostra cada clique na sua tela e espera você fazer. O texto deste tutorial vai para {name}, que monta os passos.",
+        "whatLocal": "O Clipy mostra cada clique na sua tela e espera você fazer. {name}, neste computador, lê o texto deste tutorial e monta os passos.",
+        "backup": "Se o limite dele for atingido, vai também para {name}.",
+        "download": "Antes, o Clipy baixa do GitHub o yt-dlp, que lê as legendas.",
+        "start": "Me guie"
+      }
+    }
   }
 }

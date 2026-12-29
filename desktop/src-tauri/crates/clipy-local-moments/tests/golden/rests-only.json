@@ -1054,7 +1054,7 @@
     "moments": [
       {
         "timestamp_ms": 0,
-        "frame_at_ms": 2630,
+        "frame_at_ms": 2000,
         "reason": "Rests the pointer here for 2.6s, while saying: \"first I want to look at this part of the page which shows the current state of every job in the queue right no…\"",
         "source": "hover",
         "x": 0.0882,
@@ -1062,7 +1062,7 @@
       },
       {
         "timestamp_ms": 5180,
-        "frame_at_ms": 7470,
+        "frame_at_ms": 7180,
         "reason": "Rests the pointer here for 2.3s, while saying: \"first I want to look at this part of the page which shows the current state of every job in the queue right no…\"",
         "source": "hover",
         "x": 0.2979,
@@ -1070,7 +1070,7 @@
       },
       {
         "timestamp_ms": 7990,
-        "frame_at_ms": 12000,
+        "frame_at_ms": 9990,
         "reason": "Rests the pointer here for 4.0s, while saying: \"first I want to look at this part of the page which shows the current state of every job in the queue right no…\"",
         "source": "hover",
         "x": 0.834,

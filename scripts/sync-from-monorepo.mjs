@@ -69,6 +69,7 @@ export function findForbidden(text, terms = [...FORBIDDEN, ...loadInternalTerms(
 const MOMENTS_IMPORTS = {
   "@/lib/server/momentPlanner": "./types.js",
   "@/lib/models/keyMoments": "./types.js",
+  "@/lib/server/momentIndex": "./momentIndex.js",
   "@/lib/animation-editor/drawStrokes": "./drawStrokes.js",
   // lib/elementSelector re-exports these validators from lib/browserDiagnostics,
   // which has no imports and already ships in the public extension.
@@ -112,9 +113,16 @@ function rewrite(source, file, imports = MOMENTS_IMPORTS) {
   return out;
 }
 
+/** A lib/ source with LF line endings. A Windows checkout (core.autocrlf) has
+ *  CRLF, which would break the line matching in extract() and the exact-text
+ *  REPLACEMENTS, and leak \r into the generated files. */
+function readLibSource(file) {
+  return readFileSync(join(lib, file), "utf8").replace(/\r\n/g, "\n");
+}
+
 /** Pull one exported declaration out of a file, so the open package never imports a DB module. */
 function extract(file, start, endTest) {
-  const lines = readFileSync(join(lib, file), "utf8").split("\n");
+  const lines = readLibSource(file).split("\n");
   const from = lines.findIndex((l) => l.startsWith(start));
   if (from < 0) throw new Error(`${file}: "${start}" not found`);
   const to = lines.findIndex((l, i) => i >= from && endTest(l));
@@ -214,10 +222,11 @@ function main() {
     ["queue/keyMomentsFusion.ts", "keyMomentsFusion.ts"],
     ["animation-editor/drawStrokes.ts", "drawStrokes.ts"],
     ["browserDiagnostics.ts", "browserDiagnostics.ts"],
+    ["server/momentIndex.ts", "momentIndex.ts"],
     ["server/localMomentPlan.ts", "localMomentPlan.ts"],
   ];
   for (const [src, dest] of copies) {
-    const code = rewrite(readFileSync(join(lib, src), "utf8"), src);
+    const code = rewrite(readLibSource(src), src);
     files.set(dest, HEADER(`lib/${src}`) + stripComments(ts, code, dest));
   }
 

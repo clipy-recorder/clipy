@@ -10,6 +10,8 @@ type CursorTrailPoint = {
   readonly y: number;
   readonly visible: boolean;
   readonly color?: AnnotationColor;
+  /** From the pen's pointer events (see `TrailSample.pen`). */
+  readonly pen?: boolean;
 };
 
 type TrailPoint = CursorTrailPoint & {
@@ -53,6 +55,18 @@ export default function CursorTrail() {
   useEffect(() => {
     let disposed = false;
     let animation = 0;
+    // The draw loop runs only while there is something on the canvas or
+    // fading off it, and stops once it is clear. It used to request a frame
+    // forever, so this overlay (kept alive, hidden, between recordings and
+    // as large as the display) drove a frame at the display's refresh rate
+    // the whole time Clipy was open: on a 240 Hz display, 240 a second for
+    // an empty canvas. Anything that adds to the canvas calls `wake`.
+    let looping = false;
+    const wake = () => {
+      if (disposed || looping) return;
+      looping = true;
+      animation = window.requestAnimationFrame(draw);
+    };
     const unlisteners: UnlistenFn[] = [];
     let color: AnnotationColor = "#ff4d29";
     let width = 6;
@@ -93,10 +107,25 @@ export default function CursorTrail() {
       if (canvas.width !== backing.width || canvas.height !== backing.height) resize();
     };
 
+    // Where the pen is heading, from the browser's predicted pointer events:
+    // drawn ahead of the last real point for one frame and never stored, so
+    // the line keeps up with the pen instead of trailing a frame or two
+    // behind.
+    let predicted: { x: number; y: number }[] = [];
+    // The canvas's place on the page, read once per stroke rather than for
+    // every coalesced sample.
+    let canvasRect: DOMRect | undefined;
+
     const draw = () => {
       const canvas = canvasRef.current;
-      const ctx = canvas?.getContext("2d");
-      if (!canvas || !ctx) return;
+      // Desynchronized: the browser shows the canvas without waiting for the
+      // rest of the page to composite, which takes a frame off every stroke.
+      // Context attributes only apply to the first call, so this is the one.
+      const ctx = canvas?.getContext("2d", { desynchronized: true });
+      if (!canvas || !ctx) {
+        looping = false;
+        return;
+      }
       syncBacking(canvas);
       const now = performance.now();
       const points = pointsRef.current;
@@ -111,7 +140,7 @@ export default function CursorTrail() {
       // already clear — do zero paint work until the next point arrives.
       const hasContent = hasSettled || points.length > 0;
       if (!hasContent && !hadContentRef.current) {
-        if (!disposed) animation = window.requestAnimationFrame(draw);
+        looping = false;
         return;
       }
       hadContentRef.current = hasContent;
@@ -129,10 +158,16 @@ export default function CursorTrail() {
       for (const sub of splitTrail(points, splitDistance)) {
         strokeFlarePath(ctx, sub);
       }
+      const tip = points[points.length - 1];
+      if (drawing && tip && predicted.length > 0) {
+        strokeFlarePath(ctx, [tip, ...predicted.map((p) => ({ ...p, color: tip.color, width: tip.width }))]);
+      }
       ctx.globalAlpha = 1;
 
       ctx.restore();
-      if (!disposed) {
+      if (disposed) {
+        looping = false;
+      } else {
         animation = window.requestAnimationFrame(draw);
       }
     };
@@ -166,6 +201,7 @@ export default function CursorTrail() {
       breakPendingRef.current = false;
       const point: TrailPoint = { ...payload, color: payload.color ?? color, width, t, breakBefore };
       points.push(point);
+      wake();
       if (points.length > MAX_POINTS) {
         // Rasterize old geometry instead of dropping visible strokes or
         // growing an unbounded point list during continuous annotation.
@@ -210,31 +246,58 @@ export default function CursorTrail() {
       settled.getContext("2d")?.clearRect(0, 0, settled.width, settled.height);
       hasSettled = false;
       breakPendingRef.current = true;
+      wake();
     };
     register(listen("annotation-clear", clear));
     register(listen<boolean>("cursor-trail-off-capture", ({ payload }) => setOffCapture(payload === true)));
     void getAnnotationColor().then((value) => { if (!disposed && !receivedColor && isAnnotationColor(value)) color = value; }).catch(() => {});
     void getCursorTrailEnabled().then((value) => { if (!disposed && !receivedMode) enabled = value; }).catch(() => {});
     const canvas = canvasRef.current;
-    const point = (event: PointerEvent) => ({ x: event.offsetX, y: event.offsetY, visible: true, color });
+    const point = (event: PointerEvent): CursorTrailPoint => {
+      const rect = canvasRect ?? canvas?.getBoundingClientRect();
+      return {
+        x: event.clientX - (rect?.left ?? 0),
+        y: event.clientY - (rect?.top ?? 0),
+        visible: true,
+        color,
+        pen: true,
+      };
+    };
     const down = (event: PointerEvent) => {
       if (!enabled || event.button !== 0) return;
       event.preventDefault();
       drawing = true;
       breakPendingRef.current = true;
+      canvasRect = canvas?.getBoundingClientRect();
+      predicted = [];
       canvas?.setPointerCapture(event.pointerId);
       addPoint(point(event));
     };
     const move = (event: PointerEvent) => {
-      if (enabled && drawing) addPoint(point(event));
+      if (!enabled || !drawing) return;
+      // The WebView hands over at most one pointermove per frame; the
+      // samples in between are in the coalesced list. Using only the last
+      // one turned a fast scribble into straight chords that lagged behind.
+      const samples = typeof event.getCoalescedEvents === "function" ? event.getCoalescedEvents() : [];
+      for (const sample of samples.length > 0 ? samples : [event]) addPoint(point(sample));
+      const ahead = typeof event.getPredictedEvents === "function" ? event.getPredictedEvents() : [];
+      predicted = ahead.slice(0, 3).map((sample) => {
+        const { x, y } = point(sample);
+        return { x, y };
+      });
     };
-    const up = () => { drawing = false; breakPendingRef.current = true; };
+    const up = () => {
+      drawing = false;
+      breakPendingRef.current = true;
+      predicted = [];
+      canvasRect = undefined;
+    };
     canvas?.addEventListener("pointerdown", down);
     canvas?.addEventListener("pointermove", move);
     canvas?.addEventListener("pointerup", up);
     canvas?.addEventListener("pointercancel", up);
     canvas?.addEventListener("lostpointercapture", up);
-    animation = window.requestAnimationFrame(draw);
+    wake();
 
     return () => {
       disposed = true;

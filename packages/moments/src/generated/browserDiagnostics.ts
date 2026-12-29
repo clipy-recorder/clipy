@@ -22,12 +22,12 @@ const MAX_FULL_URL_LENGTH = 2048;
 const MAX_EVENT_TIME_MS = 12 * 60 * 60 * 1000;
 export const MAX_ELEMENT_SELECTOR_LENGTH = 120;
 const SECRET_KEY_NAMES = 'authorization|auth[_-]?token|api[_-]?key|apikey|access[_-]?token|refresh[_-]?token|id[_-]?token|client[_-]?secret|secret|password|passwd|pwd|passphrase|private[_-]?key|session[_-]?id|sessionid|jsessionid|phpsessid|session|cookie|csrf|xsrf|bearer|token|credential|signature';
-const SECRET_KEY_FRAGMENT = `[A-Za-z0-9_-]*(?:${SECRET_KEY_NAMES})[A-Za-z0-9_-]*`;
+const SECRET_KEY_FRAGMENT = `(?<![A-Za-z0-9_-])(?=[A-Za-z0-9_-]*?(?:${SECRET_KEY_NAMES}))[A-Za-z0-9_-]+`;
 const SECRET_ASSIGNMENT_PATTERN = new RegExp(`${SECRET_KEY_FRAGMENT}["']?\\s*([:=])\\s*(?:"[^"]*"|'[^']*'|[^\\s,;)}\\]]+)`, 'gi');
 const SECRET_ADJACENT_PATTERN = new RegExp(`(${SECRET_KEY_FRAGMENT})\\s+["']?([A-Za-z0-9._~+/=-]{8,})`, 'gi');
 const BEARER_PATTERN = /\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{6,}/gi;
-const URL_CREDENTIALS_PATTERN = /\b([a-z][a-z0-9+.-]*:\/\/)[^\s:/@]*:[^\s@/]+@/gi;
-const EMAIL_PATTERN = /\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/gi;
+const URL_CREDENTIALS_PATTERN = /((?:\b[a-z][a-z0-9+.-]{0,126}|(?<=[a-z0-9+.-]{64})[a-z0-9+.-]{1,64}):\/\/)[^\s:/@]*:[^\s@/]+@/gi;
+const EMAIL_PATTERN = /(?:\b[A-Z0-9._%+-]{1,127}|(?<=[A-Z0-9._%+-]{64})[A-Z0-9._%+-]{1,64})@[A-Z0-9.-]+\.[A-Z]{2,}\b/gi;
 const JWT_PATTERN = /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g;
 const PRIVATE_KEY_BLOCK_PATTERN = /-----BEGIN[^-]{0,64}-----[\s\S]*?(?:-----END[^-]{0,64}-----|$)/g;
 const AWS_ACCESS_KEY_PATTERN = /\b(?:AKIA|ASIA|AGPA|AIDA|AROA|ANPA|ANVA)[0-9A-Z]{12,}\b/g;
@@ -1126,7 +1126,7 @@ export function normalizeBrowserDiagnosticsSidecar(value: unknown): BrowserDiagn
         ...(detectedTools ? { detected_tools: detectedTools } : {}),
     };
 }
-const ABSOLUTE_URL_IN_TEXT = /\b[a-z][a-z0-9+.-]*:\/\/[^\s"'<>]+/gi;
+const ABSOLUTE_URL_IN_TEXT = /(?:\b[a-z][a-z0-9+.-]{0,126}|(?<=[a-z0-9+.-]{64})[a-z0-9+.-]{1,64}):\/\/[^\s"'<>]+/gi;
 function urlsToOrigins(json: string): string {
     const walk = (value: unknown): unknown => {
         if (typeof value === 'string')

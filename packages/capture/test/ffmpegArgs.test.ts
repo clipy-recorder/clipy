@@ -59,10 +59,10 @@ describe("buildFfmpegArgs", () => {
     expect(args).not.toContain("-video_size");
   });
 
-  it("adds a PulseAudio or ALSA microphone as a second input", () => {
+  it("adds a PulseAudio or ALSA microphone", () => {
     const pulse = buildFfmpegArgs({ ...base, video: { backend: "x11grab", xDisplay: ":0" }, audio: { backend: "pulse", device: "default" } });
     expect(pulse.join(" ")).toContain("-f pulse -i default");
-    expect(pulse.join(" ")).toContain("-map 0:v:0 -map 1:a:0");
+    expect(pulse.join(" ")).toContain("-map 1:v:0 -map 0:a:0");
     expect(after(pulse, "-c:a")).toBe("aac");
     const alsa = buildFfmpegArgs({ ...base, video: { backend: "x11grab", xDisplay: ":0" }, audio: { backend: "alsa", device: "hw:1" } });
     expect(alsa.join(" ")).toContain("-f alsa -i hw:1");
@@ -76,7 +76,7 @@ describe("buildFfmpegArgs", () => {
     });
     expect(args.filter((a) => a === "-i")).toHaveLength(2);
     expect(args.join(" ")).toContain("-f pulse -i alsa_output.pci.analog-stereo.monitor");
-    expect(args.join(" ")).toContain("-map 0:v:0 -map 1:a:0");
+    expect(args.join(" ")).toContain("-map 1:v:0 -map 0:a:0");
     expect(args).not.toContain("-filter_complex");
     expect(after(args, "-c:a")).toBe("aac");
   });
@@ -92,16 +92,16 @@ describe("buildFfmpegArgs", () => {
     const i1 = args.indexOf("-i");
     const i2 = args.indexOf("-i", i1 + 1);
     const i3 = args.indexOf("-i", i2 + 1);
-    expect(args[i1 + 1]).toBe(":0");
-    expect(args.slice(i1 + 2, i2 + 2)).toEqual(["-f", "pulse", "-i", "default"]);
-    expect(args.slice(i2 + 2, i3 + 2)).toEqual(["-f", "pulse", "-i", "alsa_output.pci.analog-stereo.monitor"]);
+    expect(args.slice(i1 - 2, i1 + 2)).toEqual(["-f", "pulse", "-i", "default"]);
+    expect(args.slice(i1 + 2, i2 + 2)).toEqual(["-f", "pulse", "-i", "alsa_output.pci.analog-stereo.monitor"]);
+    expect(args[i3 + 1]).toBe(":0");
 
     expect(after(args, "-filter_complex")).toBe(
-      "[1:a]aresample=async=1:first_pts=0,aformat=sample_rates=48000:channel_layouts=stereo[mic];" +
-        "[2:a]aresample=async=1:first_pts=0,aformat=sample_rates=48000:channel_layouts=stereo[sys];" +
+      "[0:a]aresample=async=1:first_pts=0,aformat=sample_rates=48000:channel_layouts=stereo[mic];" +
+        "[1:a]aresample=async=1:first_pts=0,aformat=sample_rates=48000:channel_layouts=stereo[sys];" +
         "[mic][sys]amix=inputs=2:duration=longest:normalize=0:dropout_transition=0[aout]",
     );
-    expect(args.join(" ")).toContain("-map 0:v:0 -map [aout]");
+    expect(args.join(" ")).toContain("-map 2:v:0 -map [aout]");
     expect(after(args, "-vf")).toBe(videoFilter("x11grab"));
     expect(after(args, "-c:a")).toBe("aac");
   });
@@ -116,8 +116,8 @@ describe("buildFfmpegArgs", () => {
       systemGain: 0.4,
     });
     expect(after(args, "-filter_complex")).toBe(
-      "[1:a]aresample=async=1:first_pts=0,aformat=sample_rates=48000:channel_layouts=stereo,volume=1.5[mic];" +
-        "[2:a]aresample=async=1:first_pts=0,aformat=sample_rates=48000:channel_layouts=stereo,volume=0.4[sys];" +
+      "[0:a]aresample=async=1:first_pts=0,aformat=sample_rates=48000:channel_layouts=stereo,volume=1.5[mic];" +
+        "[1:a]aresample=async=1:first_pts=0,aformat=sample_rates=48000:channel_layouts=stereo,volume=0.4[sys];" +
         "[mic][sys]amix=inputs=2:duration=longest:normalize=0:dropout_transition=0[aout]",
     );
   });
@@ -131,8 +131,8 @@ describe("buildFfmpegArgs", () => {
       amixNormalize: false,
     });
     expect(after(args, "-filter_complex")).toBe(
-      "[1:a]aresample=async=1:first_pts=0,aformat=sample_rates=48000:channel_layouts=stereo[mic];" +
-        "[2:a]aresample=async=1:first_pts=0,aformat=sample_rates=48000:channel_layouts=stereo[sys];" +
+      "[0:a]aresample=async=1:first_pts=0,aformat=sample_rates=48000:channel_layouts=stereo[mic];" +
+        "[1:a]aresample=async=1:first_pts=0,aformat=sample_rates=48000:channel_layouts=stereo[sys];" +
         "[mic][sys]amix=inputs=2:duration=longest:dropout_transition=0,volume=2[aout]",
     );
   });
@@ -179,6 +179,23 @@ describe("buildFfmpegArgs", () => {
       expect(inputs).toHaveLength(2);
       expect(args.join(" ")).toContain("-map 1:v:0 -map 0:a:0");
     }
+  });
+
+  it("opens Linux audio before the screen, so the picture does not run behind the sound and the clicks", () => {
+    // PulseAudio took about 2 s to hand over its first buffer. Opened after
+    // the screen, it left the picture 2.3 s behind the sound and the pointer.
+    const video = { backend: "x11grab", xDisplay: ":0" } as const;
+    const mic = { backend: "pulse", device: "default" } as const;
+    const system = { backend: "pulse", device: "sink.monitor" } as const;
+    const inputsOf = (plan: Pick<CapturePlan, "audio" | "systemAudio">) => {
+      const args = buildFfmpegArgs({ ...base, video, ...plan });
+      return args.flatMap((a, i) => (a === "-i" ? [args[i + 1]] : []));
+    };
+    expect(inputsOf({ audio: mic })).toEqual(["default", ":0"]);
+    expect(inputsOf({ audio: { backend: "alsa", device: "hw:1" } })).toEqual(["hw:1", ":0"]);
+    expect(inputsOf({ systemAudio: system })).toEqual(["sink.monitor", ":0"]);
+    expect(inputsOf({ audio: mic, systemAudio: system })).toEqual(["default", "sink.monitor", ":0"]);
+    expect(inputsOf({})).toEqual([":0"]);
   });
 
   it("falls back to gdigrab, cropped to a display when its bounds are known", () => {

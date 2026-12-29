@@ -46,6 +46,7 @@ export function TranscriptCleanup() {
       <SettingRow
         title={t("title")}
         subtitle={t("subtitle")}
+        more={t("more")}
         trailing={
           <Switch
             checked={settings.removeFillers}

@@ -7,7 +7,8 @@
 //!
 //! The rewrite runs after the words are picked, cleaned and spelled by the
 //! dictionary, so it covers every engine (Clipy cloud, a model on this
-//! computer, Apple Speech). Default makes no network call and adds no time.
+//! computer, Apple Speech). Default makes no network call here and adds no
+//! time (`cloud_stream.rs` may have cleaned a self-correction before).
 //! A styled dictation waits at most `timeout_for` for the rewrite; signed
 //! out, offline, a slow or failed answer all paste the unstyled words.
 //! Clipy Local has no Clipy cloud, so it always pastes Default.

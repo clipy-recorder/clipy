@@ -5,7 +5,16 @@ import { useFormatter, useTranslations } from "use-intl";
 import { byPlatform, deviceName, isWindows } from "../lib/platform";
 import { localRecordingSize } from "../lib/byteSize";
 import { LOCAL_EDITION } from "../lib/edition";
-import { onLocalRecordingRenamed, renameLocalRecording, type LocalCloudCopyDto } from "../lib/bridge";
+import {
+  exportLocalRecordingZip,
+  onLocalRecordingRenamed,
+  renameLocalRecording,
+  revealLocalRecordingFile,
+  saveLocalRecordingVideo,
+  type LocalCloudCopyDto,
+} from "../lib/bridge";
+import { canExportLocal, savedFileName, suggestedName, type LocalExportKind } from "../lib/localExport";
+import { limitLocalTitle } from "../lib/localTitle";
 import { UploadToClipy } from "./UploadToClipy";
 
 type LocalRecording = {
@@ -71,8 +80,11 @@ export default function LocalModePanel({ signedIn, listAll = false, onRetentionD
   const [showAll, setShowAll] = useState(listAll);
   const [loaded, setLoaded] = useState(false);
   const [copiedPath, setCopiedPath] = useState<string | null>(null);
+  // Save video… / Export as ZIP…: the one in progress, then the file it wrote.
+  const [exporting, setExporting] = useState<{ id: string; kind: LocalExportKind } | null>(null);
+  const [exported, setExported] = useState<{ id: string; kind: LocalExportKind; name: string } | null>(null);
   const [confirmingId, setConfirmingId] = useState<string | null>(null);
-  const [renaming, setRenaming] = useState<{ id: string; draft: string } | null>(null);
+  const [renaming, setRenaming] = useState<{ id: string; from: string; draft: string } | null>(null);
   const [savingRename, setSavingRename] = useState(false);
   const [filter, setFilter] = useState<Filter>("all");
   const [sort, setSort] = useState<Sort>("newest");
@@ -95,6 +107,11 @@ export default function LocalModePanel({ signedIn, listAll = false, onRetentionD
     const timer = window.setTimeout(() => setCopiedPath(null), 1500);
     return () => window.clearTimeout(timer);
   }, [copiedPath]);
+  useEffect(() => {
+    if (!exported) return;
+    const timer = window.setTimeout(() => setExported(null), 4000);
+    return () => window.clearTimeout(timer);
+  }, [exported]);
   const refresh = useCallback(() => {
     const seq = ++refreshSeq.current;
     return invoke<LocalListing>("list_local_recordings")
@@ -148,6 +165,26 @@ export default function LocalModePanel({ signedIn, listAll = false, onRetentionD
     try { await invoke("show_local_library", { id: row.id }); }
     catch { await action("show_local_viewer", row); }
   };
+  // One MP4 to drop into Teams, OneDrive or Dropbox, or one ZIP with the
+  // AREC for someone's agent. The saved file is shown in its folder.
+  const exportTake = async (row: LocalRecording, kind: LocalExportKind) => {
+    if (exporting) return;
+    setActionError(null);
+    setExported(null);
+    setExporting({ id: row.id, kind });
+    const name = suggestedName({ title: row.title ?? null, recordedAtMs: row.recorded_at_ms || Date.now() });
+    try {
+      const saved = kind === "video" ? await saveLocalRecordingVideo(row.id, name) : await exportLocalRecordingZip(row.id, name);
+      if (saved) {
+        setExported({ id: row.id, kind, name: savedFileName(saved.path) });
+        void revealLocalRecordingFile(saved.path).catch(() => {});
+      }
+    } catch (err) {
+      setActionError(String(err));
+    } finally {
+      setExporting(null);
+    }
+  };
   const copyPath = async (path: string) => {
     setActionError(null);
     try { await writeText(path); setCopiedPath(path); }
@@ -186,10 +223,14 @@ export default function LocalModePanel({ signedIn, listAll = false, onRetentionD
   const startRename = (row: LocalRecording) => {
     setActionError(null);
     setConfirmingId(null);
-    setRenaming({ id: row.id, draft: row.title ?? "" });
+    setRenaming({ id: row.id, from: row.title ?? "", draft: row.title ?? "" });
   };
   const saveRename = async () => {
     if (!renaming || savingRename) return;
+    if (renaming.draft.trim() === renaming.from) {
+      endRename(renaming.id);
+      return;
+    }
     setSavingRename(true);
     setActionError(null);
     try {
@@ -246,7 +287,7 @@ export default function LocalModePanel({ signedIn, listAll = false, onRetentionD
               disabled={savingRename}
               aria-label={t("renameLabel")}
               placeholder={t("renamePlaceholder")}
-              onChange={(e) => setRenaming({ id: row.id, draft: e.target.value })}
+              onChange={(e) => setRenaming({ ...renaming, draft: limitLocalTitle(e.target.value) })}
               onKeyDown={(e) => {
                 if (e.key === "Escape") {
                   e.preventDefault();
@@ -275,6 +316,23 @@ export default function LocalModePanel({ signedIn, listAll = false, onRetentionD
         <div className="mt-2 flex flex-wrap items-center gap-3">
           {row.arec_path && <button type="button" className="rounded-sm bg-row-hover px-2 py-1 font-semibold text-ink-text" onClick={() => void copyPath(row.arec_path!)}>{copiedPath === row.arec_path ? t("pathCopied") : t("copyArecPath")}</button>}
           <button type="button" className="text-flash-600" onClick={() => void openInLibrary(row)}>{t("open")}</button>
+          {(["video", "zip"] as const).map((kind) => {
+            const ready = canExportLocal(kind, row);
+            const running = exporting?.id === row.id && exporting.kind === kind;
+            const done = exported?.id === row.id && exported.kind === kind;
+            return (
+              <button
+                key={kind}
+                type="button"
+                className="text-flash-600 disabled:text-ink-muted"
+                disabled={!ready || exporting !== null}
+                title={ready ? t(kind === "video" ? "saveVideoHint" : "exportZipHint") : t("exportWhenReady")}
+                onClick={() => void exportTake(row, kind)}
+              >
+                {running ? t(kind === "video" ? "saving" : "exporting") : done ? t("savedFile") : t(kind === "video" ? "saveVideo" : "exportZip")}
+              </button>
+            );
+          })}
           {row.stage === "ready" && signedIn && <UploadToClipy id={row.id} cloud={row.cloud} uploading={row.uploading} variant="link" />}
           <button type="button" className="text-flash-600" onClick={() => void action("open_local_recording", row)}>{t(byPlatform({ mac: "showInFinder", windows: "showInExplorer", linux: "showInFolder" }))}</button>
           {canRename && !isRenaming && <button type="button" data-focus-key={`${row.id}:rename`} className="text-flash-600" onClick={() => startRename(row)}>{t("rename")}</button>}
@@ -295,7 +353,7 @@ export default function LocalModePanel({ signedIn, listAll = false, onRetentionD
   return (
     <section ref={section} tabIndex={-1} aria-label={t("sectionLabel")} className="mx-3.5 mt-2 space-y-2 rounded-lg border border-subtle bg-row p-2.5 text-[11px] text-ink-secondary">
       {/* The Copy button's own label changes too, but a focused button's new name is not announced. */}
-      <span role="status" className="sr-only">{copiedPath ? t("pathCopied") : ""}</span>
+      <span role="status" className="sr-only">{copiedPath ? t("pathCopied") : exported ? t("savedAs", { name: exported.name }) : ""}</span>
       {listAll && (
         <button
           type="button"

@@ -3,12 +3,12 @@ import { useLocale, useTranslations } from "use-intl";
 
 import {
   DICTATION_LANGUAGE_IDS,
-  getDictationLanguage,
-  setDictationLanguage,
+  getDictationLanguages,
+  setDictationLanguages,
   type DictationLanguageDto,
   type DictationLanguageId,
 } from "../../lib/bridge";
-import { InlineSelect, SettingRow } from "./ui";
+import { Icon, Menu, SettingRow } from "./ui";
 
 /** A language tag's name in the reader's language ("English (India)"), or the tag itself. */
 function languageName(tag: string, uiLocale: string): string {
@@ -20,69 +20,94 @@ function languageName(tag: string, uiLocale: string): string {
 }
 
 /**
- * Settings, Transcription, Dictation language, shown while "Transcribe with"
+ * Settings, Transcription, Dictation languages, shown while "Transcribe with"
  * is Clipy cloud. Automatic follows this computer's language, so an English
- * computer dictates in English; English, Hindi + English (mixed) or one other
- * language are one click away (`dictation_language.rs`).
+ * computer dictates in English; one language or several can be picked instead
+ * (`dictation_language.rs`).
  */
 export function DictationLanguage() {
   const t = useTranslations("desktop.settings.transcription.language");
   const uiLocale = useLocale();
   const [settings, setSettings] = useState<DictationLanguageDto | null>(null);
-  const [saving, setSaving] = useState(false);
+  const [open, setOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    getDictationLanguage()
+    getDictationLanguages()
       .then(setSettings)
       .catch((err) => setError(String(err)));
   }, []);
 
-  const choose = useCallback(async (language: DictationLanguageId) => {
-    setSaving(true);
-    setError(null);
-    try {
-      setSettings(await setDictationLanguage(language));
-    } catch (err) {
-      setError(String(err));
-    } finally {
-      setSaving(false);
-    }
-  }, []);
+  const close = useCallback(() => setOpen(false), []);
 
   if (!settings?.supported) return null;
-  const device = settings.device ? languageName(settings.device, uiLocale) : null;
-  const label = (id: DictationLanguageId) => {
-    if (id === "auto") return device ? t("auto", { language: device }) : t("autoUnknown");
-    if (id === "en") return t("english");
-    if (id === "hi+en") return t("hindiEnglish");
-    return languageName(id, uiLocale);
+  const { languages } = settings;
+  const save = (picked: DictationLanguageId[]) => {
+    setError(null);
+    // Shown at once, so a second pick adds to the first.
+    setSettings({ ...settings, languages: picked });
+    setDictationLanguages(picked).catch((err) => {
+      setError(String(err));
+      setSettings(settings);
+    });
   };
+  const pick = (id: DictationLanguageId | "auto") => {
+    if (id === "auto") {
+      save([]);
+      close();
+      return;
+    }
+    save(DICTATION_LANGUAGE_IDS.filter((one) => (one === id) !== languages.includes(one)));
+  };
+
+  const device = settings.device ? languageName(settings.device, uiLocale) : null;
+  const automatic = device ? t("auto", { language: device }) : t("autoUnknown");
+  const names = languages.map((id) => languageName(id, uiLocale));
   const subtitle =
-    settings.language === "auto"
+    names.length === 0
       ? device
         ? t("subtitleAuto", { language: device })
         : t("subtitleAutoUnknown")
-      : settings.language === "en"
+      : languages.length === 1 && languages[0] === "en"
         ? t("subtitleEnglish")
-        : settings.language === "hi+en"
-          ? t("subtitleMixed")
-          : t("subtitleOne", { language: label(settings.language) });
+        : t("subtitlePicked", { languages: new Intl.ListFormat(uiLocale).format(names) });
 
   return (
     <>
       <SettingRow
         title={t("title")}
         subtitle={subtitle}
+        more={names.length > 1 ? t("moreSeveral") : undefined}
         trailing={
-          <InlineSelect<DictationLanguageId>
-            value={settings.language}
-            ariaLabel={t("title")}
-            items={DICTATION_LANGUAGE_IDS.map((id) => ({ value: id, label: label(id), disabled: saving }))}
-            onChange={(language) => void choose(language)}
-          />
+          <button
+            type="button"
+            aria-label={names.join(", ") || automatic}
+            aria-haspopup="menu"
+            aria-expanded={open}
+            // The list closes on a press outside it; this press closes it by itself.
+            onMouseDown={(event) => event.stopPropagation()}
+            onClick={() => setOpen(!open)}
+            className="flex max-w-[150px] items-center gap-1 rounded-lg px-2 py-1 text-[16px] font-semibold text-ink-text hover:bg-row"
+          >
+            <span className="truncate">{names[0] ?? automatic}</span>
+            {names.length > 1 && <span>+{names.length - 1}</span>}
+            <Icon name="chevronDown" size={18} />
+          </button>
         }
       />
+      <div className="relative mx-5">
+        <Menu<DictationLanguageId | "auto">
+          open={open}
+          onClose={close}
+          items={[
+            { value: "auto", label: automatic },
+            ...DICTATION_LANGUAGE_IDS.map((id) => ({ value: id, label: languageName(id, uiLocale) })),
+          ]}
+          value={languages.length > 0 ? languages : ["auto"]}
+          onSelect={pick}
+          ariaLabel={t("title")}
+        />
+      </div>
       {error && <p className="px-5 pt-2 text-[12px] text-flash-600">{error}</p>}
     </>
   );

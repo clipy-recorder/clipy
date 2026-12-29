@@ -1,5 +1,4 @@
-//! The macOS app menu: the menu named after the app, left of File (owner,
-//! 2026-12-10).
+//! The macOS app menu: the menu named after the app, left of File.
 //!
 //! Tauri's default app menu has About, Services, Hide, Hide Others and Quit
 //! and nothing else, so a Mac user had no place to look for an update the way
@@ -224,9 +223,6 @@ impl<R: Runtime> Drop for DownloadLabel<R> {
         refresh(&self.0);
     }
 }
-
-/// "Check for Updates…" was clicked (or "Restart to Update to X…", the same
-/// item once an update is staged).
 
 #[cfg(test)]
 mod tests {

@@ -271,6 +271,17 @@ export interface Resolved {
   windowCapture: boolean;
 }
 
+/** Whether ffmpeg stopped because it could not open one of the plan's audio inputs. */
+export function looksLikeAudioInputError(stderr: string, plan: Pick<CapturePlan, "audio" | "systemAudio">): boolean {
+  // FFmpeg 7 prints "Error opening input file <device>."; older versions print "<device>: <reason>".
+  return [plan.audio, plan.systemAudio].some(
+    (input) => input && stderr.split("\n").some((line) => line.startsWith(`Error opening input file ${input.device}.`) || line.startsWith(`${input.device}: `)),
+  );
+}
+
+const LINUX_AUDIO_HINT =
+  "The audio input could not be opened. Record without --mic, or start PulseAudio or PipeWire (`pactl info` shows whether it is running) and try again.";
+
 /** The three resolvers take the command runner so their platform logic can be tested on any OS. */
 export async function resolveLinux(options: CaptureOptions, base: Omit<CapturePlan, "video" | "audio">, devices: string, sampler: PointerSampler, env: NodeJS.ProcessEnv, run: Runner = realRunner): Promise<Resolved> {
   const warnings: string[] = [];
@@ -279,7 +290,7 @@ export async function resolveLinux(options: CaptureOptions, base: Omit<CapturePl
     throw new Error(
       isWaylandSession(env)
         ? "this is a Wayland session without XWayland (DISPLAY is unset): ffmpeg cannot record it. Log in to an X11 session, enable XWayland, or record a virtual display."
-        : "no X display to record: DISPLAY is unset. Pass xDisplay or start a virtual display.",
+        : "no X display to record: DISPLAY is unset. Name one with --x-display :N, or record a private virtual display with --virtual-display.",
     );
   }
   if (isWaylandSession(env) && !options.xDisplay) warnings.push("Wayland session: native Wayland windows record as black; only XWayland apps appear.");
@@ -521,7 +532,13 @@ export async function startCapture(options: CaptureOptions, internal: StartOptio
     await sampler.stop();
     removeFailedOutput(outPath, existingOutput);
     const detail = tail(lastError?.stderr ?? "");
-    const hint = platform === "darwin" && looksLikeMacPermissionError(lastError?.stderr ?? "") ? `\n${SCREEN_RECORDING_HINT}` : "";
+    const stderr = lastError?.stderr ?? "";
+    const hint =
+      platform === "darwin" && looksLikeMacPermissionError(stderr)
+        ? `\n${SCREEN_RECORDING_HINT}`
+        : platform === "linux" && resolved.plans.some(({ plan }) => looksLikeAudioInputError(stderr, plan))
+          ? `\n${LINUX_AUDIO_HINT}`
+          : "";
     throw new Error(`${lastError?.message ?? "ffmpeg did not start"}${detail ? `:\n${detail}` : ""}${hint}`);
   }
 

@@ -28,17 +28,25 @@ the Command Line Tools (macOS 12.3 or newer to run the app; with Command Line
 Tools only, `scripts/tauri-local.mjs` and `scripts/test-rust.sh` automatically
 use `scripts/xcodebuild-cidre-shims.sh`). On Windows, use Visual Studio Build
 Tools 2022 with the **Desktop development with C++** workload and a Windows 10
-or 11 SDK. You also need LLVM 18 and FFmpeg 7 shared libraries; the
-reproducible setup is below. On Linux, install the packages in
-[Linux](#linux) first.
+or 11 SDK, on x64, plus LLVM 18.1.8:
+
+```powershell
+winget install --exact --id LLVM.LLVM --version 18.1.8
+```
+
+On Linux, install the packages in [Linux](#linux) first. Then, on every OS:
 
 ```bash
-cd desktop
+git clone https://github.com/clipy-recorder/clipy
+cd clipy/desktop
 pnpm install --frozen-lockfile
-pnpm setup:native-deps  # once: macOS downloads the FFmpeg framework, Linux links the system FFmpeg
 pnpm tauri:dev        # run it
 pnpm tauri:build      # build the app bundle, installer or Linux packages
 ```
+
+Both commands set FFmpeg up first (see [FFmpeg](#ffmpeg)). The first build
+compiles every dependency, so it takes a while and several GB of disk: a Linux
+debug build is about 6 GB in `src-tauri/target/`.
 
 On macOS, `pnpm tauri:build` writes `Clipy Local.app` and the `.dmg` installer
 under `src-tauri/target/release/bundle/`. Open the `.dmg` and drag Clipy Local
@@ -58,41 +66,26 @@ with an error that says so.
 
 ### FFmpeg
 
-The recorder encodes through FFmpeg 7.
+The recorder encodes through FFmpeg 7. `pnpm tauri:dev` and `pnpm tauri:build`
+run `pnpm setup:native-deps`, which puts it in `src-tauri/target/native-deps/`;
+run that yourself before calling `cargo` directly. Downloads are pinned and
+checked against a SHA-256, and happen once.
 
-- macOS: `pnpm tauri:build` runs `pnpm setup:native-deps`, which downloads a
-  prebuilt FFmpeg framework into `src-tauri/target/native-deps/`. Run it once
-  yourself before the first `pnpm tauri:dev`. Without it, Homebrew's
+- macOS: downloads a prebuilt FFmpeg framework. Without it, Homebrew's
   `ffmpeg@7` works for compiling (`src-tauri/.cargo/config.toml`).
-- Windows: the Rust FFmpeg bindings also need libclang. The current dependency
-  stack is verified with LLVM 18.1.8; do not use winget's unversioned latest
-  LLVM (LLVM 23 produces invalid opaque FFmpeg structs with bindgen 0.70).
-  In PowerShell, install the pinned LLVM and FFmpeg shared builds and set
-  `FFMPEG_DIR` for this shell and future shells:
+- Windows (x64): downloads gyan.dev's FFmpeg 7.1 shared build (about 70 MB),
+  which includes libx264 for H.264 recording. The build wrapper adds its `bin`
+  folder to the dev app's `PATH` and copies the DLLs beside the installed app.
+  To use your own FFmpeg 7 shared build instead, set `FFMPEG_DIR` to the
+  folder containing `bin`, `include` and `lib`, not the `bin` folder itself.
 
-  ```powershell
-  winget install --exact --id LLVM.LLVM --version 18.1.8
-  winget install --exact --id Gyan.FFmpeg.Shared --version 7.1.1
-
-  $avcodec = Get-ChildItem "$env:LOCALAPPDATA\Microsoft\WinGet\Packages" `
-    -Recurse -File -Filter avcodec.lib |
-    Where-Object FullName -Like '*Gyan.FFmpeg.Shared*' |
-    Select-Object -First 1
-  if (-not $avcodec) { throw 'The FFmpeg shared development files were not found' }
-
-  $env:FFMPEG_DIR = Split-Path -Parent (Split-Path -Parent $avcodec.FullName)
-  [Environment]::SetEnvironmentVariable('FFMPEG_DIR', $env:FFMPEG_DIR, 'User')
-  ```
-
-  `FFMPEG_DIR` must be the folder containing `bin`, `include` and `lib`, not
-  the `bin` folder itself. The pinned Gyan build includes libx264 for H.264
-  recording. The build wrapper adds its `bin` folder to the dev app's `PATH`
-  and copies the DLLs beside the installed app. If bindgen still reports that
-  it cannot find `libclang.dll`, open a new terminal or set
-  `LIBCLANG_PATH=C:\Program Files\LLVM\bin`.
-- Linux: the distribution's FFmpeg development files (FFmpeg 6.1 on Ubuntu
-  24.04 is enough to compile). `pnpm setup:native-deps` links them into
-  `src-tauri/target/native-deps/`.
+  The Rust FFmpeg bindings also need libclang, which LLVM installs. The
+  current dependency stack is verified with LLVM 18.1.8; do not use winget's
+  unversioned latest LLVM (LLVM 23 produces invalid opaque FFmpeg structs with
+  bindgen 0.70). If bindgen reports that it cannot find `libclang.dll`, open a
+  new terminal or set `LIBCLANG_PATH=C:\Program Files\LLVM\bin`.
+- Linux: links the distribution's FFmpeg development files (FFmpeg 6.1 on
+  Ubuntu 24.04 is enough to compile), or uses `FFMPEG_DIR` when it is set.
 
 ### Linux
 
@@ -144,7 +137,6 @@ sudo dnf install gcc gcc-c++ pkgconf-pkg-config clang clang-devel file \
 
 ```bash
 pnpm install --frozen-lockfile
-pnpm setup:native-deps   # links the system FFmpeg into src-tauri/target/native-deps/
 pnpm tauri:dev           # run it
 pnpm tauri:build         # the .deb, AppImage and .rpm
 ```
@@ -244,20 +236,21 @@ bash scripts/test-rust.sh --locked --lib
 node --test scripts/arec-validator.test.mjs
 ```
 
-**Windows.** In PowerShell, with `FFMPEG_DIR` set as in the build steps.
-Build the window, stage the FFmpeg DLLs, the segmentation runtime and
+**Windows.** In PowerShell. Build the window, set FFmpeg up, stage the FFmpeg DLLs, the segmentation runtime and
 sherpa-onnx, then run the app's Rust tests with the staged DLLs and the
 FFmpeg build's `bin` folder on `PATH` (the encoder smoke test checks its
 output with `ffprobe`):
 
 ```powershell
 pnpm run build
+pnpm setup:native-deps
+$ffmpeg = if ($env:FFMPEG_DIR) { $env:FFMPEG_DIR } else { "$PWD\src-tauri\target\native-deps" }
 node scripts/stage-ffmpeg-dlls.mjs
 node scripts/stage-segmentation-assets.mjs
 $line = node scripts/stage-sherpa-onnx.mjs | Where-Object { $_ -like 'SHERPA_ONNX_ARCHIVE_DIR=*' }
 $env:SHERPA_ONNX_ARCHIVE_DIR = $line.Split('=', 2)[1]
 cd src-tauri
-$env:PATH = "$PWD\ffmpeg-bin;$PWD\sherpa-bin;$env:FFMPEG_DIR\bin;$env:PATH"
+$env:PATH = "$PWD\ffmpeg-bin;$PWD\sherpa-bin;$ffmpeg\bin;$env:PATH"
 cargo test --locked --lib --bins
 ```
 

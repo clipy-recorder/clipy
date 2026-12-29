@@ -93,6 +93,8 @@ describe("shortcut capture", () => {
       .toEqual({ kind: "set", hotkey: "Ctrl+Tab" });
     expect(shortcutCaptureAction(event({ ctrlKey: true, shiftKey: true }), { canClear: true }))
       .toEqual({ kind: "set", hotkey: "Ctrl+Shift+KeyR" });
-    expect(shortcutCaptureAction(event(), { canClear: true })).toEqual({ kind: "ignore" });
+    // A letter alone would fire while typing: the field says what to add.
+    expect(shortcutCaptureAction(event(), { canClear: true })).toEqual({ kind: "alone" });
+    expect(shortcutCaptureAction(event({ key: "Control", code: "ControlLeft", ctrlKey: true }), { canClear: true })).toEqual({ kind: "ignore" });
   });
 });

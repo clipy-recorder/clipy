@@ -1,3 +1,7 @@
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, LogicalPosition, LogicalSize, Manager};
@@ -288,7 +292,97 @@ pub fn set_recording_controls_hint(
             crate::capture_visibility::Surface::Controls,
         );
     }
-    overlay.show().map_err(|e| e.to_string())
+    if overlay.is_visible().unwrap_or(false) {
+        return Ok(());
+    }
+    crate::show_without_taking_focus(&overlay).map_err(|e| e.to_string())
+}
+
+/// Clipy's own windows that take the mouse during a take. Ink under them is
+/// hidden from the person recording and shows in the video, which leaves the
+/// windows themselves out.
+const CONTROL_WINDOWS: [&str; 3] = ["stop-controls", "webcam-controls", "notes"];
+
+/// How often `ControlsWatch` reads the windows' frames again. The pen palette
+/// widens the dock's window as a Flare starts, so one reading is not enough.
+const FRAMES_EVERY: Duration = Duration::from_millis(100);
+
+/// Whether the pointer is using Clipy's own controls, which a Control-held
+/// Flare must not draw under: moving the palette's width slider with Control
+/// down left a stroke behind it. Read from the Flare thread. The frames are
+/// posted by the main thread, so a busy main thread never holds up a stroke.
+#[derive(Default)]
+pub(crate) struct ControlsWatch {
+    frames: Arc<Mutex<Vec<crate::webcam_controls::Frame>>>,
+    reading: Arc<AtomicBool>,
+    read_at: Option<Instant>,
+    press: ControlsPress,
+}
+
+impl ControlsWatch {
+    /// One reading. `active` is whether a Flare is drawing; a press that began
+    /// on the controls is followed until its release either way.
+    pub(crate) fn update<R: tauri::Runtime>(
+        &mut self,
+        app: &AppHandle<R>,
+        active: bool,
+        pointer: Option<(f64, f64)>,
+    ) -> bool {
+        if !active && !self.press.began_on_controls {
+            self.press = ControlsPress::default();
+            return false;
+        }
+        self.read_frames(app);
+        let over = pointer.is_some_and(|pointer| {
+            self.frames
+                .lock()
+                .iter()
+                .any(|frame| frame.contains(pointer, 0.0))
+        });
+        self.press
+            .update(over, crate::cursor_track::current_primary_button_active())
+    }
+
+    fn read_frames<R: tauri::Runtime>(&mut self, app: &AppHandle<R>) {
+        if self.read_at.is_some_and(|at| at.elapsed() < FRAMES_EVERY)
+            || self.reading.swap(true, Ordering::AcqRel)
+        {
+            return;
+        }
+        self.read_at = Some(Instant::now());
+        let (frames, reading) = (self.frames.clone(), self.reading.clone());
+        let app_for_read = app.clone();
+        let posted = app.run_on_main_thread(move || {
+            let read = CONTROL_WINDOWS
+                .iter()
+                .filter_map(|label| app_for_read.get_webview_window(label))
+                .filter(|window| window.is_visible().unwrap_or(false))
+                .filter_map(|window| crate::webcam_controls::window_frame(&window))
+                .collect();
+            *frames.lock() = read;
+            reading.store(false, Ordering::Release);
+        });
+        if posted.is_err() {
+            self.reading.store(false, Ordering::Release);
+        }
+    }
+}
+
+/// Follows the mouse button, so a slider dragged past the edge of the controls
+/// still counts as using them until it is let go.
+#[derive(Clone, Copy, Debug, Default)]
+struct ControlsPress {
+    button_was_down: bool,
+    began_on_controls: bool,
+}
+
+impl ControlsPress {
+    fn update(&mut self, over_controls: bool, button_down: bool) -> bool {
+        self.began_on_controls =
+            button_down && (self.began_on_controls || (over_controls && !self.button_was_down));
+        self.button_was_down = button_down;
+        over_controls || self.began_on_controls
+    }
 }
 
 pub fn init(app: &AppHandle) -> tauri::Result<()> {
@@ -357,5 +451,33 @@ mod tests {
         // Secondary display to the left of the primary.
         assert_eq!(nearest_edge(-1880.0, -1920.0, 0.0), DockEdge::Left);
         assert_eq!(nearest_edge(-30.0, -1920.0, 0.0), DockEdge::Right);
+    }
+
+    #[test]
+    fn a_slider_drag_counts_as_the_controls_until_it_is_let_go() {
+        let mut press = ControlsPress::default();
+        assert!(!press.update(false, false), "drawing beside the dock");
+        assert!(press.update(true, false), "hovering the palette");
+        assert!(press.update(true, true), "pressing the slider");
+        assert!(press.update(false, true), "dragging past the palette's edge");
+        assert!(!press.update(false, false), "let go outside: draws again");
+    }
+
+    #[test]
+    fn a_press_that_was_down_before_the_flare_counts_only_over_the_controls() {
+        let mut press = ControlsPress::default();
+        assert!(press.update(true, true));
+        assert!(press.update(false, true));
+
+        let mut press = ControlsPress::default();
+        assert!(!press.update(false, true));
+    }
+
+    #[test]
+    fn a_drag_from_another_app_only_pauses_while_it_crosses_the_controls() {
+        let mut press = ControlsPress::default();
+        assert!(!press.update(false, true));
+        assert!(press.update(true, true));
+        assert!(!press.update(false, true));
     }
 }

@@ -16,6 +16,12 @@ export interface TrailSample {
   readonly t: number;
   /** The flare was off between the previous sample and this one. */
   readonly breakBefore?: boolean;
+  /**
+   * Drawn with the pen (pointer events), not the Control-key flare. A pen
+   * stroke breaks only on pointer down or up and a colour or width change:
+   * a pause means the WebView was busy, not that the user lifted the pen.
+   */
+  readonly pen?: boolean;
 }
 
 /** Longest pause between samples that still reads as one stroke. The poll
@@ -43,6 +49,10 @@ export function isTrailBreak(
   splitDistance: number,
 ): boolean {
   if (next.breakBefore) return true;
+  // A pen stroke kept its button down the whole time. Splitting it on a
+  // >120 ms gap (a busy WebView2 thread on Windows, often during a cloud
+  // upload) left that stretch of the stroke undrawn.
+  if (next.pen && previous.pen) return false;
   if (next.t - previous.t > TRAIL_SPLIT_MS) return true;
   return Math.hypot(next.x - previous.x, next.y - previous.y) > splitDistance;
 }

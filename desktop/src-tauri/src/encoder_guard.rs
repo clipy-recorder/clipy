@@ -17,6 +17,11 @@
 //!   but blames only a crash inside the encoder's own module; ours was
 //!   reported in `ntdll`, where that rule would blame nothing, so any unclean
 //!   end with the encoder live counts.
+//! - **Bad output retirement** (`retire_bad_output`). An encoder whose
+//!   output turned undecodable during a take, or whose finished take did not
+//!   decode back (`encoder_health`), is skipped the same way until the next
+//!   app version. A Windows Insider PC on 1.1.104 made three takes in a row
+//!   the server could not decode before a relaunch put it on libx264.
 //! - **A remote list** (`set_remote_disabled`), from the server, so an
 //!   encoder can be turned off for everyone without a release.
 //! - **`CLIPY_DISABLED_VIDEO_ENCODERS`**, a comma list, for QA.
@@ -46,6 +51,8 @@ pub(crate) fn can_disable(name: &str) -> bool {
 #[derive(Default)]
 struct Policy {
     retired: BTreeSet<String>,
+    /// Retired because their output did not decode (`retire_bad_output`).
+    bad_output: BTreeSet<String>,
     remote: BTreeSet<String>,
     env: BTreeSet<String>,
 }
@@ -71,7 +78,7 @@ fn parse_list(value: &str) -> BTreeSet<String> {
         .collect()
 }
 
-/// Why `name` is off, if it is: `crash`, `remote` or `env`.
+/// Why `name` is off, if it is: `crash`, `bad_output`, `remote` or `env`.
 pub(crate) fn disabled_reason(name: &str) -> Option<&'static str> {
     if !can_disable(name) {
         return None;
@@ -81,6 +88,8 @@ pub(crate) fn disabled_reason(name: &str) -> Option<&'static str> {
         Some("env")
     } else if policy.remote.contains(name) {
         Some("remote")
+    } else if policy.bad_output.contains(name) {
+        Some("bad_output")
     } else if policy.retired.contains(name) {
         Some("crash")
     } else {
@@ -109,7 +118,12 @@ pub(crate) fn set_remote_disabled(names: &[String]) {
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 struct Retired {
     version: String,
+    /// Retired after a crash.
     encoders: Vec<String>,
+    /// Retired because their output did not decode. Missing in what older
+    /// versions wrote.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    bad_output: Vec<String>,
 }
 
 /// What the marker file says was live.
@@ -123,14 +137,33 @@ struct Marker {
 /// (an update gets every encoder another try), and encoders found live in
 /// the marker are added.
 fn next_retired(stored: Option<&Retired>, crashed: &[String], current: &str) -> Option<Retired> {
-    let mut encoders: BTreeSet<String> = stored
-        .filter(|stored| stored.version == current)
+    let same_version = stored.filter(|stored| stored.version == current);
+    let mut encoders: BTreeSet<String> = same_version
         .map(|stored| stored.encoders.iter().cloned().collect())
         .unwrap_or_default();
     encoders.extend(crashed.iter().filter(|name| can_disable(name)).cloned());
-    (!encoders.is_empty()).then(|| Retired {
-        version: current.to_owned(),
+    let bad_output: BTreeSet<String> = same_version
+        .map(|stored| {
+            stored
+                .bad_output
+                .iter()
+                .filter(|name| can_disable(name))
+                .cloned()
+                .collect()
+        })
+        .unwrap_or_default();
+    retired_record(current, encoders, bad_output)
+}
+
+fn retired_record(
+    version: &str,
+    encoders: BTreeSet<String>,
+    bad_output: BTreeSet<String>,
+) -> Option<Retired> {
+    (!encoders.is_empty() || !bad_output.is_empty()).then(|| Retired {
+        version: version.to_owned(),
         encoders: encoders.into_iter().collect(),
+        bad_output: bad_output.into_iter().collect(),
     })
 }
 
@@ -264,7 +297,7 @@ pub(crate) fn init<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
         tracing::info!(
             previous_version = %stored.version,
             encoders = ?stored.encoders,
-            "app version changed; hardware video encoders retired after a crash get another try"
+            "app version changed; hardware video encoders retired after a crash or undecodable output get another try"
         );
     }
 
@@ -285,9 +318,90 @@ pub(crate) fn init<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
         }
     }
 
-    policy().lock().unwrap_or_else(|p| p.into_inner()).retired = next
-        .map(|next| next.encoders.into_iter().collect())
-        .unwrap_or_default();
+    {
+        let mut policy = policy().lock().unwrap_or_else(|p| p.into_inner());
+        policy.retired = next
+            .as_ref()
+            .map(|next| next.encoders.iter().cloned().collect())
+            .unwrap_or_default();
+        policy.bad_output = next
+            .map(|next| next.bad_output.into_iter().collect())
+            .unwrap_or_default();
+    }
+
+    let app = app.clone();
+    let _ = persister().set(Box::new(move |retired: Option<Retired>| {
+        let Ok(store) = app.store(crate::commands::SETTINGS_STORE) else {
+            return;
+        };
+        match retired.and_then(|retired| serde_json::to_value(retired).ok()) {
+            Some(value) => store.set(RETIRED_KEY, value),
+            None => {
+                store.delete(RETIRED_KEY);
+            }
+        }
+        if let Err(err) = store.save() {
+            tracing::warn!("could not save the retired video encoders: {err}");
+        }
+    }));
+}
+
+type Persist = Box<dyn Fn(Option<Retired>) + Send + Sync>;
+
+/// Saves the retired list to settings.json; set by `init`.
+fn persister() -> &'static OnceLock<Persist> {
+    static PERSIST: OnceLock<Persist> = OnceLock::new();
+    &PERSIST
+}
+
+/// Skips `name` until the next app version because its output did not
+/// decode: it turned bad during a take (`encoder_health::OutputHealth`) or a
+/// finished take did not decode back. The take itself is never stopped for
+/// this. `true` when it was not already retired for this reason. libx264
+/// and VideoToolbox are never retired.
+pub(crate) fn retire_bad_output(name: &str) -> bool {
+    if !can_disable(name) {
+        return false;
+    }
+    if !policy()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .bad_output
+        .insert(name.to_owned())
+    {
+        return false;
+    }
+    if let Some(persist) = persister().get() {
+        // Off the capture pump: settings.json is written to disk. The record
+        // is read when it is written, so two retirements close together
+        // both end up saved whichever thread runs last.
+        let spawned = std::thread::Builder::new()
+            .name("clipy-encoder-retire".into())
+            .spawn(move || {
+                let record = {
+                    let policy = policy().lock().unwrap_or_else(|p| p.into_inner());
+                    retired_record(
+                        env!("CARGO_PKG_VERSION"),
+                        policy.retired.clone(),
+                        policy.bad_output.clone(),
+                    )
+                };
+                persist(record);
+            });
+        if let Err(err) = spawned {
+            tracing::warn!("could not save the retired video encoders: {err}");
+        }
+    }
+    true
+}
+
+#[cfg(test)]
+fn forget_bad_output(name: &str) {
+    policy()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .bad_output
+        .remove(name);
 }
 
 /// settings.json key holding the last recording config from Clipy.
@@ -360,6 +474,50 @@ mod tests {
         let updated = next_retired(Some(&again), &names(&["h264_nvenc"]), "1.1.104").unwrap();
         assert_eq!(updated.version, "1.1.104");
         assert_eq!(updated.encoders, names(&["h264_nvenc"]));
+    }
+
+    #[test]
+    fn bad_output_retirement_lasts_until_the_next_version() {
+        let stored = Retired {
+            version: "1.1.105".into(),
+            encoders: Vec::new(),
+            bad_output: names(&["h264_mf", "libx264"]),
+        };
+        // Same version: kept (libx264 can never be retired), and a crash
+        // found at launch joins it.
+        let next = next_retired(Some(&stored), &names(&["h264_nvenc"]), "1.1.105").unwrap();
+        assert_eq!(next.bad_output, names(&["h264_mf"]));
+        assert_eq!(next.encoders, names(&["h264_nvenc"]));
+        // An update gives it another try.
+        assert_eq!(next_retired(Some(&stored), &[], "1.1.106"), None);
+    }
+
+    #[test]
+    fn records_from_older_versions_read_without_bad_output() {
+        let old: Retired = serde_json::from_value(
+            serde_json::json!({ "version": "1.1.104", "encoders": ["h264_mf"] }),
+        )
+        .unwrap();
+        assert!(old.bad_output.is_empty());
+        // And a record with nothing retired for bad output writes no key.
+        let value = serde_json::to_value(&old).unwrap();
+        assert!(value.get("bad_output").is_none());
+    }
+
+    #[test]
+    fn retiring_for_bad_output_skips_the_encoder_once() {
+        // h264_qsv: no other test in this module changes its state.
+        assert!(!retire_bad_output("libx264"));
+        assert!(!retire_bad_output("h264_videotoolbox"));
+        assert!(retire_bad_output("h264_qsv"));
+        assert!(!retire_bad_output("h264_qsv"), "already retired");
+        assert_eq!(disabled_reason("h264_qsv"), Some("bad_output"));
+        assert_eq!(
+            crate::encoder::usable_video_encoders(&["h264_qsv", "libx264"]),
+            ["libx264"]
+        );
+        forget_bad_output("h264_qsv");
+        assert_eq!(disabled_reason("h264_qsv"), None);
     }
 
     #[test]

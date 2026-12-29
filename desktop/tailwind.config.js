@@ -103,6 +103,9 @@ export default {
         pop: "0 10px 30px -10px rgba(10,13,22,0.3), 0 0 0 1px rgba(10,13,22,0.06)",
         soft: "0 6px 20px rgba(10,13,22,0.16)",
         modal: "0 24px 60px rgba(10,13,22,0.45)",
+        // The one coral action on a screen, and the white cards on the sheet.
+        action: "0 1px 0 rgba(255,255,255,0.28) inset, 0 10px 20px -12px rgba(230,60,28,0.85)",
+        raise: "0 1px 2px rgba(10,13,22,0.05), 0 6px 16px -10px rgba(10,13,22,0.22)",
       },
       backgroundImage: {
         "gradient-flash":

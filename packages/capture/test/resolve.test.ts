@@ -234,7 +234,7 @@ describe("resolveLinux", () => {
   it("explains a missing X display", async () => {
     const { DISPLAY: _display, ...noDisplay } = env;
     await expect(resolveLinux({ outPath: "x.mp4" }, base, DEVICES, sampler(), noDisplay, fakeRunner({}))).rejects.toThrow(
-      "no X display to record: DISPLAY is unset. Pass xDisplay or start a virtual display.",
+      "no X display to record: DISPLAY is unset. Name one with --x-display :N, or record a private virtual display with --virtual-display.",
     );
   });
 

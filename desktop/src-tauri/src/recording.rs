@@ -39,7 +39,7 @@ enum DiskUpload {
     Recovery,
     LocalTake {
         take_id: String,
-        name: Option<String>,
+        name: Option<crate::upload::RecordingName>,
         /// Set by the take's Cancel, possibly before this upload owns the
         /// controller; read once it does.
         cancel_requested: Arc<std::sync::atomic::AtomicBool>,
@@ -1260,6 +1260,10 @@ impl RecordingController {
         // duration and can clamp zoom segments to it.
         let cursor_track = active.cursor_tracker.take().map(|t| t.stop());
 
+        // The take is over for the user here; the capture, the encoder and the
+        // upload still have work to do, and none of it may keep the mouse.
+        crate::commands::release_cursor_trail_pen(app);
+
         if let Some(t) = active.ticker_task.take() {
             t.abort();
         }
@@ -1302,6 +1306,15 @@ impl RecordingController {
                     tracing::warn!("win screen.stop failed: {e:#}");
                 }
             }
+            // As on macOS above. Without this the Flare overlay stayed up
+            // until the phase went back to idle, which is after the upload:
+            // with the pen on, it kept taking the mouse and drawing over the
+            // whole display for as long as the upload took.
+            crate::commands::teardown_cursor_trail_overlay(app);
+            // The camera bubble waited for the upload in the same way, with
+            // the camera still on. It is in the picture, so it goes once the
+            // capture has ended.
+            crate::commands::teardown_webcam_bubble(app);
             if let Some(mic) = active.win_mic.take() {
                 // Waits up to 2 s for the supervisor thread; keep that off
                 // the async runtime.
@@ -1377,6 +1390,38 @@ impl RecordingController {
                     }
                 }
                 crate::telemetry::send(app, event);
+            }
+        }
+
+        // A Windows hardware encoder whose output turned bad during the take
+        // is already retired for later takes (`encoder_health`); say so. A
+        // sealed take from one that held up is read back in the background.
+        if let Some(detail) = crate::capture_health::capture_health_for(&recording_id)
+            .and_then(|report| report.video_encoder_detail)
+            .filter(|detail| crate::encoder::self_check_wanted(detail.name))
+        {
+            let report_events = active.mode != crate::types::RecordingMode::Local;
+            if detail.retired {
+                if report_events {
+                    crate::telemetry::send(
+                        app,
+                        encoder_output_invalid_event(
+                            &recording_id,
+                            detail.name,
+                            "mid_take",
+                            detail.first_bad_output.unwrap_or("bad_output"),
+                            Some(detail.bad_output),
+                        ),
+                    );
+                }
+            } else if pump_failure.is_none() && bytes_written > 0 {
+                spawn_encoder_self_check(
+                    app.clone(),
+                    recording_id.clone(),
+                    file_path.clone(),
+                    detail.name,
+                    report_events,
+                );
             }
         }
 
@@ -1495,6 +1540,8 @@ impl RecordingController {
         #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
         let mut instant_upload_cancelled = false;
         #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+        let mut instant_upload_blocked: Option<crate::capture::failure::CaptureFailure> = None;
+        #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
         {
             let mode = active.mode;
             match mode {
@@ -1523,6 +1570,13 @@ impl RecordingController {
                                     instant_upload_cancelled = true;
                                 } else {
                                     tracing::error!("uploader finish failed: {message}");
+                                    // A network that refuses Clipy's
+                                    // certificate gets a sentence the user
+                                    // can act on instead of the chain.
+                                    instant_upload_blocked = crate::capture::failure::network_blocked(
+                                        &err,
+                                        crate::capture::failure::NETWORK_BLOCKED_RECOVER,
+                                    );
                                 }
                                 *self.last_upload_outcome.lock() =
                                     Some((recording_id.clone(), Err(message.clone())));
@@ -1619,6 +1673,21 @@ impl RecordingController {
             if instant_upload_cancelled {
                 return Err(anyhow::Error::new(crate::upload::UploadCancelled)
                     .context("recording saved locally but upload did not complete"));
+            }
+            if let Some(blocked) = instant_upload_blocked {
+                // Stop from the recording controls has no error line of its
+                // own, so say it where the user will see it either way.
+                use tauri_plugin_notification::NotificationExt;
+                if let Err(err) = app
+                    .notification()
+                    .builder()
+                    .title(crate::edition::APP_NAME)
+                    .body(crate::i18n::localize_message(blocked.message()))
+                    .show()
+                {
+                    tracing::warn!("network blocked notification failed: {err:#}");
+                }
+                return Err(anyhow::Error::new(blocked));
             }
             bail!("recording saved locally but upload did not complete: {error}");
         }
@@ -1757,7 +1826,7 @@ impl RecordingController {
         bearer: String,
         file_path: PathBuf,
         take_id: String,
-        name: Option<String>,
+        name: Option<crate::upload::RecordingName>,
         cancel_requested: Arc<std::sync::atomic::AtomicBool>,
     ) -> Result<ShareLinkDto> {
         self.upload_from_disk(
@@ -1881,7 +1950,16 @@ impl RecordingController {
                 // Offline: say so plainly and keep the file, so the user can
                 // try again once the connection is back. Anything else keeps
                 // its chain.
-                if crate::api_error::is_offline(&err) {
+                if let Some(blocked) = crate::capture::failure::network_blocked(
+                    &err,
+                    if local {
+                        crate::capture::failure::NETWORK_BLOCKED_START
+                    } else {
+                        crate::capture::failure::NETWORK_BLOCKED_RECOVER
+                    },
+                ) {
+                    anyhow::Error::new(blocked)
+                } else if crate::api_error::is_offline(&err) {
                     anyhow::Error::new(crate::capture::failure::CaptureFailure::new(
                         "offline",
                         if local {
@@ -2053,6 +2131,9 @@ impl RecordingController {
             if let Some(tracker) = active.cursor_tracker.take() {
                 let _ = tracker.stop();
             }
+            // Nothing of this take is kept, so its overlay goes before the
+            // capture and the uploader are waited for.
+            crate::commands::teardown_cursor_trail_overlay(app);
             if let Some(t) = active.ticker_task.take() {
                 t.abort();
             }
@@ -4441,7 +4522,87 @@ fn even_f64(value: f64) -> f64 {
     ((value / 2.0).round() * 2.0).max(2.0)
 }
 
-fn probe_mp4_duration_ms(path: &std::path::Path) -> Option<u64> {
+/// `recording_encoder_output_invalid`: a Windows hardware encoder whose
+/// output did not decode, at `stage` `mid_take` or `post_stop`.
+fn encoder_output_invalid_event(
+    recording_id: &str,
+    encoder: &'static str,
+    stage: &'static str,
+    error_name: &str,
+    bad_output: Option<u64>,
+) -> crate::telemetry::Event {
+    crate::telemetry::Event::new(crate::telemetry::RECORDING_ENCODER_OUTPUT_INVALID)
+        .recording(recording_id)
+        .stage(stage)
+        .maybe_error_name(Some(error_name))
+        .measure("video_encoder", Some(encoder))
+        .measure("video_bad_output", bad_output)
+        .measure(
+            "gpu_vendor",
+            crate::capture_health::gpu_adapters().map(|gpu| gpu.vendor),
+        )
+}
+
+/// Reads back the start of a sealed take from a Windows hardware encoder
+/// (`encoder::check_recorded_video`) on its own thread, so the share link
+/// and the upload never wait for it, and retires the encoder until the next
+/// update when the take does not decode.
+fn spawn_encoder_self_check<R: Runtime + 'static>(
+    app: AppHandle<R>,
+    recording_id: String,
+    path: PathBuf,
+    encoder: &'static str,
+    report_events: bool,
+) {
+    let spawned = std::thread::Builder::new()
+        .name("clipy-encoder-check".into())
+        .spawn(move || {
+            let started = Instant::now();
+            let outcome = crate::encoder::check_recorded_video(&path);
+            let elapsed_ms = started.elapsed().as_millis() as u64;
+            match &outcome {
+                crate::encoder_health::SelfCheck::Failed { reason } => {
+                    let newly_retired = crate::encoder_guard::retire_bad_output(encoder);
+                    tracing::error!(
+                        encoder,
+                        reason = %reason,
+                        newly_retired,
+                        elapsed_ms,
+                        "a finished take did not decode back; later takes skip this hardware encoder until the next update"
+                    );
+                    if report_events {
+                        crate::telemetry::send(
+                            &app,
+                            encoder_output_invalid_event(
+                                &recording_id,
+                                encoder,
+                                "post_stop",
+                                reason,
+                                None,
+                            ),
+                        );
+                    }
+                }
+                crate::encoder_health::SelfCheck::Passed { packets, frames } => tracing::info!(
+                    encoder,
+                    packets,
+                    frames,
+                    elapsed_ms,
+                    "finished take decodes back"
+                ),
+                crate::encoder_health::SelfCheck::Skipped { reason } => tracing::info!(
+                    encoder,
+                    reason,
+                    "finished take not read back"
+                ),
+            }
+        });
+    if let Err(err) = spawned {
+        tracing::warn!("could not start the finished-take check: {err}");
+    }
+}
+
+pub(crate) fn probe_mp4_duration_ms(path: &std::path::Path) -> Option<u64> {
     // The user-facing Studio timeline must match the finalized MP4, not
     // wall-clock stop latency. FFmpeg reports container duration in
     // AV_TIME_BASE units.
@@ -5399,6 +5560,8 @@ async fn start_capture<R: Runtime>(
                 video_encoder: Some(encoder.video_encoder_name()),
                 video_ts_corrections: Some(encoder.video_ts_corrections()),
                 video_packets_dropped: Some(encoder.video_packets_dropped()),
+                // The Mac pump keeps reporting what it always did.
+                video_encoder_detail: None,
             },
         );
         encoder.finish().context("Mp4Encoder::finish")?;
@@ -7708,6 +7871,7 @@ async fn start_capture<R: Runtime>(
                 video_encoder: Some(encoder.video_encoder_name()),
                 video_ts_corrections: Some(encoder.video_ts_corrections()),
                 video_packets_dropped: Some(encoder.video_packets_dropped()),
+                video_encoder_detail: Some(encoder.video_report()),
             },
         );
         encoder.finish().context("Mp4Encoder::finish (Windows)")?;
@@ -8078,8 +8242,8 @@ async fn start_capture<R: Runtime>(
     Ok(())
 }
 
-/// Hides the paste pop-up (dictated words) and the clipboard picker before a
-/// Linux take reads its first frame. Linux cannot keep a window out of the
+/// Hides the paste pop-up (dictated words), the clipboard picker and a tip
+/// card before a Linux take reads its first frame. Linux cannot keep a window out of the
 /// capture: the pop-up only notices a take on its 250 ms poll and the picker
 /// on the phase event, both too late for a take with no countdown (agent
 /// bridge, Talk Show, countdown 0). Done on the main thread, so the hide has
@@ -8115,6 +8279,19 @@ fn hide_private_windows_for_take<R: Runtime>(app: &AppHandle<R>) {
                 }
             }
             tracing::info!(window = label, "hid a private window before the take's first frame");
+        }
+        // A tip card (`tips.rs`) goes back to its queue and shows after the take.
+        match wry {
+            Some(wry) => {
+                if crate::tips::hide_for_take(wry) {
+                    tracing::info!(window = "tip", "hid a private window before the take's first frame");
+                }
+            }
+            None => {
+                if let Some(window) = app.get_webview_window("tip") {
+                    let _ = window.hide();
+                }
+            }
         }
         if let Some(display) = gtk::gdk::Display::default() {
             display.sync();
@@ -8480,6 +8657,35 @@ mod pause_window_tests {
         let anchor = t0 + ms(12_500);
         assert_eq!(win_timeline_offset(&pause, anchor, anchor), ms(0));
         assert_eq!(win_timeline_offset(&pause, anchor, anchor + ms(5_000)), ms(5_000));
+    }
+
+    /// The overlay takes every click on its display while the pen is on. Only
+    /// `set_phase(Idle)` used to remove it on Windows and Linux, and that
+    /// comes after the upload.
+    #[test]
+    fn the_pen_overlay_is_gone_before_stop_or_cancel_waits_for_the_upload() {
+        let source = include_str!("recording.rs").replace("\r\n", "\n");
+        let body = |name: &str, end: &str| {
+            let from = source.find(name).expect("function");
+            let len = source[from..].find(end).expect("end of function");
+            source[from..from + len].to_string()
+        };
+        let teardown = "crate::commands::teardown_cursor_trail_overlay(app)";
+
+        let stop = body("pub async fn stop<R", "(uploader.finish)()");
+        let released = stop
+            .find("release_cursor_trail_pen(app)")
+            .expect("pen released");
+        let mac_capture = stop.find("active.screen.take()").expect("mac capture");
+        let pc_capture = stop.find("active.win_screen.take()").expect("pc capture");
+        assert!(released < mac_capture && released < pc_capture);
+        // Once for each platform, after its capture has ended: strokes are
+        // part of the picture until then.
+        assert!(stop[mac_capture..pc_capture].contains(teardown));
+        assert!(stop[pc_capture..].contains(teardown));
+
+        let cancel = body("pub async fn cancel<R", "(uploader.abort)()");
+        assert!(cancel.contains(teardown));
     }
 
     #[test]

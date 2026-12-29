@@ -24,13 +24,10 @@ I changed three things to keep the sample small and safe to publish. Everything 
 2. `recording.mp4` (about 5 MB) is not included. The `Video:` line says so.
 3. In `status.json` the absolute path of the file on my computer was replaced with `recording.arec`.
 
-Check it yourself:
+Check it yourself from the root of this repository (Node 18 or newer, and git):
 
 ```bash
-mkdir -p arec/validator arec/bin && cd arec
-curl -fso validator/validate.mjs https://raw.githubusercontent.com/arecformat/arec/main/validator/validate.mjs
-curl -fso bin/arec-validate.mjs https://raw.githubusercontent.com/arecformat/arec/main/bin/arec-validate.mjs
-node bin/arec-validate.mjs --strict ../docs/examples/sample/recording.arec
+npx -y --allow-git=root github:arecformat/arec --strict docs/examples/sample/recording.arec
 ```
 
 It prints `PASS` and `1/1 documents conform to AREC 1.4 (strict producer check).` Every relative path in the file (the two frames and four JSON files) points at a file that exists in the folder.

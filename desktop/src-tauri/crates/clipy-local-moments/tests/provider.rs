@@ -26,8 +26,7 @@ fn input() -> Input {
     }
 }
 
-const GOOD: &str =
-    r#"{"moments":[{"timestamp_ms":1000,"reason":"The speaker points at the item."}]}"#;
+const GOOD: &str = r#"{"moments":[{"line":1,"quote":"the confidential","caption":"Roadmap item being pointed at"}]}"#;
 
 fn config(base_url: &str) -> ProviderConfig {
     let mut c = ProviderConfig::new(base_url, "test/model").with_api_key("sk-test-secret");
@@ -65,12 +64,14 @@ async fn sends_the_planner_request() {
     assert_eq!(body["max_tokens"], 4096);
     assert_eq!(body["response_format"]["type"], "json_object");
     assert_eq!(body["messages"][0]["role"], "system");
-    assert_eq!(body["messages"][0]["content"], SYSTEM_PROMPT);
-    let user: Value =
-        serde_json::from_str(body["messages"][1]["content"].as_str().unwrap()).unwrap();
-    assert_eq!(user["durationMs"], 10_000);
-    assert_eq!(user["transcript"][0]["text"], SECRET_WORDS);
-    assert_eq!(user["cursorContext"], Value::Null);
+    let system = body["messages"][0]["content"].as_str().unwrap();
+    assert!(system.starts_with(SYSTEM_PROMPT));
+    assert!(system.contains("Caption language: English."));
+    assert_eq!(body["messages"][1]["role"], "user");
+    assert_eq!(
+        body["messages"][1]["content"],
+        format!("[1] 0:01.0 {SECRET_WORDS}")
+    );
 }
 
 #[tokio::test]
@@ -356,7 +357,7 @@ async fn does_not_retry_a_400_about_something_else() {
 async fn retries_invalid_output_then_reports_it() {
     let server = serve(|n| match n {
         0 => Reply::completion("not json"),
-        1 => Reply::completion(r#"{"moments":[{"timestamp_ms":99999,"reason":"after the end"}]}"#),
+        1 => Reply::completion(r#"{"moments":[{"line":"last","caption":"No line number"}]}"#),
         _ => Reply::completion(GOOD),
     })
     .await;
@@ -366,7 +367,7 @@ async fn retries_invalid_output_then_reports_it() {
     assert_eq!(server.requests().len(), 3);
 
     let server = serve(|_| {
-        Reply::completion(r#"{"moments":[{"timestamp_ms":1,"reason":"ok","extra":true}]}"#)
+        Reply::completion(r#"{"moments":[{"timestamp_ms":1000,"reason":"The old answer format"}]}"#)
     })
     .await;
     let error = plan_with_provider(&input(), &config(&server.base_url))
@@ -565,5 +566,97 @@ async fn never_asks_without_a_transcript_or_with_invalid_input() {
         .await
         .unwrap_err();
     assert!(matches!(error, PlannerError::InvalidConfig(_)), "{error:?}");
+    assert!(server.requests().is_empty());
+}
+
+/// A long recording: one sentence every 20 seconds.
+fn long_input(minutes: u64) -> Input {
+    Input {
+        duration_ms: minutes * 60_000,
+        transcript: (0..minutes * 3)
+            .map(|i| TranscriptSegment {
+                start_ms: (i * 20_000 + 1000) as f64,
+                end_ms: (i * 20_000 + 4000) as f64,
+                text: format!("Look at item number {i} here."),
+            })
+            .collect(),
+        ..Input::default()
+    }
+}
+
+/// The line numbers a request may point at (context lines are marked).
+fn askable_lines(body: &str) -> Vec<usize> {
+    let body: Value = serde_json::from_str(body).unwrap();
+    let content = body["messages"][1]["content"].as_str().unwrap().to_string();
+    content
+        .lines()
+        .filter(|l| l.starts_with('[') && !l.contains("(context"))
+        .map(|l| l[1..l.find(']').unwrap()].parse().unwrap())
+        .collect()
+}
+
+#[tokio::test]
+async fn a_long_recording_is_asked_about_in_windows_that_cover_every_line() {
+    let server = serve(|_| Reply::completion(r#"{"moments":[]}"#)).await;
+    let input = long_input(20);
+    plan_with_provider(&input, &config(&server.base_url))
+        .await
+        .unwrap();
+    let requests = server.requests();
+    assert_eq!(requests.len(), 4);
+    let mut lines: Vec<usize> = requests
+        .iter()
+        .flat_map(|r| askable_lines(&r.body))
+        .collect();
+    lines.sort_unstable();
+    assert_eq!(lines, (1..=input.transcript.len()).collect::<Vec<_>>());
+}
+
+#[tokio::test]
+async fn a_cut_off_answer_halves_the_window() {
+    let server = serve(|n| match n {
+        0..=2 => Reply::completion(r#"{"moments":[{"line":1,"quote":"Look at"#),
+        _ => Reply::completion(r#"{"moments":[]}"#),
+    })
+    .await;
+    let input = long_input(5);
+    plan_with_provider(&input, &config(&server.base_url))
+        .await
+        .unwrap();
+    let requests = server.requests();
+    assert_eq!(requests.len(), 5);
+    let mut lines: Vec<usize> = requests[3..]
+        .iter()
+        .flat_map(|r| askable_lines(&r.body))
+        .collect();
+    lines.sort_unstable();
+    assert_eq!(lines, askable_lines(&requests[0].body));
+}
+
+#[tokio::test]
+async fn the_reasoning_form_is_kept_for_later_windows() {
+    let server = serve(|n| match n {
+        0 => refuses("max_tokens"),
+        _ => Reply::completion(r#"{"moments":[]}"#),
+    })
+    .await;
+    plan_with_provider(&long_input(20), &config(&server.base_url))
+        .await
+        .unwrap();
+    let last = server.requests().pop().unwrap();
+    let body: Value = serde_json::from_str(&last.body).unwrap();
+    assert_eq!(body["max_completion_tokens"], 4096);
+    assert!(body.get("max_tokens").is_none());
+}
+
+#[tokio::test]
+async fn a_transcript_without_words_is_not_asked_about() {
+    let server = serve(|_| Reply::completion(GOOD)).await;
+    let mut silent = input();
+    silent.transcript[0].text = "... \u{2026}".into();
+    let plan = plan_with_provider(&silent, &config(&server.base_url))
+        .await
+        .unwrap();
+    assert_eq!(plan.planner, Planner::Rules);
     assert!(server.requests().is_empty());
 }

@@ -4,7 +4,9 @@
 #    native-deps tree (downloaded by `scripts/setup-native-deps.mjs`).
 #    This is what makes the .dmg self-contained: the same framework
 #    that's bundled into the app's `Contents/Frameworks/` provides the
-#    headers + dylibs the Rust compile links against.
+#    headers + dylibs the Rust compile links against. On Windows the
+#    same script unpacks a shared FFmpeg 7.1 build there, and on Linux
+#    it links the system FFmpeg.
 #
 # 2. `PKG_CONFIG_PATH` + `BINDGEN_EXTRA_CLANG_ARGS` — fallback for devs
 #    who skipped `pnpm setup:native-deps` and have `brew install

@@ -22,6 +22,7 @@ body:
         - plugins/watch (/watch)
         - plugins/record (/record)
         - plugins/clipy-record (Record button)
+        - plugins/agent-recorder (Agent Recorder)
         - CI or scripts
         - Docs
     validations:

@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { LOCAL_EDITION } from "./edition";
+import type { ReportFactsDto } from "./problemReport";
 import { isLinux } from "./platform";
 
 /**
@@ -302,6 +303,16 @@ export function beginSignIn(): Promise<void> {
 }
 
 /**
+ * Signs in with a `clipy://auth?code=…&state=…` link the user copied from the
+ * browser's "You're signed in" page, for when the browser could not open the
+ * app. Rejects with `not_a_sign_in_link`, `stale_link`, or the exchange error.
+ */
+export function signInWithPastedLink(url: string): Promise<void> {
+  if (LOCAL_EDITION) return cloudOnly();
+  return invoke<void>("sign_in_with_pasted_link", { url });
+}
+
+/**
  * Dev-only escape hatch. The Rust command is gated on
  * `#[cfg(debug_assertions)]`, so this throws on release builds. The dev
  * Login UI exposes it as a "Paste sign-in URL" input because the dev
@@ -593,6 +604,17 @@ export function onAuthStateChanged(
   return listenIfAvailable<AuthStateDto>("auth-state-changed", (event) => handler(event.payload));
 }
 
+/** Why a sign-in link that reached the app did not sign in (`auth::SignInFailure`). */
+export type SignInFailureReason = "certificate" | "unreachable" | "refused" | "stale_link";
+
+/** A sign-in link reached the app but signing in did not finish. */
+export function onSignInFailed(handler: (reason: SignInFailureReason) => void): Promise<UnlistenFn> {
+  if (LOCAL_EDITION) return Promise.resolve(() => {});
+  return listenIfAvailable<{ reason: SignInFailureReason }>("auth-sign-in-failed", (event) =>
+    handler(event.payload.reason),
+  );
+}
+
 export function onRecordingStateChanged(
   handler: (state: RecordingStateDto) => void
 ): Promise<UnlistenFn> {
@@ -668,6 +690,10 @@ export interface LocalRecordingListingDto {
 
 export function listLocalRecordings(): Promise<LocalRecordingListingDto> {
   return invoke<LocalRecordingListingDto>("list_local_recordings");
+}
+
+export function getLocalRetentionDays(): Promise<number> {
+  return invoke<number>("get_local_retention_days");
 }
 
 /** Saves the retention period (7, 14 or 30 days, or 0 for never). A shorter
@@ -766,6 +792,9 @@ export interface RecordingGateDto {
   gate: RecordingGateLevel | null;
   quota: RecordingQuota | null;
   offer: RecordingOffer | null;
+  /** The gate is for cloud recordings only: the trial still runs, so Show and
+   *  recording on this computer keep working. */
+  localAllowed: boolean;
 }
 
 function isGateLevel(value: unknown): value is RecordingGateLevel {
@@ -807,6 +836,15 @@ export function coerceOffer(value: unknown): RecordingOffer | null {
 }
 
 /**
+ * The server's upgrade text and running offer, unchecked: `lib/upgradeOffer.ts`
+ * reads it. Null when the lookup failed.
+ */
+export async function getUpgradeOffer(locale: string): Promise<unknown> {
+  if (LOCAL_EDITION) return null;
+  return invoke<unknown>("get_upgrade_offer", { locale });
+}
+
+/**
  * The recording gate for the signed-in account, so a gated user sees the card
  * before picking a source instead of after the countdown.
  *
@@ -821,11 +859,13 @@ export async function getRecordingGate(): Promise<RecordingGateDto> {
     gate?: unknown;
     quota?: unknown;
     offer?: unknown;
+    localAllowed?: unknown;
   }>("get_recording_gate");
   return {
     gate: isGateLevel(raw?.gate) ? raw.gate : null,
     quota: coerceQuota(raw?.quota),
     offer: coerceOffer(raw?.offer),
+    localAllowed: raw?.localAllowed === true,
   };
 }
 
@@ -1087,7 +1127,8 @@ export function requestDesktopPermission(
 }
 
 export function openPrivacySettings(
-  pane: DesktopPermission,
+  /** "keyboard" is macOS only: what the Fn key does by itself. */
+  pane: DesktopPermission | "keyboard",
 ): Promise<void> {
   return invoke<void>("open_privacy_settings", { pane });
 }
@@ -1508,9 +1549,14 @@ export function setRecorderShortcut(action: RecorderShortcutAction, hotkey: stri
   return invoke<void>("set_recorder_shortcut", { action, hotkey });
 }
 
+/** Puts every shortcut and talk key back to its default. Returns the start/stop key. */
+export function resetShortcuts(): Promise<string> {
+  return invoke<string>("reset_shortcuts");
+}
+
 // ─── Talk to your agent ─────────────────────────────────────────────────────
 
-/** `off`, a modifier, or a function key `f1`..`f20`. Set from Settings → Shortcuts. */
+/** `off`, a modifier, a function key `f1`..`f20`, or a combination ("Ctrl+KeyD"). Set from Settings → Shortcuts. */
 export type TalkKey =
   | "off"
   | "option"
@@ -1519,11 +1565,20 @@ export type TalkKey =
   | "right_control"
   | "fn"
   | "right_shift"
-  | `f${number}`;
+  | "right_command"
+  | `f${number}`
+  | `${string}+${string}`;
 /** Show pastes words and the recording; dictate pastes words only. */
-export type TalkKind = "show" | "dictate";
+export type TalkKind = "show" | "dictate" | "do";
 /** What macOS does on a Fn press; anything but "nothing" opens over a Fn take. */
 export type FnUsage = "nothing" | "input_source" | "emoji" | "dictation";
+
+/** `app`: `app` opens with the key too. `taken`: some app holds it. `filter_keys`: held long, it turns on Windows' Filter Keys. */
+export interface TalkKeyClash {
+  kind: TalkKind;
+  reason: "app" | "taken" | "filter_keys";
+  app: string | null;
+}
 
 export interface TalkSettingsDto {
   /** False where talk is not built (or not usable: Wayland on Linux). */
@@ -1538,11 +1593,19 @@ export interface TalkSettingsDto {
   key: TalkKey;
   /** The dictate key: words only. */
   dictateKey: TalkKey;
+  /** The Do key: say a task and Clipy does it. A default in the beta only. */
+  doKey: TalkKey;
+  /** Do is turned on (Settings, Do), so its key can be set. */
+  doOn: boolean;
   /** Pause Apple Music, Spotify or the TV app while a take runs. Off by default. */
   pauseMedia: boolean;
   /** Play a sound when a take starts, ends or is thrown away. On by default. */
   sounds: boolean;
   fnUsage: FnUsage | null;
+  /** What else answers to these keys while other apps are in front, at most one per key. */
+  clashes: TalkKeyClash[];
+  /** A Show take has been pasted at least once. */
+  showUsed: boolean;
 }
 
 export function getTalkSettings(): Promise<TalkSettingsDto> {
@@ -1552,6 +1615,7 @@ export function getTalkSettings(): Promise<TalkSettingsDto> {
 export function setTalkSettings(change: {
   key?: TalkKey;
   dictateKey?: TalkKey;
+  doKey?: TalkKey;
   pauseMedia?: boolean;
   sounds?: boolean;
 }): Promise<void> {
@@ -1560,6 +1624,7 @@ export function setTalkSettings(change: {
     dictateKey: change.dictateKey ?? null,
     pauseMedia: change.pauseMedia ?? null,
     sounds: change.sounds ?? null,
+    doKey: change.doKey ?? null,
   });
 }
 
@@ -1857,10 +1922,9 @@ export function setDictationStyle(style: DictationStyleId): Promise<DictationSty
 
 /** Dictation languages, the ids `dictation_language.rs` stores. */
 export const DICTATION_LANGUAGE_IDS = [
-  "auto",
   "en",
-  "hi+en",
   "hi",
+  "ar",
   "es",
   "fr",
   "de",
@@ -1880,17 +1944,18 @@ export type DictationLanguageId = (typeof DICTATION_LANGUAGE_IDS)[number];
 export interface DictationLanguageDto {
   /** False in Clipy Local, which has no Clipy cloud to dictate with. */
   supported: boolean;
-  language: DictationLanguageId;
+  /** None is Automatic. */
+  languages: DictationLanguageId[];
   /** This computer's language tag (`en-IN`), or null when unreadable. */
   device: string | null;
 }
 
-export function getDictationLanguage(): Promise<DictationLanguageDto> {
-  return invoke<DictationLanguageDto>("get_dictation_language");
+export function getDictationLanguages(): Promise<DictationLanguageDto> {
+  return invoke<DictationLanguageDto>("get_dictation_languages");
 }
 
-export function setDictationLanguage(language: DictationLanguageId): Promise<DictationLanguageDto> {
-  return invoke<DictationLanguageDto>("set_dictation_language", { language });
+export function setDictationLanguages(languages: DictationLanguageId[]): Promise<DictationLanguageDto> {
+  return invoke<DictationLanguageDto>("set_dictation_languages", { languages });
 }
 
 export interface ClipyTranscriptionDto {
@@ -1905,6 +1970,14 @@ export interface ClipyTranscriptionDto {
    * Absent on the Mac and from older builds.
    */
   recommended?: ClipyRecommendationDto | null;
+  /**
+   * While the automatic choice decides (nothing chosen in "Transcribe
+   * with"): where the speech model on this computer stands. Clipy cloud
+   * transcribes until it is `ready` (downloaded, warmed up and fast enough
+   * here); `slow` keeps Clipy cloud with the model as its fallback. Absent
+   * once the user chose, and from older builds.
+   */
+  modelState?: "none" | "checking" | "ready" | "slow" | null;
 }
 
 export interface ClipyRecommendationDto {
@@ -1921,6 +1994,15 @@ export function getClipyTranscription(): Promise<ClipyTranscriptionDto> {
 
 export function setClipyTranscription(on: boolean): Promise<ClipyTranscriptionDto> {
   return invoke<ClipyTranscriptionDto>("set_clipy_transcription", { on });
+}
+
+/** Recordings made on this computer stay on it, although someone is signed in. Official app only. */
+export function getRecordingsOnDevice(): Promise<boolean> {
+  return invoke<boolean>("get_recordings_on_device");
+}
+
+export function setRecordingsOnDevice(on: boolean): Promise<boolean> {
+  return invoke<boolean>("set_recordings_on_device", { on });
 }
 
 export function downloadTranscriptionModel(model: string): Promise<void> {
@@ -2361,7 +2443,8 @@ export interface LocalRecordingDto {
   /** The title an agent gave at start, or the name the user gave it. */
   title?: string | null;
   directory: string;
-  videoPath: string;
+  /** Null until the video is written, and once it was moved or deleted. */
+  videoPath: string | null;
   arecPath: string;
   durationMs: number;
   recordedAtMs: number;
@@ -2415,7 +2498,10 @@ export interface LocalLibraryRowDto {
   id: string;
   stage: string;
   message: string;
+  /** Moves with every processing stage; show `recordedAtMs` instead. */
   updatedAtMs: number;
+  /** When the recording was made, as the viewer shows it. */
+  recordedAtMs: number;
   bytes: number;
   kept: boolean;
   expiresAtMs: number | null;
@@ -2580,6 +2666,349 @@ export function onDictationPillLevel(handler: (level: number) => void): Promise<
   );
 }
 
+// ─── Do and Guide ───────────────────────────────────────────────────────────
+//
+// Clipy carries out a task in the person's apps, or shows where to click
+// (`act.rs`). The windows only show state and send answers: whether an answer
+// counts is decided in Rust.
+
+export type ActMode = "preview" | "background" | "drive" | "guide";
+export type ActBrain = "claude" | "codex" | "provider" | "local";
+export type ActLocalApp = "ollama" | "lmStudio";
+
+export interface ActDestination {
+  kind: "claudePlan" | "codexPlan" | "provider" | "thisComputer";
+  name: string;
+  host: string;
+  pictures: boolean;
+}
+
+export interface ActSettingsDto {
+  supported: boolean;
+  enabled: boolean;
+  mode: ActMode;
+  driveAllowed: boolean;
+  brain: ActBrain;
+  /** Goes on when `brain` has reached its limit; null for none. */
+  backup: ActBrain | null;
+  pictures: boolean;
+  record: boolean;
+  localApp: ActLocalApp;
+  localModel: string;
+  driver: { ready: boolean; version: string; supported: boolean };
+  /** Where a task's data would go; null while the choice is not complete. */
+  destination: ActDestination | null;
+  problem: string | null;
+  agreed: boolean;
+  /** The same three for the backup. */
+  backupDestination: ActDestination | null;
+  backupProblem: string | null;
+  backupAgreed: boolean;
+  /** What the person taught it; null where it cannot be taught. */
+  taught: ActTaught[] | null;
+  /** The model that picks controls on this Mac. Null in a build without it. */
+  controlModel: ActControlModel | null;
+}
+
+/** `said` empty: it counts for every task. */
+export interface ActTaught {
+  said: string;
+  means: string;
+}
+
+export interface ActControlModel {
+  /** False on a Mac that cannot run it: the page says what it needs. */
+  runs: boolean;
+  on: boolean;
+  installed: boolean;
+  downloading: boolean;
+  /** What a stopped download left, to go on from. */
+  keptBytes: number;
+  sizeBytes: number;
+}
+
+export type ActSettingsChange = Partial<
+  Pick<
+    ActSettingsDto,
+    "enabled" | "mode" | "driveAllowed" | "brain" | "backup" | "pictures" | "record" | "localApp" | "localModel"
+  > & { controlModel: boolean }
+>;
+
+export type ActInstallProgress =
+  | { stage: "downloading"; received: number; total: number | null }
+  | { stage: "checking" }
+  | { stage: "unpacking" }
+  | { stage: "done" };
+
+export function getActSettings(): Promise<ActSettingsDto> {
+  return invoke<ActSettingsDto>("get_act_settings");
+}
+
+export function setActSettings(change: ActSettingsChange): Promise<ActSettingsDto> {
+  return invoke<ActSettingsDto>("set_act_settings", { change });
+}
+
+/** Agrees to exactly the destination that was shown. */
+export function agreeAct(destination: ActDestination): Promise<ActSettingsDto> {
+  return invoke<ActSettingsDto>("agree_act", { destination });
+}
+
+export function actTeach(taught: ActTaught): Promise<ActSettingsDto> {
+  return invoke<ActSettingsDto>("act_teach", { taught });
+}
+
+export function actForget(taught: ActTaught): Promise<ActSettingsDto> {
+  return invoke<ActSettingsDto>("act_forget", { taught });
+}
+
+export function installActDriver(): Promise<ActSettingsDto> {
+  return invoke<ActSettingsDto>("install_act_driver");
+}
+
+/** Downloads the model that picks controls (3.2 GB) and turns it on. */
+export function downloadActControlModel(): Promise<ActSettingsDto> {
+  return invoke<ActSettingsDto>("download_act_control_model");
+}
+
+export function cancelActControlModelDownload(): Promise<void> {
+  return invoke("cancel_act_control_model_download");
+}
+
+export function removeActControlModel(): Promise<ActSettingsDto> {
+  return invoke<ActSettingsDto>("remove_act_control_model");
+}
+
+export function onActControlModelProgress(
+  handler: (progress: { received: number; total: number }) => void,
+): Promise<UnlistenFn> {
+  return listenIfAvailable<{ received: number; total: number }>("act-control-model-progress", (event) => handler(event.payload));
+}
+
+export function onActSettingsChanged(handler: () => void): Promise<UnlistenFn> {
+  return listenIfAvailable("act-settings-changed", () => handler());
+}
+
+export function onActInstallProgress(handler: (progress: ActInstallProgress) => void): Promise<UnlistenFn> {
+  return listenIfAvailable<ActInstallProgress>("act-driver-progress", (event) => handler(event.payload));
+}
+
+export type ActStepStatus = "running" | "done" | "failed" | "refused" | "declined" | "planned" | "waiting";
+
+export type ActCard =
+  | {
+      kind: "confirm";
+      id: string;
+      risk: string;
+      what: string;
+      why: string;
+      place: string | null;
+      expiresAtMs: number;
+      totalMs: number;
+    }
+  | { kind: "paused"; byPerson: boolean }
+  /** `at` of `of`: the step of a tutorial. */
+  | { kind: "step"; n: number; text: string; at: number | null; of: number | null }
+  | {
+      kind: "ended";
+      how: "done" | "question" | "limit" | "stopped" | "failed" | "lost" | "taught" | "notTaught";
+      summary: string;
+      steps: Array<{ n: number; label: string; status: ActStepStatus }>;
+      recording: boolean;
+      guide: boolean;
+      /** That the backup went on, when it did. */
+      note: string | null;
+      /** It failed at a usage limit that is over then. */
+      againAtMs: number | null;
+      /** Whether it can be saved to repeat, or why not. */
+      saving: "no" | "offer" | { cannot: ActUnsaveable };
+      /** A saved task that did not fit any more: an AI can do the rest. */
+      finish: boolean;
+    };
+
+export type ActUnsaveable = "place" | "drag" | "text" | "address" | "other";
+
+/** What the window of a saved task asks for: its name, or the texts it needs. */
+export type ActTaskForm =
+  | { kind: "save"; name: string; texts: Array<{ field: string; text: string; secret: boolean }> }
+  | { kind: "fill"; id: string; name: string; fields: string[] };
+
+export interface SavedTasksDto {
+  tasks: Array<{ id: string; name: string; steps: number; asks: string[] }>;
+  /** The last task, while it can still be saved. */
+  last: string | null;
+}
+
+export interface ActUi {
+  phase: "listening" | "hearing" | "thinking" | "working" | "paused" | "done" | "failed" | "stopped";
+  mode: ActMode | null;
+  task: string;
+  line: string;
+  /** Do mode: no key is held, and a pause starts the task. */
+  handsFree: boolean;
+  recording: "window" | "display" | null;
+  card: ActCard | null;
+}
+
+export interface ActBounds {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+export type ActShape =
+  | { kind: "point"; x: number; y: number; bounds?: ActBounds | null; label?: string | null }
+  | { kind: "circle"; x: number; y: number; r: number; label?: string | null }
+  | { kind: "arrow"; x1: number; y1: number; x2: number; y2: number; label?: string | null }
+  | { kind: "highlight"; x: number; y: number; w: number; h: number; label?: string | null }
+  | { kind: "clear" };
+
+/** In the marks window's own pixels. */
+export interface ActMarks {
+  target: ActBounds | null;
+  shapes: ActShape[];
+}
+
+export function getActUi(): Promise<ActUi | null> {
+  return invoke<ActUi | null>("act_ui_state");
+}
+
+export function onActUi(handler: (ui: ActUi | null) => void): Promise<UnlistenFn> {
+  return listenIfAvailable<ActUi | null>("act-ui", (event) => handler(event.payload));
+}
+
+export function onActLevel(handler: (level: number) => void): Promise<UnlistenFn> {
+  return listenIfAvailable<number>("act-level", (event) => handler(Number(event.payload) || 0));
+}
+
+export function getActMarks(): Promise<ActMarks> {
+  return invoke<ActMarks>("act_marks_state");
+}
+
+export function onActMarks(handler: (marks: ActMarks) => void): Promise<UnlistenFn> {
+  return listenIfAvailable<ActMarks>("act-marks", (event) => handler(event.payload));
+}
+
+export function actCardHeight(height: number): Promise<void> {
+  return invoke<void>("act_card_height", { height });
+}
+
+export function actAnswer(id: string, allow: boolean): Promise<void> {
+  return invoke<void>("act_answer", { id, allow });
+}
+
+export function actContinue(): Promise<void> {
+  return invoke<void>("act_continue");
+}
+
+export function actStop(): Promise<void> {
+  return invoke<void>("act_stop");
+}
+
+export function actDismiss(): Promise<void> {
+  return invoke<void>("act_dismiss");
+}
+
+/** Opens the finished task in the Local viewer, or in the library, where
+ *  Generate writes a how-to guide from it. */
+export function actOpenRun(guide: boolean): Promise<void> {
+  return invoke<void>("act_open_run", { guide });
+}
+
+export function actCloseBox(): Promise<void> {
+  return invoke<void>("act_close_box");
+}
+
+export function actRunTyped(task: string): Promise<void> {
+  return invoke<void>("act_run_typed", { task });
+}
+
+export function actOpenSettings(): Promise<void> {
+  return invoke<void>("act_open_settings");
+}
+
+// Saved tasks (`act/saved.rs`): files on this computer, done again without AI.
+
+export function getSavedTasks(): Promise<SavedTasksDto> {
+  return invoke<SavedTasksDto>("get_saved_tasks");
+}
+
+export function runSavedTask(id: string): Promise<void> {
+  return invoke<void>("run_saved_task", { id });
+}
+
+export function renameSavedTask(id: string, name: string): Promise<SavedTasksDto> {
+  return invoke<SavedTasksDto>("rename_saved_task", { id, name });
+}
+
+export function deleteSavedTask(id: string): Promise<SavedTasksDto> {
+  return invoke<SavedTasksDto>("delete_saved_task", { id });
+}
+
+/** Opens the window that names the last task. */
+export function actTaskName(): Promise<void> {
+  return invoke<void>("act_task_name");
+}
+
+/** `texts`: the text to keep, or null to ask for it each time. */
+export function actTaskSave(name: string, texts: Array<string | null>): Promise<void> {
+  return invoke<void>("act_task_save", { name, texts });
+}
+
+export function actTaskFill(texts: string[]): Promise<void> {
+  return invoke<void>("act_task_fill", { texts });
+}
+
+export function actTaskClose(): Promise<void> {
+  return invoke<void>("act_task_close");
+}
+
+export function actFinishWithAi(): Promise<void> {
+  return invoke<void>("act_finish_with_ai");
+}
+
+export function getActTaskForm(): Promise<ActTaskForm | null> {
+  return invoke<ActTaskForm | null>("act_task_form");
+}
+
+export function onActTaskForm(handler: (form: ActTaskForm) => void): Promise<UnlistenFn> {
+  return listenIfAvailable<ActTaskForm>("act-task-form", (event) => handler(event.payload));
+}
+
+/** A tutorial or a recording to be guided through (`act/guide.rs`). */
+export interface ActGuideOffer {
+  kind: "recording" | "youtube" | "clipy";
+  title: string | null;
+  link: string | null;
+  destination: ActDestination | null;
+  /** Gets the words too when the first is at its limit. */
+  backup: ActDestination | null;
+  /** yt-dlp has to be downloaded first. */
+  download: boolean;
+}
+
+/** `text`: what is in the field. Null: what the box was opened with. */
+export function actGuideOffer(text: string | null): Promise<ActGuideOffer | null> {
+  return invoke<ActGuideOffer | null>("act_guide_offer", { text });
+}
+
+/** Opens the box for a recording on this computer. */
+export function actGuideRecording(id: string): Promise<void> {
+  return invoke<void>("act_guide_recording", { id });
+}
+
+export function actStartGuide(text: string | null): Promise<void> {
+  return invoke<void>("act_start_guide", { text });
+}
+
+export function actBack(): Promise<void> {
+  return invoke<void>("act_back");
+}
+
+export function onActBoxOpened(handler: () => void): Promise<UnlistenFn> {
+  return listenIfAvailable("act-box-opened", () => handler());
+}
+
 // ─── Full Settings window ────────────────────────────────────────────────────
 //
 // The Settings window (`#settings`, `routes/SettingsWindow.tsx`) shows the
@@ -2593,6 +3022,17 @@ export function onDictationPillLevel(handler: (level: number) => void): Promise<
  *  recording is in progress, like every window that comes forward. */
 export function showSettingsWindow(tab?: string | null): Promise<void> {
   return invoke<void>("show_settings_window", { tab: tab ?? null });
+}
+
+/** What "Report a problem" can say about the app, its log already cleaned. */
+export function getProblemReportFacts(): Promise<ReportFactsDto> {
+  return invoke<ReportFactsDto>("problem_report_facts");
+}
+
+/** Sends `body` as it is. Rejects with a code (`send_problem_report` in Rust). */
+export function sendProblemReport(body: string, withAccount: boolean): Promise<{ acknowledgedTo: string | null }> {
+  if (LOCAL_EDITION) return cloudOnly();
+  return invoke("send_problem_report", { body, withAccount });
 }
 
 /** One handler call from the window: `name` is a sheet handler prop. */
@@ -2872,4 +3312,166 @@ export function setRecordingsLocation(path: string | null): Promise<RecordingsLo
 
 export function openRecordingsLocation(): Promise<void> {
   return invoke<void>("open_recordings_location");
+}
+
+// ── In-app tips (`src-tauri/src/tips.rs`) ────────────────────────────────
+
+/** One tip card. Keys are `TalkKey` store names ("option", "right_shift", "off"). */
+export interface TipDto {
+  seq: number;
+  id: string;
+  platform: "mac" | "windows" | "linux";
+  showKey: string;
+  dictateKey: string;
+  doKey: string;
+  /** The key a talk tip names: the key of the take that raised a hands-free tip, else the show key. */
+  talkKey: string;
+  /** Whether key + Space starts hands-free for `talkKey`. */
+  spaceHandsFree: boolean;
+  index: number;
+  total: number;
+  preview: boolean;
+  /** The card's extra button: "openShortcuts", "openDictionary", "openClipboard", "getLanguages" or "openLibrary". */
+  action: string | null;
+  /** doLanguages: the language ("hi") and the size of the model that knows it. */
+  language: string | null;
+  sizeMb: number | null;
+}
+
+export interface TipsSettingsDto {
+  enabled: boolean;
+  seen: string[];
+  all: string[];
+}
+
+export function getTip(): Promise<TipDto | null> {
+  return invoke<TipDto | null>("get_tip");
+}
+
+export function onTipShow(handler: (tip: TipDto) => void): Promise<UnlistenFn> {
+  return listenIfAvailable<TipDto>("tip-show", (event) => handler(event.payload));
+}
+
+export function dismissTip(seq: number): Promise<void> {
+  return invoke<void>("dismiss_tip", { seq });
+}
+
+export function runTipAction(seq: number): Promise<void> {
+  return invoke<void>("tip_action", { seq });
+}
+
+export function setTipHeight(seq: number, height: number): Promise<void> {
+  return invoke<void>("set_tip_height", { seq, height });
+}
+
+export function getTipsSettings(): Promise<TipsSettingsDto> {
+  return invoke<TipsSettingsDto>("get_tips_settings");
+}
+
+export function setTipsEnabled(enabled: boolean): Promise<TipsSettingsDto> {
+  return invoke<TipsSettingsDto>("set_tips_enabled", { enabled });
+}
+
+export function resetTips(): Promise<TipsSettingsDto> {
+  return invoke<TipsSettingsDto>("reset_tips");
+}
+
+/** Opens the clipboard history picker (leaves it open if it already is). */
+export function openClipboardHistory(): Promise<void> {
+  return invoke<void>("open_clipboard_history");
+}
+
+export function previewTip(id: string): Promise<void> {
+  return invoke<void>("preview_tip", { id });
+}
+
+export function onTipsSettingsChanged(handler: (settings: TipsSettingsDto) => void): Promise<UnlistenFn> {
+  return listenIfAvailable<TipsSettingsDto>("tips-settings-changed", (event) => handler(event.payload));
+}
+
+// ── Start over as a new user (`src-tauri/src/fresh_reset.rs`) ─────────────
+
+export interface FreshResetInfoDto {
+  recordingsFolder: string | null;
+  blocked: boolean;
+}
+
+export function getFreshResetInfo(): Promise<FreshResetInfoDto> {
+  return invoke<FreshResetInfoDto>("get_fresh_reset_info");
+}
+
+export function resetToFreshInstall(): Promise<void> {
+  return invoke<void>("reset_to_fresh_install");
+}
+
+// ── Setup's permission guide (`src-tauri/src/permission_guide.rs`) ───────
+
+/** What the helper over the system's settings asks for. */
+export interface PermissionGuideDto {
+  permission: DesktopPermission;
+  /** Drag the app into the list, rather than flip its switch. */
+  draggable: boolean;
+  /** The app as the settings list names it ("Clipy", "Clipy Beta"). */
+  app: string;
+}
+
+/**
+ * Opens the permission's settings page with the helper docked to it, flying
+ * out of `from` (the pressed row, in this page's pixels). False where there is
+ * no helper (Linux, a bare dev build): ask the ordinary way instead.
+ */
+export function openPermissionGuide(permission: DesktopPermission, from: DOMRect | null): Promise<boolean> {
+  const row = from && { x: from.x, y: from.y, width: from.width, height: from.height };
+  return invoke<boolean>("open_permission_guide", { permission, from: row });
+}
+
+export function getPermissionGuide(): Promise<PermissionGuideDto | null> {
+  return invoke<PermissionGuideDto | null>("get_permission_guide");
+}
+
+export function closePermissionGuide(): Promise<void> {
+  return invoke<void>("close_permission_guide");
+}
+
+/** macOS: starts dragging Clipy itself out of the helper, while the button is down. */
+export function dragAppToSettings(): Promise<boolean> {
+  return invoke<boolean>("drag_app_to_settings");
+}
+
+export function onPermissionGuideShow(handler: (guide: PermissionGuideDto) => void): Promise<UnlistenFn> {
+  return listenIfAvailable<PermissionGuideDto>("permission-guide-show", (event) => handler(event.payload));
+}
+
+/** The drag out of the helper ended; true when the settings took it. */
+export function onAppDropped(handler: (accepted: boolean) => void): Promise<UnlistenFn> {
+  return listenIfAvailable<boolean>("permission-guide-dropped", (event) => handler(event.payload));
+}
+
+/** Setup: which permission the helper is out for, or null once it is away. */
+export function onPermissionGuideState(handler: (permission: DesktopPermission | null) => void): Promise<UnlistenFn> {
+  return listenIfAvailable<DesktopPermission | null>("permission-guide-state", (event) => handler(event.payload));
+}
+
+// ── Setup's hands-on lesson (`src-tauri/src/talk_practice.rs`) ───────────
+
+export type TalkLesson = "show" | "dictate";
+
+export interface TalkPracticeDto {
+  /** The step the take was made in, which may be gone by the time it ends. */
+  lesson: TalkLesson;
+  /** "idle": the take ended with nothing (let go at once, or Esc). */
+  state: "listening" | "working" | "done" | "failed" | "idle";
+  /** What was heard; null when nothing was. */
+  words: string | null;
+  pointed: boolean;
+  reason: string | null;
+}
+
+/** While a lesson is set, a take with its key ends here instead of being pasted. */
+export function setTalkPractice(kind: TalkLesson | null): Promise<void> {
+  return invoke<void>("set_talk_practice", { kind });
+}
+
+export function onTalkPractice(handler: (practice: TalkPracticeDto) => void): Promise<UnlistenFn> {
+  return listenIfAvailable<TalkPracticeDto>("talk-practice", (event) => handler(event.payload));
 }

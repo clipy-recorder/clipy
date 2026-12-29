@@ -120,20 +120,36 @@ validator is MIT. Read it at [arecformat.org](https://arecformat.org).
 
 ## Privacy
 
-- On Local, the video and the screenshots stay on your computer. Nothing is
-  uploaded unless you switch to Cloud or upload it yourself.
+- On Local, Clipy keeps the video and the screenshots on your computer. It
+  does not upload them unless you switch to Cloud or upload the recording
+  yourself.
+- Claude reads `recording.arec` and its screenshots, so their contents become
+  part of your Claude Code conversation.
 - On Cloud, the Clipy app uploads the recording to your Clipy library.
 - In a cloud session the band only reads your newest recording, with a key
   that can read recordings and nothing else; it records nothing itself.
 - With the Clipy app, the transcript text, the names of what you clicked, a
   sample of your pointer and key activity and the size of the recorded area go
-  to Clipy to pick the key moments. On Windows the audio also goes to Clipy for
-  the transcript and is deleted once it is done.
-- With Clipy Local, nothing leaves your computer unless you add a model
-  provider yourself.
+  to Clipy, and through it to its model provider, OpenRouter, to pick the key
+  moments and name the recording. While you are signed in, on a Mac or a PC,
+  the audio and the words in your Clipy dictionary also go through Clipy to its
+  speech provider, Deepgram, to make the transcript. Clipy lists every provider at
+  [clipy.online/trust](https://clipy.online/trust). To keep Local recordings
+  entirely on your computer, run `clipy speech on-device`.
+- With Clipy Local, Clipy sends nothing from your computer unless you add a
+  transcription or model provider yourself.
+- In a cloud session, after you sign in, the plugin saves the key and sets it
+  as `CLIPY_API_KEY` for that session, so the Clipy CLI that Claude runs can
+  read a private recording. The plugin sends it only to `clipy.online`. If you set
+  `CLIPY_API_KEY` yourself, the plugin uses yours and does not replace it.
+- Programs it starts on your computer: the Clipy CLI (through your login shell
+  on a Mac, or `cmd` on Windows, when `clipy` is not on the PATH). On a Mac it
+  also runs the system's `lsappinfo` to learn which app Claude Code is in, and
+  asks Clipy for the list of screens and open windows, only to pick the screen
+  to record. The plugin doesn't send that list anywhere.
 - The normal Clipy recording indicator is visible the whole time.
 - What the plugin downloads, and from where: when the Clipy CLI is not
-  installed, `npx -y @clipy/cli@0.24.0` fetches that exact version from the
+  installed, `npx -y @clipy/cli@0.29.0` fetches that exact version from the
   npm registry. Nothing else is downloaded by the plugin.
 
 ## Open source
@@ -159,3 +175,5 @@ claude --plugin-dir plugins/clipy-record
   [plugins/watch](../watch/README.md).
 - Something not working? Run `clipy doctor`, or
   [open an issue](https://github.com/clipy-recorder/clipy/issues/new?template=bug_report.yml).
+- Help: [clipy.online/support](https://clipy.online/support).
+  [Privacy policy](https://clipy.online/privacy). [Terms](https://clipy.online/terms).

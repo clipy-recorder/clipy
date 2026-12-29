@@ -23,11 +23,28 @@ The full name of the command is `/watch:watch`, if another plugin also has a
 `/watch`. You do not need the command at all: share a video link and ask, and
 Claude reaches for the watch skill by itself.
 
+## What you need
+
+- The Clipy command line tool. `clipy --version` tells you if you have it. To
+  install or update it, with Node.js 18.17 or later:
+
+  ```bash
+  npm i -g @clipy/cli
+  ```
+
+- ffmpeg, for the screenshots: `brew install ffmpeg` on macOS,
+  `winget install Gyan.FFmpeg` on Windows, `sudo apt install ffmpeg` on Linux.
+  Without it a YouTube or Loom link gives the transcript only.
+- yt-dlp, for YouTube and Loom links. If you have it (`brew install yt-dlp`,
+  `winget install yt-dlp.yt-dlp`, `pipx install yt-dlp`), Clipy uses yours. If
+  not, the Clipy command line tool fetches a copy for itself.
+
+Claude does not run an install command for you. If something is missing, it
+says what and stops.
+
 ## How it works
 
-Under the hood the plugin runs the Clipy CLI (`@clipy/cli`). If you do not
-have it installed, it runs through `npx`, so the only requirement is Node.js
-18.17 or later.
+Under the hood the plugin runs the Clipy command line tool.
 
 ```bash
 clipy context import "https://www.youtube.com/watch?v=<id>"   # YouTube or Loom
@@ -37,9 +54,12 @@ clipy context import ./demo.mov --local                        # a file on your 
 
 Each import writes a folder and Claude reads `recording.arec` in it:
 
-- A YouTube or Loom link gives a `clipy-context-<id>` folder in the current
+- A YouTube or Loom link gives a folder named after the video in the current
   directory, with `recording.arec` (the same bytes as `recording.md`),
-  `transcript.json` and `manifest.json`.
+  `transcript.json`, `manifest.json`, a screenshot of each picked moment in
+  `frames/`, and the video itself as `video.mp4` so you can watch it. The moments are where the picture changes and where the speaker
+  points at the screen, found on your machine with ffmpeg. A video over an
+  hour long gets the transcript only, unless you ask for its frames.
 - A `--local` file import gives a folder under `~/clipy/recordings/` with
   `recording.arec`, a copy of the video, `transcript.json`, `moments.json` and
   a screenshot of each key moment in `frames/`.
@@ -53,18 +73,40 @@ validator is MIT. Read it at [arecformat.org](https://arecformat.org).
 
 For a video file or an X post, the first import needs an on-device speech
 model (X publishes no captions, so an X post's video is transcribed too).
-Claude checks with `clipy local status` first and asks before downloading only
-what is missing. It is a one-time setup:
+Claude checks with `clipy local status` first and names only what is missing.
+It is a one-time setup that you run in your own terminal:
 
 ```bash
 clipy models download english-fast   # about 104 MB
 clipy speech install                 # about 35 MB
 ```
 
+## What it costs in tokens
+
+Measured in Claude Code on a YouTube video 7 minutes 42 seconds long, with
+1,305 spoken words:
+
+| What Claude reads | Tokens |
+|---|---|
+| `recording.arec` with the full transcript | about 3,900 |
+| Each 720p frame | about 1,360 |
+| The document plus 10 frames | about 18,200 |
+
+That is about 2,400 tokens for each minute of video with frames, and about 500
+with the words alone. One frame for every second of the same video would be
+462 frames, about 630,000 tokens before any transcript. `--max-frames <n>`
+sets how many frames an import picks, and `--no-frames` keeps it to the words.
+
 ## Privacy
 
 - YouTube captions and Loom transcripts are fetched on your machine. No Clipy
   account and no login.
+- To take the screenshots for a YouTube or Loom link, a copy of the video
+  (720p at most, with its sound) is downloaded from YouTube or Loom to your
+  machine and scanned and cut there with ffmpeg. The copy and the screenshots
+  stay in the folder the import wrote. Nothing is sent to Clipy.
+  `--no-keep-video` deletes the copy once the screenshots are cut, and
+  `--no-frames` skips the download.
 - `--local` transcribes on your machine with an on-device model. Nothing is
   uploaded to Clipy.
 - An X post is read from X's public embed service (`cdn.syndication.twimg.com`)
@@ -77,21 +119,14 @@ clipy speech install                 # about 35 MB
   a frame; the frames are extracted on your machine with ffmpeg and then
   uploaded. Your agents search the library through the Clipy MCP server. The
   plugin never adds `--sync` unless you ask for it.
-- What the plugin downloads, and from where: when the Clipy CLI is not
-  installed, `npx -y @clipy/cli@0.24.0` fetches that exact version from the
-  npm registry. The first YouTube or Loom import fetches Clipy's own copy of
-  yt-dlp from yt-dlp's GitHub releases into `~/.clipy/bin`. The first `--local`
-  import asks before it downloads the speech model (GitHub or Hugging Face,
-  from the sherpa-onnx project) and the engine that runs it.
-
-## Codex, Cursor and other agents
-
-The same workflow is a skill for other agents:
-
-```bash
-npm i -g @clipy/cli
-clipy agents install codex     # or: cursor, claude
-```
+- What the Clipy command line tool downloads, besides the video, and from
+  where: if yt-dlp is not installed, the first YouTube or Loom import fetches
+  a copy from yt-dlp's nightly releases on GitHub into `~/.clipy/bin`, and
+  updates that copy when it is over a week old. On Linux, when ffmpeg is not
+  installed, it fetches a static build from johnvansickle.com into the same
+  folder. `/watch` never downloads the speech model (GitHub or Hugging Face,
+  from the sherpa-onnx project) or the engine that runs it. You do that with
+  the two setup commands above.
 
 ## Price
 
@@ -104,9 +139,11 @@ recordings, is free to start with a 7-day free trial, no card.
 - Let your AI agents watch videos: [clipy.online/ai-watch-videos](https://clipy.online/ai-watch-videos)
 - The AREC format: [arecformat.org](https://arecformat.org)
 - Something not working? Run `clipy doctor`, or `clipy doctor --local` for a
-  video file. Without the CLI installed, use `npx -y @clipy/cli@0.24.0` in place
-  of `clipy`. The full `clipy doctor` also checks account and recording
+  video file. The full `clipy doctor` also checks account and recording
   features: without a Clipy account it shows `FAIL auth` and suggests
   `clipy login`. `/watch` does not need that unless you use `--sync`.
+
+Help: [clipy.online/support](https://clipy.online/support).
+[Privacy policy](https://clipy.online/privacy). [Terms](https://clipy.online/terms).
 
 License: Apache-2.0.

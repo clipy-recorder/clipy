@@ -1,0 +1,20 @@
+{
+  "name": "clipy",
+  "displayName": "Clipy",
+  "version": "1.0.0",
+  "description": "Let Claude watch your screen recordings: what was said, what was shown, and the key moments. Paste a Clipy link and ask, or connect your account to search every recording.",
+  "author": {
+    "name": "Clipy",
+    "url": "https://clipy.online"
+  },
+  "homepage": "https://clipy.online/mcp",
+  "repository": "https://github.com/clipy-recorder/clipy",
+  "license": "Apache-2.0",
+  "icon": "./.claude-plugin/icon.png",
+  "documentationUrl": "https://clipy.online/docs/mcp",
+  "privacyPolicyUrl": "https://clipy.online/privacy",
+  "termsOfServiceUrl": "https://clipy.online/terms",
+  "supportUrl": "https://clipy.online/support",
+  "keywords": ["screen-recording", "video", "transcript", "search", "bug-report", "how-to-guide", "mcp"],
+  "mcpServers": "./.mcp.json"
+}

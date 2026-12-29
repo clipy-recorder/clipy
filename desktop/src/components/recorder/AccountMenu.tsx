@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { useTranslations } from "use-intl";
 import type { DesktopUser } from "../../lib/bridge";
 import { deviceName } from "../../lib/platform";
@@ -24,22 +24,82 @@ export function initialsFor(user: Pick<DesktopUser, "name" | "email"> | null): s
   );
 }
 
-function Avatar({ user, isPro, size }: { user: DesktopUser; isPro: boolean; size: number }) {
-  const ring = isPro ? "relative ring-2 ring-surface" : "";
+/** Clear space around the ring, inside its own SVG. */
+const RING_MARGIN = 1;
+
+export function Avatar({ user, isPro, size }: { user: DesktopUser | null; isPro: boolean; size: number }) {
+  const id = useId().replace(/:/g, "");
+  if (!isPro) {
+    return (
+      <span className="inline-flex shrink-0" style={{ width: size, height: size }}>
+        {user?.avatar_url ? (
+          <img src={user.avatar_url} alt="" className="h-full w-full rounded-full object-cover" referrerPolicy="no-referrer" />
+        ) : (
+          <span
+            className="flex h-full w-full items-center justify-center rounded-full bg-flash-500 font-bold text-white"
+            style={{ fontSize: Math.round(size * 0.38) }}
+          >
+            {initialsFor(user)}
+          </span>
+        )}
+      </span>
+    );
+  }
+  // The Pro avatar is one SVG: the gradient ring, the gap and the face share
+  // a single coordinate system, so they stay concentric at any display
+  // scaling. The ring stops `RING_MARGIN` short of the SVG's edge. An SVG
+  // clips to its box, and the browser rounds that box to whole device pixels:
+  // a ring drawn right up to the edge of a 34px box (42.5 pixels at 125% on
+  // Windows) lost its bottom row, and looked cut off and off centre. With the
+  // margin the sizes used here (28, 56 and 64) also give boxes of 36, 64 and
+  // 72, which are whole pixels at 125%, 150% and 175%.
+  const outer = size + 6 + RING_MARGIN * 2;
+  const c = outer / 2;
+  const face = size / 2;
+  const ring = c - RING_MARGIN;
   return (
-    <span className="relative inline-flex shrink-0" style={{ width: size, height: size }}>
-      {isPro && <span aria-hidden className="absolute -inset-[3px] rounded-full bg-gradient-flash" />}
-      {user.avatar_url ? (
-        <img src={user.avatar_url} alt="" className={`h-full w-full rounded-full object-cover ${ring}`} referrerPolicy="no-referrer" />
+    <svg
+      aria-hidden
+      width={outer}
+      height={outer}
+      viewBox={`0 0 ${outer} ${outer}`}
+      className="shrink-0"
+    >
+      <defs>
+        <linearGradient id={`${id}-ring`} x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0%" stopColor="#FF4D29" />
+          <stop offset="55%" stopColor="#FF2778" />
+          <stop offset="100%" stopColor="#9B1EFF" />
+        </linearGradient>
+        <clipPath id={`${id}-face`}>
+          <circle cx={c} cy={c} r={face} />
+        </clipPath>
+      </defs>
+      <circle cx={c} cy={c} r={ring} fill={`url(#${id}-ring)`} />
+      <circle cx={c} cy={c} r={ring - 2} className="fill-surface" />
+      {user?.avatar_url ? (
+        // An HTML <img> inside the SVG keeps referrerPolicy (Google's
+        // avatar host refuses some requests that send a referrer), and
+        // still sits in the SVG's own coordinates.
+        <foreignObject x={c - face} y={c - face} width={size} height={size} clipPath={`url(#${id}-face)`}>
+          <img src={user.avatar_url} alt="" className="block h-full w-full object-cover" referrerPolicy="no-referrer" />
+        </foreignObject>
       ) : (
-        <span
-          className={`flex h-full w-full items-center justify-center rounded-full bg-flash-500 font-bold text-white ${ring}`}
-          style={{ fontSize: Math.round(size * 0.38) }}
-        >
-          {initialsFor(user)}
-        </span>
+        <>
+          <circle cx={c} cy={c} r={face} className="fill-flash-500" />
+          <text
+            x={c}
+            y={c}
+            textAnchor="middle"
+            dominantBaseline="central"
+            className="fill-white font-bold"
+            style={{ fontSize: Math.round(size * 0.38) }}
+          >
+            {initialsFor(user)}
+          </text>
+        </>
       )}
-    </span>
+    </svg>
   );
 }
 
@@ -189,14 +249,20 @@ export function AccountMenu({
         <div
           role="menu"
           aria-label={t("title")}
-          className="absolute right-0 top-11 z-50 w-[288px] overflow-hidden rounded-2xl bg-surface shadow-pop animate-pop-in"
+          // The recorder is 340px wide and clips to its rounded sheet. The close
+          // button sits right of the avatar, so a 288px card lined up with the
+          // avatar ran off the left edge. `-right-10` steps past that button
+          // (36px plus the 4px gap) to the header's own right padding.
+          className="absolute -right-10 top-11 z-50 w-[288px] overflow-hidden rounded-2xl bg-surface shadow-pop animate-pop-in"
         >
           {/* Identity card: a brand band with the avatar riding its edge. */}
           <div className="relative h-14 bg-gradient-flash">
             <div aria-hidden className="absolute inset-0 opacity-30 [background:radial-gradient(circle_at_85%_20%,white,transparent_45%)]" />
           </div>
-          <div className="-mt-8 px-4">
-            <div className="rounded-full bg-surface p-1" style={{ width: 64, height: 64 }}>
+          {/* `relative`, because the band is positioned and would otherwise
+              paint over the half of the avatar that rides up onto it. */}
+          <div className="relative -mt-8 px-4">
+            <div className="flex h-16 w-16 items-center justify-center rounded-full bg-surface">
               <Avatar user={user} isPro={isPro} size={56} />
             </div>
           </div>

@@ -25,7 +25,8 @@ Security problems go through [SECURITY.md](SECURITY.md), not public issues.
 ## Your first contribution in about 15 minutes
 
 1. Fork the repository and clone your fork.
-2. `pnpm install --frozen-lockfile && pnpm test` (Node.js 20.19 or newer).
+2. `pnpm install --frozen-lockfile && pnpm test` (Node.js 20.19 or newer, and
+   pnpm: `npm install -g pnpm`).
    The package suites run on macOS, Windows and Linux.
 3. Pick an issue labelled
    [`good first issue`](https://github.com/clipy-recorder/clipy/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22)
@@ -72,8 +73,9 @@ project with its own lockfile.
 
 ## Packages
 
-You need Node.js 20.19 or newer and pnpm (the version in `package.json`,
-`packageManager`; `corepack enable` picks it up).
+You need Node.js 20.19 or newer and pnpm. `npm install -g pnpm` installs it;
+inside the repository it switches to the version pinned in `package.json`
+(`packageManager`).
 
 ```bash
 pnpm install --frozen-lockfile
@@ -110,14 +112,14 @@ In PowerShell, set `$env:CLIPY_FFMPEG = 'C:\path\to\ffmpeg.exe'` before running
 the test command. The unreadable-file test still skips on Windows and when
 running as root, since it relies on Unix file permissions.
 
-For a ready-to-use Linux development environment, open this repository in GitHub Codespaces or VS Code with the Dev Containers extension and select **Reopen in Container**. The development container uses Node.js 24, enables Corepack to select the pnpm version specified in `package.json`, and installs the Linux dependencies required for capture tests, including ffmpeg, Xvfb, xauth, libxtst6 and Python 3. Dependencies are installed automatically when the container is created.
+For a ready-to-use Linux development environment, open this repository in GitHub Codespaces or VS Code with the Dev Containers extension and select **Reopen in Container**. The development container has Node.js 24, Rust, the pinned pnpm version, ffmpeg and Xvfb for the capture tests, and the Tauri and FFmpeg development packages, so the package tests run and the desktop app builds (`cd desktop && pnpm tauri:build --debug --no-bundle`) with no further setup. Everything is installed when the container is created.
 
 ### Troubleshooting
 
 - **pnpm has the wrong version.** The root `package.json` pins `pnpm@10.18.0`,
-  so `pnpm --version` should print `10.18.0`. If it prints another version,
-  run `corepack enable`, open a new terminal, then check with
-  `corepack pnpm --version`; it should print `10.18.0`.
+  so `pnpm --version` in the repository should print `10.18.0`. If it prints
+  another version, run `npm install -g pnpm@10.18.0`, open a new terminal and
+  check again.
 - **Node.js is too old.** With Node.js `v18.20.8`, pnpm prints:
   `WARN Unsupported engine: wanted: {"node":">=20.19"} (current: {"node":"v18.20.8","pnpm":"10.18.0"})`.
   Install Node.js 20.19 or newer, open a new terminal, confirm with
@@ -144,15 +146,14 @@ You need Rust 1.88 or newer, Node.js 20.19 or newer and pnpm. On macOS, Xcode or
 the Command Line Tools (the desktop scripts automatically use
 `desktop/scripts/xcodebuild-cidre-shims.sh` when full Xcode is not installed).
 On Windows, use Visual Studio Build Tools 2022 with the Desktop development
-with C++ workload, LLVM 18.1.8 and the pinned shared FFmpeg 7 build with
-`FFMPEG_DIR` pointing at it. The exact PowerShell setup and troubleshooting
-notes are in [desktop/README.md](desktop/README.md).
+with C++ workload and LLVM 18.1.8; `pnpm setup:native-deps` downloads the
+pinned FFmpeg. The exact commands and troubleshooting notes are in
+[desktop/README.md](desktop/README.md).
 
 ```bash
 cd desktop
 pnpm install --frozen-lockfile
-pnpm tauri:icon
-pnpm setup:native-deps            # macOS: downloads the FFmpeg framework
+pnpm setup:native-deps            # FFmpeg: downloaded on macOS and Windows, linked on Linux
 pnpm exec tsc --noEmit
 pnpm test
 node --test scripts/*.test.mjs    # any OS; macOS-only tests skip elsewhere

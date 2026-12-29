@@ -135,6 +135,9 @@ pub async fn dispatch_deep_link<R: Runtime>(app: &AppHandle<R>, url: &Url) -> an
     if let Some(id) = local_recording_link(url) {
         return crate::local::viewer::show(app, &id);
     }
+    if crate::act::guide::open_from_link(app, url) {
+        return Ok(());
+    }
     {
         tracing::warn!("ignoring deep link: {}", url);
         Ok(())

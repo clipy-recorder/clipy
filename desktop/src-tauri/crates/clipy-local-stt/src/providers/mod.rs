@@ -142,7 +142,9 @@ pub fn transcribe_with_provider_retrying(
     waits: &[std::time::Duration],
     mut on_retry: impl FnMut(usize, &SttError),
 ) -> Result<Transcript> {
-    retrying(cancel, waits, &mut on_retry, || transcribe_with_provider(pcm, config, cancel))
+    retrying(cancel, waits, &mut on_retry, || {
+        transcribe_with_provider(pcm, config, cancel)
+    })
 }
 
 fn retrying<T>(
@@ -168,7 +170,7 @@ fn retrying<T>(
     }
 }
 
-
+/// Transcribe 16 kHz mono samples with `config`. `None` returns one gap over
 /// the whole recording; `Local` uses the default model folder (call
 /// [`transcribe_local`] directly for another folder or for progress).
 pub fn transcribe_with_provider(
@@ -451,7 +453,11 @@ mod retry_tests {
         let mut calls = 0;
         let result = retrying(&cancel, &[Duration::ZERO; 3], &mut |_, _| {}, || {
             calls += 1;
-            if calls < 2 { Err(transient()) } else { Ok(calls) }
+            if calls < 2 {
+                Err(transient())
+            } else {
+                Ok(calls)
+            }
         });
         assert_eq!(result.unwrap(), 2);
     }
@@ -465,10 +471,11 @@ mod retry_tests {
             ProviderError::new("Clipy", None, Some("your monthly minutes are used up")),
         ] {
             let mut calls = 0;
-            let result: Result<()> = retrying(&cancel, &[Duration::ZERO; 3], &mut |_, _| {}, || {
-                calls += 1;
-                Err(error.clone().into())
-            });
+            let result: Result<()> =
+                retrying(&cancel, &[Duration::ZERO; 3], &mut |_, _| {}, || {
+                    calls += 1;
+                    Err(error.clone().into())
+                });
             assert!(result.is_err());
             assert_eq!(calls, 1);
         }
@@ -477,10 +484,16 @@ mod retry_tests {
     #[test]
     fn only_timeouts_rate_limits_and_server_errors_are_transient() {
         for status in [408, 429, 500, 502, 503, 504] {
-            assert!(ProviderError::new("x", Some(status), None).transient, "{status}");
+            assert!(
+                ProviderError::new("x", Some(status), None).transient,
+                "{status}"
+            );
         }
         for status in [400, 401, 403, 404, 413, 422] {
-            assert!(!ProviderError::new("x", Some(status), None).transient, "{status}");
+            assert!(
+                !ProviderError::new("x", Some(status), None).transient,
+                "{status}"
+            );
         }
     }
 }

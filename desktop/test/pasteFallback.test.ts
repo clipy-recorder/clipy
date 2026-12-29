@@ -22,6 +22,7 @@ vi.mock("../src/lib/bridge", () => ({
   copyPasteFallback: vi.fn(),
 }));
 vi.mock("../src/lib/messages", () => ({ useDesktopT: () => (key: string) => key }));
+vi.mock("use-intl", () => ({ useTranslations: () => Object.assign((key: string) => key, { rich: (key: string) => key }) }));
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -54,7 +55,9 @@ describe("paste fallback startup", () => {
     const win = openWindow();
     win.show(later);
     await win.load();
-    expect(harness.setState.mock.calls).toEqual([[later], [false]]);
+    // The live event sets the text, clears "Copied" and bumps the entrance
+    // counter; the late initial read changes nothing.
+    expect(harness.setState.mock.calls).toEqual([[later], [false], [expect.any(Function)]]);
     win.dispose?.();
   });
 

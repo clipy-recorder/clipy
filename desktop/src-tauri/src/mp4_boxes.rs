@@ -108,6 +108,62 @@ pub fn scan_file(path: &Path) -> Mp4Media {
     }
 }
 
+/// How many leading bytes of a fragmented MP4 to read back so that only
+/// whole fragments are kept: up to the end of the last `mdat` that ends
+/// within `limit`, and at least through the first `mdat` if it ends within
+/// `hard_limit`. `None`
+/// when no `mdat` ends within `hard_limit`, or the file is not an MP4 the
+/// walk can follow. Used by the encoder's post-stop check
+/// (`encoder::check_recorded_video`), which must never feed the decoder a
+/// cut-off fragment and blame the encoder for it.
+pub fn complete_prefix_len<R: Read + Seek>(
+    reader: &mut R,
+    len: u64,
+    limit: u64,
+    hard_limit: u64,
+) -> io::Result<Option<u64>> {
+    let mut offset: u64 = 0;
+    let mut last_mdat_end: Option<u64> = None;
+    for index in 0..MAX_TOP_LEVEL_BOXES {
+        let remaining = len.saturating_sub(offset);
+        if remaining < 8 {
+            break;
+        }
+        reader.seek(SeekFrom::Start(offset))?;
+        let mut head = [0u8; 16];
+        let want = remaining.min(16) as usize;
+        reader.read_exact(&mut head[..want])?;
+        let size32 = u32::from_be_bytes([head[0], head[1], head[2], head[3]]);
+        let kind = [head[4], head[5], head[6], head[7]];
+        if index == 0 && &kind != b"ftyp" {
+            return Ok(None);
+        }
+        let box_size = match size32 {
+            1 if want == 16 => u64::from_be_bytes(head[8..16].try_into().expect("8 bytes")),
+            // A box running to the end of the file, or a cut-off one.
+            0 | 1 => break,
+            n => u64::from(n),
+        };
+        if box_size < 8 || box_size > remaining {
+            break;
+        }
+        let end = offset + box_size;
+        let cap = if last_mdat_end.is_some() {
+            limit
+        } else {
+            hard_limit
+        };
+        if end > cap {
+            break;
+        }
+        offset = end;
+        if &kind == b"mdat" && box_size > 8 {
+            last_mdat_end = Some(end);
+        }
+    }
+    Ok(last_mdat_end)
+}
+
 /// Write `duration_ms` into the movie header (`mvhd`) of a finished take.
 ///
 /// The encoder writes a fragmented MP4 with `empty_moov`: the `moov` goes
@@ -296,6 +352,41 @@ mod tests {
 
     fn run(bytes: &[u8]) -> Mp4Media {
         scan(&mut Cursor::new(bytes), bytes.len() as u64).unwrap()
+    }
+
+    fn prefix(bytes: &[u8], limit: u64, hard: u64) -> Option<u64> {
+        complete_prefix_len(&mut Cursor::new(bytes), bytes.len() as u64, limit, hard).unwrap()
+    }
+
+    #[test]
+    fn the_read_back_prefix_keeps_whole_fragments_only() {
+        let mut bytes = header();
+        let after_header = bytes.len() as u64;
+        for _ in 0..3 {
+            bytes.extend(boxed(b"moof", 40));
+            bytes.extend(boxed(b"mdat", 1000));
+        }
+        let fragment = 48 + 1008;
+        // Everything fits.
+        assert_eq!(prefix(&bytes, 1 << 20, 1 << 20), Some(bytes.len() as u64));
+        // A limit inside the second fragment keeps the first whole.
+        let limit = after_header + fragment + 500;
+        assert_eq!(
+            prefix(&bytes, limit, 1 << 20),
+            Some(after_header + fragment)
+        );
+        // A first fragment past the limit is still kept, up to the hard limit.
+        assert_eq!(prefix(&bytes, 10, 1 << 20), Some(after_header + fragment));
+        assert_eq!(prefix(&bytes, 10, after_header + 100), None);
+        // A file cut inside its first mdat has nothing whole to read.
+        let cut = &bytes[..(after_header + 48 + 500) as usize];
+        assert_eq!(prefix(cut, 1 << 20, 1 << 20), None);
+        // A cut further on keeps what came before it.
+        let cut = &bytes[..(after_header + fragment + 600) as usize];
+        assert_eq!(prefix(cut, 1 << 20, 1 << 20), Some(after_header + fragment));
+        // Not an MP4.
+        assert_eq!(prefix(&boxed(b"moov", 10), 1 << 20, 1 << 20), None);
+        assert_eq!(prefix(&header(), 1 << 20, 1 << 20), None);
     }
 
     #[test]

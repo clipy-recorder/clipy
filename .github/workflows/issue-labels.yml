@@ -92,7 +92,7 @@ jobs:
               area_label="area: desktop" ;;
             "packages/moments" | "packages/config" | "packages/capture" | "packages/transcribe")
               area_label="area: packages" ;;
-            "plugins/watch (/watch)" | "plugins/record (/record)" | "plugins/clipy-record (Record button)")
+            "plugins/watch (/watch)" | "plugins/record (/record)" | "plugins/clipy-record (Record button)" | "plugins/agent-recorder (Agent Recorder)")
               area_label="area: plugins" ;;
             "CI or scripts")
               area_label="area: ci" ;;

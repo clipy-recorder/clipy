@@ -26,6 +26,7 @@ pub static VOICES: LocalModel = LocalModel {
     attribution: "pyannote segmentation 3.0 (https://huggingface.co/pyannote/segmentation-3.0), MIT, Copyright (c) 2022 CNRS; NVIDIA TitaNet small (https://catalog.ngc.nvidia.com/orgs/nvidia/teams/nemo/models/titanet_small), CC-BY-4.0; both converted to ONNX by the sherpa-onnx project",
     version: "pyannote-seg-3.0-int8-titanet-small-1",
     size_bytes: 6_958_444 + 40_257_283,
+    resume: false,
     files: &[
         ModelFile {
             url: "https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-segmentation-models/sherpa-onnx-pyannote-segmentation-3-0.tar.bz2",

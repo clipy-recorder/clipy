@@ -55,11 +55,14 @@ export function DictationStyle() {
       ? t("subtitleDefault")
       : t("subtitleStyled", { style: t(`modes.${settings.style}`) });
 
+  const more = !settings.available ? undefined : settings.style === "default" ? t("moreDefault") : t("moreStyled");
+
   return (
     <>
       <SettingRow
         title={t("title")}
         subtitle={subtitle}
+        more={more}
         disabled={!settings.available}
         trailing={
           <InlineSelect<DictationStyleId>

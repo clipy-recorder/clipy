@@ -7,11 +7,11 @@ export function sourceMatchesTab(source: CaptureSourceDto | null, tab: SourceTab
 }
 
 export function fallbackSourceForTab(tab: SourceTab, sources: CaptureSourcesDto): CaptureSourceDto | null {
-  // An area must always come from an explicit selection. Missing windows must
-  // never silently expand the recording to the whole display.
-  if (tab === "area") return null;
-  const candidates = tab === "window" ? sources.windows : sources.displays;
-  return candidates[0] ? { type: tab, id: candidates[0].id } : null;
+  // An area or a window must always come from an explicit selection. When the
+  // chosen window is gone, recording whichever window is listed first would
+  // capture something the person never picked.
+  if (tab !== "display") return null;
+  return sources.displays[0] ? { type: tab, id: sources.displays[0].id } : null;
 }
 
 type DisplayInfo = CaptureSourcesDto["displays"][number];

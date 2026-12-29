@@ -164,7 +164,7 @@ async fn narrated_flare_keeps_pre_frame_position_when_late_move_follows() {
     for late_x in [180.0, 240.0] {
         let server = serve(|_| {
             Reply::completion(
-                r#"{"moments":[{"timestamp_ms":1400,"reason":"The speaker highlights this button."}]}"#,
+                r#"{"moments":[{"line":1,"quote":"this button","caption":"Button being highlighted"}]}"#,
             )
         })
         .await;

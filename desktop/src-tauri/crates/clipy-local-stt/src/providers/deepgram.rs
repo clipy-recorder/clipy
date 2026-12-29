@@ -42,6 +42,9 @@ struct Channel {
 #[derive(Deserialize)]
 struct Alternative {
     words: Option<Vec<Word>>,
+    /// `language=multi` names no detected language; it lists the languages
+    /// it heard, the one with the most words first.
+    languages: Option<Vec<String>>,
 }
 
 #[derive(Deserialize)]
@@ -107,6 +110,10 @@ fn clipy_keyterms(words: &[String]) -> Vec<&str> {
 /// Clipy's hosted transcription: `base_url` is Clipy's API base (for
 /// example `https://clipy.online`), `token` the signed-in Clipy token. Clipy
 /// picks the model; its error messages are shown as they are.
+///
+/// Always `language=multi`, Nova-3's code-switching mode:
+/// `detect_language` picks one language for the whole take, and a
+/// Hindi-English take came back as a few English words.
 pub(crate) fn transcribe_clipy(
     input: &AudioInput,
     token: &str,
@@ -118,7 +125,7 @@ pub(crate) fn transcribe_clipy(
         ("smart_format", "true"),
         ("punctuate", "true"),
         ("utterances", "true"),
-        ("detect_language", "true"),
+        ("language", "multi"),
     ];
     query.extend(
         clipy_keyterms(keyterms)
@@ -156,10 +163,18 @@ fn parse(
     // Deepgram's detected_language is already a bare ISO 639-1 code in
     // practice, but normalize it the same way every other provider's value
     // is, so a region tag or unexpected case still comes out clean.
+    let heard_most = channel
+        .as_ref()
+        .and_then(|c| c.alternatives.as_ref())
+        .and_then(|a| a.first())
+        .and_then(|a| a.languages.as_ref())
+        .and_then(|l| l.first())
+        .map(String::as_str);
     let language = super::language::language_code(
         channel
             .as_ref()
-            .and_then(|c| c.detected_language.as_deref()),
+            .and_then(|c| c.detected_language.as_deref())
+            .or(heard_most),
     );
     let segments: Vec<RelativeSegment> = match parsed.results.utterances {
         Some(u) if !u.is_empty() => u

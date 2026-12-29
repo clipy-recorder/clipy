@@ -82,13 +82,26 @@ describe("loadConfig defaults", () => {
 describe("presets", () => {
   const cases: Array<[ModelPreset, string, string]> = [
     ["openrouter", "https://openrouter.ai/api/v1", "google/gemini-3.1-flash-lite"],
-    ["openai", "https://api.openai.com/v1", "gpt-4.1-mini"],
+    ["openai", "https://api.openai.com/v1", "gpt-6-luna"],
     ["gemini", "https://generativelanguage.googleapis.com/v1beta/openai", "gemini-2.5-flash"],
     ["groq", "https://api.groq.com/openai/v1", "llama-3.3-70b-versatile"],
   ];
   it.each(cases)("%s has its base URL and default model", (preset, baseUrl, model) => {
     expect(presetProvider(preset, "k")).toMatchObject({ baseUrl, model, apiKey: "k" });
     expect(presetProvider(preset, "k", "other/model").model).toBe("other/model");
+  });
+
+  it("keeps a saved retired OpenAI model working", () => {
+    for (const retired of ["gpt-4.1-mini", "gpt-4.1", "GPT-4o-mini", "gpt-4o", "gpt-4.1-mini-2025-04-14", "gpt-4o-2024-11-20"]) {
+      expect(presetProvider("openai", "k", retired).model).toBe("gpt-6-luna");
+    }
+    expect(presetProvider("openai", "k", "gpt-4.1-mini", "https://api.openai.com/v1/").model).toBe("gpt-6-luna");
+    // Current models and look-alikes are left alone.
+    expect(presetProvider("openai", "k", "gpt-5.6-sol").model).toBe("gpt-5.6-sol");
+    expect(presetProvider("openai", "k", "gpt-4.1-mini-custom").model).toBe("gpt-4.1-mini-custom");
+    // Another endpoint, or another preset, may still serve the old name.
+    expect(presetProvider("openai", "k", "gpt-4.1-mini", "https://proxy.example/v1").model).toBe("gpt-4.1-mini");
+    expect(presetProvider("openrouter", "k", "gpt-4.1-mini").model).toBe("gpt-4.1-mini");
   });
 
   it("sends OpenRouter's attribution headers", () => {

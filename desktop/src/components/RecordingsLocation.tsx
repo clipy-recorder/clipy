@@ -205,7 +205,7 @@ export function RecordingsLocationRow() {
   };
 
   return (
-    <SettingRow title={t("title")} subtitle={t("subtitle")}>
+    <SettingRow title={t("title")} subtitle={t("subtitle")} more={t("more")}>
       <div className="rounded-xl border border-subtle bg-canvas px-3 py-2.5">
         <div className="flex items-center gap-3">
           <DriveIcon />

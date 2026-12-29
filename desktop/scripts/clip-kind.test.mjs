@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import * as moduleApi from "node:module";
 import { test } from "node:test";
 
-// Stub ./messages so clipKind.ts can be imported directly in Node without node_modules.
+// Stub ./messages so clipKind.ts can be imported directly in Node without node_modules,
+// and add the .ts that Node needs on its other relative imports (./graphemeCount).
 const messagesStubUrl = "data:text/javascript,export const englishT = (k) => k;";
 if (typeof moduleApi.registerHooks === "function") {
   moduleApi.registerHooks({
@@ -10,6 +11,7 @@ if (typeof moduleApi.registerHooks === "function") {
       if (specifier === "./messages") {
         return { shortCircuit: true, url: messagesStubUrl };
       }
+      if (/^\.\/\w+$/.test(specifier)) return nextResolve(`${specifier}.ts`, context);
       return nextResolve(specifier, context);
     },
   });
@@ -19,6 +21,7 @@ if (typeof moduleApi.registerHooks === "function") {
     if (specifier === "./messages") {
       return { shortCircuit: true, url: ${JSON.stringify(messagesStubUrl)} };
     }
+    if (/^\\.\\/\\w+$/.test(specifier)) return nextResolve(specifier + ".ts", context);
     return nextResolve(specifier, context);
   }
   `;

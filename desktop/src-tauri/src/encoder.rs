@@ -129,10 +129,44 @@ struct VideoLane {
     /// Packets the muxer still refused as invalid, skipped instead of
     /// failing the take.
     dropped_packets: u64,
+    /// Watches a hardware encoder's output during the take
+    /// (`encoder_health`). `None` for libx264 and VideoToolbox, which keep
+    /// their old behaviour.
+    output_check: Option<OutputCheck>,
+    /// Whether the encoder passed the round-trip self-test before the take.
+    self_tested: bool,
+    /// Encoders passed over for this take, as `name:reason` slugs.
+    skipped: Vec<String>,
     /// Marks a hardware encoder live for crash retirement
     /// (`encoder_guard`). Declared after `encoder` so it drops after the
     /// encoder has been freed.
     _live: Option<crate::encoder_guard::LiveEncoder>,
+}
+
+/// What a hardware encoder's output has looked like so far in a take.
+struct OutputCheck {
+    health: crate::encoder_health::OutputHealth,
+    packets: crate::h264_bitstream::PacketChecker,
+    /// The header written into the file's `avcC`.
+    header: Vec<u8>,
+}
+
+/// How the take's video encoder was chosen and how its output went, for the
+/// recording diagnostics and funnel events.
+#[derive(Debug, Clone, Default)]
+pub struct VideoEncoderReport {
+    pub name: &'static str,
+    /// It passed the round-trip self-test before the take (hardware only).
+    pub self_tested: bool,
+    /// Encoders passed over, as `name:reason` slugs (`h264_nvenc:not_built`,
+    /// `h264_amf:self_test_failed`, `h264_mf:off_crash`, ...).
+    pub skipped: Vec<String>,
+    /// Bad results from its output during the take (`encoder_health`).
+    pub bad_output: u64,
+    /// The first kind of bad result, as a slug.
+    pub first_bad_output: Option<&'static str>,
+    /// Its output turned bad, so later takes skip it until the next update.
+    pub retired: bool,
 }
 
 /// Scales a frame of one size into the encoder's size, keeping its aspect
@@ -222,8 +256,18 @@ impl Mp4Encoder {
     }
 
     pub fn open(path: &Path, cfg: Config) -> Result<Self> {
-        let candidates = usable_video_encoders(video_encoder_candidates(std::env::consts::OS));
-        Self::open_with_encoders(path, cfg, &candidates)
+        let all = video_encoder_candidates(std::env::consts::OS);
+        let candidates = usable_video_encoders(all);
+        let mut encoder = Self::open_with_encoders(path, cfg, &candidates)?;
+        let off = all
+            .iter()
+            .filter(|name| !candidates.contains(name))
+            .map(|name| {
+                let reason = crate::encoder_guard::disabled_reason(name).unwrap_or("unknown");
+                format!("{name}:off_{reason}")
+            });
+        encoder.video.skipped.splice(0..0, off);
+        Ok(encoder)
     }
 
     /// `open`, trying only `candidates` for the video track, in order.
@@ -369,6 +413,19 @@ impl Mp4Encoder {
         self.video.dropped_packets
     }
 
+    /// How the video encoder was chosen and how its output went so far.
+    pub fn video_report(&self) -> VideoEncoderReport {
+        let check = self.video.output_check.as_ref();
+        VideoEncoderReport {
+            name: self.video.codec_name,
+            self_tested: self.video.self_tested,
+            skipped: self.video.skipped.clone(),
+            bad_output: check.map_or(0, |c| c.health.bad_total()),
+            first_bad_output: check.and_then(|c| c.health.first_bad()).map(|b| b.as_str()),
+            retired: check.is_some_and(|c| c.health.tripped()),
+        }
+    }
+
     pub fn queue_video(&mut self, frame: frame::Video) -> Result<()> {
         if self.finished {
             return Ok(());
@@ -509,13 +566,44 @@ impl VideoLane {
         // converter below runs on every path. (It is cheap and runs on the
         // CPU, where the captured frames already are.)
         let encoder_format = Pixel::NV12;
-        let (codec, codec_name, video_encoder, live) =
-            open_best_video_encoder(cfg, global_header, candidates)?;
+        let OpenedVideoEncoder {
+            codec,
+            name: codec_name,
+            encoder: video_encoder,
+            live,
+            skipped,
+            parameter_sets,
+        } = open_best_video_encoder(cfg, global_header, candidates)?;
+        let self_tested = needs_self_test(codec_name);
+        let output_check = self_tested.then(|| {
+            // The header the file gets: the encoder's own, or the one its
+            // test frames carried when it has none (below).
+            let header = parameter_sets
+                .clone()
+                .unwrap_or_else(|| encoder_extradata(&video_encoder).to_vec());
+            OutputCheck {
+                health: crate::encoder_health::OutputHealth::default(),
+                packets: crate::h264_bitstream::PacketChecker::new(&header),
+                header,
+            }
+        });
 
         let mut stream = output.add_stream(codec)?;
         let stream_index = stream.index();
         stream.set_time_base(Rational::new(1, VIDEO_TIME_BASE));
         stream.set_parameters(&video_encoder);
+        if let Some(extradata) = parameter_sets {
+            // The encoder gave no SPS/PPS as extradata (Intel's Media
+            // Foundation encoder): hand the muxer the ones its test frame
+            // carried, or the moov's avcC is written empty and nothing can
+            // open the take. See `avcc`.
+            set_stream_extradata(&mut stream, &extradata)?;
+            tracing::info!(
+                encoder = codec_name,
+                bytes = extradata.len(),
+                "video encoder gave no extradata; using the parameter sets from its test frame"
+            );
+        }
 
         let converter = software::converter((cfg.width, cfg.height), Pixel::BGRA, encoder_format)
             .map_err(|e| anyhow!("BGRA → NV12 converter init: {e:?}"))?;
@@ -536,8 +624,38 @@ impl VideoLane {
             input_pts_corrections: 0,
             packet_ts_corrections: 0,
             dropped_packets: 0,
+            output_check,
+            self_tested,
+            skipped,
             _live: live,
         })
+    }
+
+    /// One healthy packet from a hardware encoder.
+    fn note_good_output(&mut self) {
+        if let Some(check) = self.output_check.as_mut() {
+            check.health.good();
+        }
+    }
+
+    /// One bad result from a hardware encoder. Past the threshold the
+    /// encoder is retired for later takes; this take carries on as before.
+    fn note_bad_output(&mut self, what: crate::encoder_health::BadOutput) {
+        let Some(check) = self.output_check.as_mut() else {
+            return;
+        };
+        if !check.health.bad(what) {
+            return;
+        }
+        let newly_retired = crate::encoder_guard::retire_bad_output(self.codec_name);
+        tracing::error!(
+            encoder = self.codec_name,
+            first_bad = check.health.first_bad().map(|b| b.as_str()),
+            latest_bad = what.as_str(),
+            bad_in_window = check.health.bad_in_window(),
+            newly_retired,
+            "hardware video encoder output turned bad; this take keeps recording and later takes skip it until the next update"
+        );
     }
 
     fn queue(&mut self, output: &mut format::context::Output, frame: frame::Video) -> Result<()> {
@@ -588,9 +706,10 @@ impl VideoLane {
             self.last_input_pts = Some(fixed);
         }
 
-        self.encoder
-            .send_frame(&frame_to_send)
-            .map_err(|e| anyhow!("video send_frame: {e:?}"))?;
+        if let Err(e) = self.encoder.send_frame(&frame_to_send) {
+            self.note_bad_output(crate::encoder_health::BadOutput::EncodeFailed);
+            return Err(anyhow!("video send_frame: {e:?}"));
+        }
         self.drain(output)
     }
 
@@ -671,7 +790,20 @@ impl VideoLane {
             .stream(self.stream_index)
             .ok_or_else(|| anyhow!("video stream missing"))?
             .time_base();
-        while self.encoder.receive_packet(&mut self.packet).is_ok() {
+        loop {
+            match self.encoder.receive_packet(&mut self.packet) {
+                Ok(()) => {}
+                Err(ffmpeg::Error::Eof) => break,
+                Err(ffmpeg::Error::Other { errno }) if errno == ffmpeg::error::EAGAIN => break,
+                Err(err) => {
+                    // Used to end the drain silently. Still not fatal: the
+                    // next frame tries again.
+                    self.note_bad_output(crate::encoder_health::BadOutput::ReceiveFailed);
+                    tracing::debug!(encoder = self.codec_name, "video receive_packet: {err:?}");
+                    break;
+                }
+            }
+            let output_problem = self.inspect_packet();
             self.packet.set_stream(self.stream_index);
             self.packet.rescale_ts(self.time_base, stream_time_base);
 
@@ -696,8 +828,15 @@ impl VideoLane {
             }
 
             match self.packet.write_interleaved(output) {
-                Ok(()) => self.last_written_dts = Some(dts),
+                Ok(()) => {
+                    self.last_written_dts = Some(dts);
+                    match output_problem {
+                        Some(problem) => self.note_bad_output(problem),
+                        None => self.note_good_output(),
+                    }
+                }
                 Err(err) if is_invalid_argument(err) => {
+                    self.note_bad_output(crate::encoder_health::BadOutput::MuxerRefused);
                     self.dropped_packets += 1;
                     if worth_logging(self.dropped_packets) {
                         tracing::warn!(
@@ -721,6 +860,24 @@ impl VideoLane {
             .send_eof()
             .map_err(|e| anyhow!("video send_eof: {e:?}"))?;
         self.drain(output)
+    }
+
+    /// What is wrong with the packet just received, for a hardware encoder:
+    /// framing or a PPS the file's `avcC` lacks, or a new header the file
+    /// can no longer take (its `avcC` was written when it opened).
+    fn inspect_packet(&mut self) -> Option<crate::encoder_health::BadOutput> {
+        use crate::encoder_health::BadOutput;
+        let check = self.output_check.as_mut()?;
+        let new_header = self.packet.side_data().any(|side| {
+            side.kind() == ffmpeg::codec::packet::side_data::Type::NewExtraData
+                && !side.data().is_empty()
+                && side.data() != check.header.as_slice()
+        });
+        if new_header {
+            return Some(BadOutput::NewHeader);
+        }
+        let data = self.packet.data()?;
+        check.packets.check(data).err().map(BadOutput::from_packet)
     }
 }
 
@@ -827,6 +984,12 @@ pub(crate) fn needs_probe(name: &str) -> bool {
     !matches!(name, "libx264" | "h264_videotoolbox")
 }
 
+/// `needs_probe`, plus the tests that make libx264 stand in for a hardware
+/// encoder without extradata.
+fn needs_self_test(name: &str) -> bool {
+    needs_probe(name) || emulating_missing_extradata()
+}
+
 /// Encoder options for `name`: low latency, and a keyframe every two
 /// seconds (set on the context with `set_gop`; libx264 also takes it here).
 pub(crate) fn video_encoder_options(name: &str, cfg: &Config) -> Vec<(&'static str, String)> {
@@ -910,39 +1073,88 @@ pub(crate) fn choose_video_encoder<T>(
     bail!("no H.264 encoder could be opened ({})", skipped.join("; "))
 }
 
-/// The codec, its name, the open encoder and, for a hardware encoder, its
-/// live marker (`encoder_guard`), which must outlive the encoder.
-type OpenedVideoEncoder = (
-    Codec,
-    &'static str,
-    encoder::Video,
-    Option<crate::encoder_guard::LiveEncoder>,
-);
+/// The chosen encoder: its codec and name, the open encoder, for a hardware
+/// encoder its live marker (`encoder_guard`), which must outlive the
+/// encoder, the encoders passed over on the way (`name:reason`), and the
+/// SPS/PPS (Annex B) the stream needs when the encoder gave no extradata.
+struct OpenedVideoEncoder {
+    codec: Codec,
+    name: &'static str,
+    encoder: encoder::Video,
+    live: Option<crate::encoder_guard::LiveEncoder>,
+    skipped: Vec<String>,
+    parameter_sets: Option<Vec<u8>>,
+}
 
 fn open_best_video_encoder(
     cfg: &Config,
     global_header: bool,
     candidates: &[&'static str],
 ) -> Result<OpenedVideoEncoder> {
-    let (name, (codec, video_encoder, live), skipped) = choose_video_encoder(
+    // Why each candidate was passed over, as slugs for the diagnostics.
+    let passed_over = std::cell::RefCell::new(Vec::<String>::new());
+    let note = |name: &str, reason: &str| passed_over.borrow_mut().push(format!("{name}:{reason}"));
+    let (name, (codec, video_encoder, live, parameter_sets), skipped) = choose_video_encoder(
         candidates,
-        |name| encoder::find_by_name(name).is_some(),
+        |name| {
+            let found = encoder::find_by_name(name).is_some();
+            if !found {
+                note(name, "not_built");
+            }
+            found
+        },
         |name| {
             let codec = encoder::find_by_name(name).ok_or_else(|| anyhow!("not found"))?;
-            if needs_probe(name) && known_failed(name, cfg) {
+            let self_test = needs_self_test(name);
+            if self_test && known_failed(name, cfg) {
+                note(name, "failed_before");
                 bail!("failed earlier in this session");
             }
-            // Live from before the test frame: a driver that faults while
+            // Live from before the test frames: a driver that faults while
             // opening is blamed too. Dropped after the encoder on failure.
             let live = crate::encoder_guard::LiveEncoder::begin(name);
-            if needs_probe(name) {
-                if let Err(err) = probe_video_encoder(codec, name, cfg, global_header) {
-                    remember_failed(name, cfg);
+            let tested_header = if self_test {
+                match probe_video_encoder(codec, name, cfg, global_header) {
+                    Ok(header) => Some(header),
+                    Err(err) => {
+                        remember_failed(name, cfg);
+                        note(name, "self_test_failed");
+                        return Err(err);
+                    }
+                }
+            } else {
+                None
+            };
+            let video_encoder = match open_video_encoder(codec, name, cfg, global_header) {
+                Ok(video_encoder) => video_encoder,
+                Err(err) => {
+                    note(name, "open_failed");
                     return Err(err);
                 }
+            };
+            // The file's `avcC` is written from this encoder's header as soon
+            // as it opens (`empty_moov`). The self-test checked a throwaway
+            // session; check the take's own one too.
+            let mut parameter_sets = None;
+            if global_header {
+                let own = encoder_extradata(&video_encoder);
+                if own.is_empty() {
+                    // Intel's Media Foundation encoder: use the header its
+                    // test frames decoded with. With nothing to fill the
+                    // avcC, nothing could open the take, so the encoder is
+                    // not used at all.
+                    parameter_sets = tested_header.filter(|header| !header.is_empty());
+                }
+                let header = parameter_sets.as_deref().unwrap_or(own);
+                let problem = crate::h264_bitstream::header_problem(header)
+                    .filter(|_| self_test || header.is_empty());
+                if let Some(problem) = problem {
+                    remember_failed(name, cfg);
+                    note(name, problem.as_str());
+                    bail!("its header cannot go into the file ({})", problem.as_str());
+                }
             }
-            let video_encoder = open_video_encoder(codec, name, cfg, global_header)?;
-            Ok((codec, video_encoder, live))
+            Ok((codec, video_encoder, live, parameter_sets))
         },
     )?;
     tracing::info!(
@@ -952,7 +1164,73 @@ fn open_best_video_encoder(
         height = cfg.height,
         "video encoder chosen"
     );
-    Ok((codec, name, video_encoder, live))
+    Ok(OpenedVideoEncoder {
+        codec,
+        name,
+        encoder: video_encoder,
+        live,
+        skipped: passed_over.into_inner(),
+        parameter_sets,
+    })
+}
+
+/// The encoder's header (`extradata`): the SPS and PPS the MP4 muxer writes
+/// into the `avcC`. Empty when it has none.
+fn encoder_extradata(encoder: &encoder::Video) -> &[u8] {
+    // SAFETY: reads the opened context's own buffer, which lives as long as
+    // the encoder borrowed here and is not written while it is borrowed.
+    unsafe {
+        let ctx = encoder.as_ptr();
+        let data = (*ctx).extradata;
+        let size = (*ctx).extradata_size;
+        if data.is_null() || size <= 0 {
+            &[]
+        } else {
+            std::slice::from_raw_parts(data, size as usize)
+        }
+    }
+}
+
+/// Replace a stream's extradata, before the header is written.
+fn set_stream_extradata(stream: &mut format::stream::StreamMut, data: &[u8]) -> Result<()> {
+    use ffmpeg::ffi;
+    let size = i32::try_from(data.len()).map_err(|_| anyhow!("extradata too large"))?;
+    // SAFETY: codecpar belongs to this stream; FFmpeg frees extradata with
+    // av_free, so it is allocated with av_mallocz plus the padding FFmpeg
+    // requires after it.
+    unsafe {
+        let par = (*stream.as_mut_ptr()).codecpar;
+        if par.is_null() {
+            bail!("stream has no codec parameters");
+        }
+        let buf = ffi::av_mallocz(data.len() + ffi::AV_INPUT_BUFFER_PADDING_SIZE as usize) as *mut u8;
+        if buf.is_null() {
+            bail!("out of memory for extradata");
+        }
+        std::ptr::copy_nonoverlapping(data.as_ptr(), buf, data.len());
+        ffi::av_freep(std::ptr::addr_of_mut!((*par).extradata) as *mut std::ffi::c_void);
+        (*par).extradata = buf;
+        (*par).extradata_size = size;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Tests only: open libx264 the way Intel's Media Foundation encoder
+    /// behaves, with no extradata and SPS/PPS only inside keyframes.
+    static EMULATE_MISSING_EXTRADATA: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+fn emulating_missing_extradata() -> bool {
+    #[cfg(test)]
+    {
+        EMULATE_MISSING_EXTRADATA.with(|flag| flag.get())
+    }
+    #[cfg(not(test))]
+    {
+        false
+    }
 }
 
 fn open_video_encoder(
@@ -972,7 +1250,7 @@ fn open_video_encoder(
     encoder_ctx.set_threading(codec::threading::Config::count(2));
 
     let mut video_encoder = encoder_ctx.encoder().video()?;
-    if global_header {
+    if global_header && !emulating_missing_extradata() {
         video_encoder.set_flags(codec::Flags::GLOBAL_HEADER);
     }
     video_encoder.set_width(cfg.width);
@@ -997,35 +1275,421 @@ fn open_video_encoder(
         .map_err(|e| anyhow!("open failed: {e}"))
 }
 
-/// Encode one black frame with a throwaway encoder of the take's settings.
-/// Opening is not enough: a hardware encoder can open and then refuse the
-/// first frame.
-fn probe_video_encoder(codec: Codec, name: &str, cfg: &Config, global_header: bool) -> Result<()> {
+/// Frames the round-trip self-test encodes.
+const SELF_TEST_FRAMES: i64 = 8;
+/// Packets the self-test keeps at most (8 frames give 8 to 10).
+const SELF_TEST_MAX_PACKETS: usize = 64;
+/// How far a decoded plane's mean may drift from the gray encoded.
+const SELF_TEST_TOLERANCE: f64 = 32.0;
+/// Mid gray: Y, U and V all 128.
+const SELF_TEST_GRAY: u8 = 128;
+
+/// The round-trip self-test of a hardware encoder, with a throwaway encoder
+/// of the take's settings: encode a few mid-gray frames, then decode them
+/// back with FFmpeg's software H.264 decoder given the encoder's header, as
+/// a player reading the take's `avcC` would.
+///
+/// It used to encode one black frame and only check a packet came out. A
+/// Windows Insider PC passed that and recorded three takes the server could
+/// not decode ("non-existing PPS 2 referenced", "No start code is found").
+///
+/// Returns the header the frames decoded with. That is the encoder's own,
+/// or, when it opens without one (Intel's Media Foundation encoder), the
+/// SPS/PPS it filled in after the frames or put in its first keyframe
+/// (`avcc`), which the take then writes into its `avcC`.
+///
+/// Fails when: no packets; there is no header from either place, or it lacks
+/// an SPS or a PPS (with GLOBAL_HEADER); a header it opened with changes; a
+/// packet is not framed as its header says or names a PPS it lacks; the
+/// decoder errors (strict); no frame decodes; or a frame is not the gray
+/// encoded (some drivers return zeroed, green output with no error).
+/// Follows Cap's `hardware_encoder_self_test` and `verify_neutral_gray` in
+/// `crates/enc-ffmpeg/src/video/h264.rs`; our own code.
+fn probe_video_encoder(
+    codec: Codec,
+    name: &str,
+    cfg: &Config,
+    global_header: bool,
+) -> Result<Vec<u8>> {
+    let started = std::time::Instant::now();
     let mut probe = open_video_encoder(codec, name, cfg, global_header)?;
-    let mut frame = frame::Video::new(Pixel::NV12, cfg.width, cfg.height);
-    // Limited-range black: Y = 16, chroma neutral.
-    frame.data_mut(0).fill(16);
-    frame.data_mut(1).fill(128);
-    frame.set_pts(Some(0));
-    probe
-        .send_frame(&frame)
-        .map_err(|e| anyhow!("test frame refused: {e}"))?;
-    probe
-        .send_eof()
-        .map_err(|e| anyhow!("test flush refused: {e}"))?;
-    let mut packet = ffmpeg::Packet::empty();
-    let mut packets = 0;
-    loop {
-        match probe.receive_packet(&mut packet) {
-            Ok(()) => packets += 1,
-            Err(ffmpeg::Error::Eof) => break,
-            Err(e) => bail!("test frame failed: {e}"),
+    let mut header = encoder_extradata(&probe).to_vec();
+    let packets = encode_test_frames(&mut probe, cfg, SELF_TEST_GRAY)?;
+    if global_header {
+        let header_now = encoder_extradata(&probe);
+        if header.is_empty() {
+            header = late_header(header_now, &packets);
+        } else if !header_now.is_empty() && header_now != header.as_slice() {
+            // The take's encoder writes the header it opens with, so a
+            // later one can no longer reach the file.
+            bail!("test header changed after the first frames");
+        }
+        if let Some(problem) = crate::h264_bitstream::header_problem(&header) {
+            bail!("test header unusable ({})", problem.as_str());
         }
     }
-    if packets == 0 {
-        bail!("test frame produced no output");
+    drop(probe);
+    let frames = round_trip_decode(&header, &packets, Some(SELF_TEST_GRAY))?;
+    tracing::debug!(
+        encoder = name,
+        width = cfg.width,
+        height = cfg.height,
+        packets = packets.len(),
+        frames,
+        elapsed_ms = started.elapsed().as_millis() as u64,
+        "video encoder self-test passed"
+    );
+    Ok(header)
+}
+
+/// The header of an encoder that opened without one: what it filled in once
+/// frames went through, else the SPS/PPS inside its own packets. Empty when
+/// neither has both.
+fn late_header(extradata: &[u8], packets: &[ffmpeg::Packet]) -> Vec<u8> {
+    if crate::h264_bitstream::header_problem(extradata).is_none() {
+        return extradata.to_vec();
+    }
+    packets
+        .iter()
+        .filter_map(|packet| packet.data().and_then(crate::avcc::from_annex_b))
+        .find(crate::avcc::ParameterSets::is_complete)
+        .map(|sets| sets.to_annex_b())
+        .unwrap_or_default()
+}
+
+/// Encodes `SELF_TEST_FRAMES` flat frames (every plane `value`) and returns
+/// the packets, bounded by `SELF_TEST_MAX_PACKETS`.
+fn encode_test_frames(
+    encoder: &mut encoder::Video,
+    cfg: &Config,
+    value: u8,
+) -> Result<Vec<ffmpeg::Packet>> {
+    fn drain(encoder: &mut encoder::Video, packets: &mut Vec<ffmpeg::Packet>) -> Result<()> {
+        loop {
+            let mut packet = ffmpeg::Packet::empty();
+            match encoder.receive_packet(&mut packet) {
+                Ok(()) => {
+                    if packets.len() >= SELF_TEST_MAX_PACKETS {
+                        bail!("test frames produced too many packets");
+                    }
+                    packets.push(packet);
+                }
+                Err(ffmpeg::Error::Eof) => return Ok(()),
+                Err(ffmpeg::Error::Other { errno }) if errno == ffmpeg::error::EAGAIN => {
+                    return Ok(())
+                }
+                Err(e) => bail!("test frame failed: {e}"),
+            }
+        }
+    }
+
+    let mut frame = frame::Video::new(Pixel::NV12, cfg.width, cfg.height);
+    frame.data_mut(0).fill(value);
+    frame.data_mut(1).fill(value);
+    let step = (VIDEO_TIME_BASE as i64 / i64::from(cfg.fps.max(1))).max(1);
+    let mut packets = Vec::new();
+    for index in 0..SELF_TEST_FRAMES {
+        frame.set_pts(Some(index * step));
+        encoder
+            .send_frame(&frame)
+            .map_err(|e| anyhow!("test frame refused: {e}"))?;
+        drain(encoder, &mut packets)?;
+    }
+    encoder
+        .send_eof()
+        .map_err(|e| anyhow!("test flush refused: {e}"))?;
+    drain(encoder, &mut packets)?;
+    if packets.is_empty() {
+        bail!("test frames produced no output");
+    }
+    Ok(packets)
+}
+
+/// Decodes `packets` with FFmpeg's software H.264 decoder, `header` as its
+/// extradata, refusing any decoder error (`AV_EF_EXPLODE`). With
+/// `expect_gray`, every frame must still be that flat value. Returns the
+/// frames decoded; none is an error.
+fn round_trip_decode(
+    header: &[u8],
+    packets: &[ffmpeg::Packet],
+    expect_gray: Option<u8>,
+) -> Result<u32> {
+    let mut checker = crate::h264_bitstream::PacketChecker::new(header);
+    for (index, packet) in packets.iter().enumerate() {
+        let new_header = packet.side_data().any(|side| {
+            side.kind() == ffmpeg::codec::packet::side_data::Type::NewExtraData
+                && !side.data().is_empty()
+                && side.data() != header
+        });
+        if new_header {
+            bail!("test packet {index} carries a new header");
+        }
+        if let Some(data) = packet.data() {
+            if let Err(problem) = checker.check(data) {
+                bail!(
+                    "test packet {index} would not decode ({})",
+                    problem.as_str()
+                );
+            }
+        }
+    }
+
+    let mut decoder = open_h264_decoder(header)?;
+    let mut decoded = frame::Video::empty();
+    let mut frames = 0u32;
+    let mut take_frames = |decoder: &mut codec::decoder::Video, frames: &mut u32| -> Result<()> {
+        loop {
+            match decoder.receive_frame(&mut decoded) {
+                Ok(()) => {
+                    *frames += 1;
+                    if let Some(value) = expect_gray {
+                        check_flat_frame(&decoded, value)?;
+                    }
+                }
+                Err(ffmpeg::Error::Eof) => return Ok(()),
+                Err(ffmpeg::Error::Other { errno }) if errno == ffmpeg::error::EAGAIN => {
+                    return Ok(())
+                }
+                Err(e) => bail!("test decode failed: {e}"),
+            }
+        }
+    };
+    for packet in packets {
+        decoder
+            .send_packet(packet)
+            .map_err(|e| anyhow!("test packet did not decode: {e}"))?;
+        take_frames(&mut decoder, &mut frames)?;
+    }
+    decoder
+        .send_eof()
+        .map_err(|e| anyhow!("test decoder flush failed: {e}"))?;
+    take_frames(&mut decoder, &mut frames)?;
+    if frames == 0 {
+        bail!("none of {} test packets decoded to a frame", packets.len());
+    }
+    Ok(frames)
+}
+
+/// FFmpeg's software H.264 decoder with `header` as its extradata, strict
+/// about errors and single-threaded (frames come out as packets go in).
+fn open_h264_decoder(header: &[u8]) -> Result<codec::decoder::Video> {
+    let codec = codec::decoder::find_by_name("h264")
+        .or_else(|| codec::decoder::find(codec::Id::H264))
+        .ok_or_else(|| anyhow!("no software H.264 decoder in this FFmpeg build"))?;
+    let mut ctx = codec::context::Context::new_with_codec(codec);
+    ctx.set_threading(codec::threading::Config::count(1));
+    if !header.is_empty() {
+        // SAFETY: the context owns a fresh, padded av_malloc buffer from here
+        // on and frees it with itself.
+        unsafe {
+            let padding = ffmpeg::ffi::AV_INPUT_BUFFER_PADDING_SIZE as usize;
+            let buf = ffmpeg::ffi::av_mallocz(header.len() + padding).cast::<u8>();
+            if buf.is_null() {
+                bail!("out of memory for the decoder header");
+            }
+            std::ptr::copy_nonoverlapping(header.as_ptr(), buf, header.len());
+            let raw = ctx.as_mut_ptr();
+            (*raw).extradata = buf;
+            (*raw).extradata_size = header.len() as i32;
+        }
+    }
+    let mut decoder = ctx.decoder();
+    decoder.check(codec::decoder::Check::EXPLODE);
+    decoder
+        .video()
+        .map_err(|e| anyhow!("H.264 decoder did not open: {e}"))
+}
+
+/// Fails unless every plane of `frame` averages within
+/// `SELF_TEST_TOLERANCE` of `value`. Zeroed output (green) or a black frame
+/// misses mid gray by far more; any working encoder keeps a flat frame.
+fn check_flat_frame(frame: &frame::Video, value: u8) -> Result<()> {
+    fn mean(frame: &frame::Video, plane: usize, row_bytes: usize, rows: usize) -> f64 {
+        let stride = frame.stride(plane);
+        let data = frame.data(plane);
+        let (mut sum, mut count) = (0u64, 0u64);
+        for row in 0..rows {
+            let Some(line) = data.get(row * stride..row * stride + row_bytes) else {
+                break;
+            };
+            sum += line.iter().map(|b| u64::from(*b)).sum::<u64>();
+            count += row_bytes as u64;
+        }
+        if count == 0 {
+            f64::NAN
+        } else {
+            sum as f64 / count as f64
+        }
+    }
+
+    let (w, h) = (frame.width() as usize, frame.height() as usize);
+    let (cw, ch) = (w.div_ceil(2), h.div_ceil(2));
+    let means = match frame.format() {
+        Pixel::YUV420P | Pixel::YUVJ420P => vec![
+            mean(frame, 0, w, h),
+            mean(frame, 1, cw, ch),
+            mean(frame, 2, cw, ch),
+        ],
+        Pixel::NV12 => vec![mean(frame, 0, w, h), mean(frame, 1, w, ch)],
+        // Every encoder here is asked for 8-bit 4:2:0; anything else coming
+        // back is not what was asked for.
+        other => bail!("test frame decoded as {other:?}"),
+    };
+    for (plane, m) in means.into_iter().enumerate() {
+        if !m.is_finite() || (m - f64::from(value)).abs() > SELF_TEST_TOLERANCE {
+            bail!("test frame plane {plane} mean {m:.1}, encoded {value}");
+        }
     }
     Ok(())
+}
+
+/// Whether a finished take from `encoder` gets the post-stop decode check:
+/// the hardware encoders that can be retired (Windows NVENC, AMF, Media
+/// Foundation). libx264 and VideoToolbox are never checked.
+pub(crate) fn self_check_wanted(encoder: &str) -> bool {
+    crate::encoder_guard::can_disable(encoder)
+}
+
+/// Bytes of the take read back after Stop: whole fragments up to this.
+const SELF_CHECK_BYTES: u64 = 4 * 1024 * 1024;
+/// Up to this when the first fragment alone is larger.
+const SELF_CHECK_HARD_BYTES: u64 = 32 * 1024 * 1024;
+/// Video packets decoded at most (3 seconds at 30 fps).
+const SELF_CHECK_PACKETS: u32 = 90;
+
+/// Decodes the start of a finished take as a player would, from the file's
+/// own `avcC`, with errors fatal (`AV_EF_EXPLODE`). Bounded: whole fragments
+/// up to `SELF_CHECK_BYTES` and at most `SELF_CHECK_PACKETS` video packets.
+///
+/// The start is copied to a temporary file first and FFmpeg reads that: on
+/// Windows FFmpeg opens files without delete sharing, and the uploader
+/// deletes the take once `/complete` succeeds, which this must never block.
+/// A file already gone is `Skipped`. Run it on a blocking thread. Follows
+/// the idea of Cap's output validation (`crates/recording/src/
+/// output_validation.rs`, `probe_video_can_decode`); our own code.
+pub(crate) fn check_recorded_video(path: &Path) -> crate::encoder_health::SelfCheck {
+    use crate::encoder_health::{self_check_verdict, SelfCheck};
+    use std::io::{Read, Seek, SeekFrom, Write};
+
+    Mp4Encoder::init_global();
+    let copy = (|| -> std::io::Result<Option<(tempfile::TempDir, std::path::PathBuf)>> {
+        let mut file = std::fs::File::open(path)?;
+        let len = file.metadata()?.len();
+        let Some(keep) = crate::mp4_boxes::complete_prefix_len(
+            &mut file,
+            len,
+            SELF_CHECK_BYTES,
+            SELF_CHECK_HARD_BYTES,
+        )?
+        else {
+            return Ok(None);
+        };
+        file.seek(SeekFrom::Start(0))?;
+        let mut bytes = Vec::with_capacity(keep as usize);
+        // Closes the take before anything else happens.
+        file.take(keep).read_to_end(&mut bytes)?;
+        let dir = tempfile::Builder::new()
+            .prefix("clipy-encoder-check")
+            .tempdir()?;
+        let copy = dir.path().join("start.mp4");
+        std::fs::File::create(&copy)?.write_all(&bytes)?;
+        Ok(Some((dir, copy)))
+    })();
+    let (_dir, copy) = match copy {
+        Ok(Some(found)) => found,
+        Ok(None) => {
+            return SelfCheck::Skipped {
+                reason: "no_whole_fragment",
+            }
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            return SelfCheck::Skipped {
+                reason: "file_gone",
+            }
+        }
+        Err(_) => {
+            return SelfCheck::Skipped {
+                reason: "file_unreadable",
+            }
+        }
+    };
+
+    let Ok(mut input) = format::input(&copy) else {
+        // The muxer wrote this file; one FFmpeg cannot open is broken output.
+        return SelfCheck::Failed {
+            reason: "demux_open".into(),
+        };
+    };
+    let Some((stream_index, parameters)) = input
+        .streams()
+        .best(ffmpeg::media::Type::Video)
+        .map(|stream| (stream.index(), stream.parameters()))
+    else {
+        return SelfCheck::Skipped {
+            reason: "no_video_stream",
+        };
+    };
+    let decoder = codec::context::Context::from_parameters(parameters).and_then(|mut ctx| {
+        ctx.set_threading(codec::threading::Config::count(1));
+        let mut decoder = ctx.decoder();
+        decoder.check(codec::decoder::Check::EXPLODE);
+        decoder.video()
+    });
+    let Ok(mut decoder) = decoder else {
+        return SelfCheck::Failed {
+            reason: "decoder_open".into(),
+        };
+    };
+
+    let mut packets = 0u32;
+    let mut frames = 0u32;
+    let mut first_error: Option<String> = None;
+    let mut decoded = frame::Video::empty();
+    let mut drain = |decoder: &mut codec::decoder::Video, frames: &mut u32| -> Option<String> {
+        loop {
+            match decoder.receive_frame(&mut decoded) {
+                Ok(()) => *frames += 1,
+                Err(ffmpeg::Error::Eof) => return None,
+                Err(ffmpeg::Error::Other { errno }) if errno == ffmpeg::error::EAGAIN => {
+                    return None
+                }
+                Err(err) => return Some(ffmpeg_error_slug(&err)),
+            }
+        }
+    };
+    for (stream, packet) in input.packets() {
+        if stream.index() != stream_index {
+            continue;
+        }
+        packets += 1;
+        if let Err(err) = decoder.send_packet(&packet) {
+            first_error = Some(ffmpeg_error_slug(&err));
+            break;
+        }
+        if let Some(err) = drain(&mut decoder, &mut frames) {
+            first_error = Some(err);
+            break;
+        }
+        if packets >= SELF_CHECK_PACKETS {
+            break;
+        }
+    }
+    if first_error.is_none() && decoder.send_eof().is_ok() {
+        first_error = drain(&mut decoder, &mut frames);
+    }
+    self_check_verdict(packets, frames, first_error.as_deref())
+}
+
+/// A short slug for an FFmpeg error, never its message.
+fn ffmpeg_error_slug(err: &ffmpeg::Error) -> String {
+    match err {
+        ffmpeg::Error::InvalidData => "invalid_data".into(),
+        ffmpeg::Error::Eof => "eof".into(),
+        ffmpeg::Error::PatchWelcome => "unsupported".into(),
+        ffmpeg::Error::Bug | ffmpeg::Error::Bug2 => "bug".into(),
+        ffmpeg::Error::Other { errno } => format!("errno_{}", errno.abs()),
+        _ => "other".into(),
+    }
 }
 
 fn constrained_vbr_max_bitrate(average_bps: usize) -> usize {
@@ -1725,6 +2389,191 @@ mod tests {
         );
     }
 
+    fn small_cfg() -> Config {
+        Config {
+            width: 640,
+            height: 360,
+            fps: 30,
+            video_bitrate_bps: 1_000_000,
+        }
+    }
+
+    fn libx264() -> Codec {
+        encoder::find_by_name("libx264").expect("libx264 in this FFmpeg build")
+    }
+
+    /// libx264 with GLOBAL_HEADER, as a take opens it, and the packets of
+    /// `SELF_TEST_FRAMES` flat frames of `value`.
+    fn libx264_output(value: u8) -> (Vec<u8>, Vec<ffmpeg::Packet>) {
+        Mp4Encoder::init_global();
+        let cfg = small_cfg();
+        let mut enc = open_video_encoder(libx264(), "libx264", &cfg, true).unwrap();
+        let header = encoder_extradata(&enc).to_vec();
+        let packets = encode_test_frames(&mut enc, &cfg, value).unwrap();
+        (header, packets)
+    }
+
+    #[test]
+    fn the_round_trip_self_test_passes_a_working_encoder() {
+        Mp4Encoder::init_global();
+        probe_video_encoder(libx264(), "libx264", &small_cfg(), true)
+            .expect("libx264 survives the round trip");
+        // Without GLOBAL_HEADER the parameter sets travel in the packets.
+        probe_video_encoder(libx264(), "libx264", &small_cfg(), false)
+            .expect("in-band parameter sets survive the round trip");
+    }
+
+    /// Opens libx264 without extradata on this thread until dropped.
+    fn emulate_missing_extradata() -> impl Drop {
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                EMULATE_MISSING_EXTRADATA.with(|flag| flag.set(false));
+            }
+        }
+        EMULATE_MISSING_EXTRADATA.with(|flag| flag.set(true));
+        Reset
+    }
+
+    #[test]
+    fn the_self_test_takes_the_header_from_the_packets_when_there_is_no_other() {
+        Mp4Encoder::init_global();
+        let _emulated = emulate_missing_extradata();
+        let cfg = small_cfg();
+        let opened = open_video_encoder(libx264(), "libx264", &cfg, true).unwrap();
+        assert!(encoder_extradata(&opened).is_empty(), "stand-in has a header");
+        let header = probe_video_encoder(libx264(), "libx264", &cfg, true)
+            .expect("Intel's Media Foundation encoder must not be refused");
+        assert_eq!(crate::h264_bitstream::header_problem(&header), None);
+    }
+
+    #[test]
+    fn an_encoder_with_no_header_anywhere_has_none_to_offer() {
+        // With GLOBAL_HEADER, libx264 keeps SPS and PPS out of its packets.
+        let (header, packets) = libx264_output(SELF_TEST_GRAY);
+        assert!(late_header(&[], &packets).is_empty());
+        // One filled in after the first frames wins over the packets.
+        assert_eq!(late_header(&header, &packets), header);
+    }
+
+    #[test]
+    fn the_take_header_of_a_working_encoder_is_usable() {
+        let (header, packets) = libx264_output(SELF_TEST_GRAY);
+        assert_eq!(crate::h264_bitstream::header_problem(&header), None);
+        let mut checker = crate::h264_bitstream::PacketChecker::new(&header);
+        for packet in &packets {
+            assert_eq!(checker.check(packet.data().unwrap()), Ok(()));
+        }
+        assert!(round_trip_decode(&header, &packets, Some(SELF_TEST_GRAY)).unwrap() >= 1);
+    }
+
+    #[test]
+    fn packets_without_the_header_they_need_fail_the_round_trip() {
+        // The reported failure: slices whose parameter sets are not in the
+        // header the file got. libx264 with GLOBAL_HEADER sends none in-band.
+        let (_, packets) = libx264_output(SELF_TEST_GRAY);
+        let err = round_trip_decode(&[], &packets, Some(SELF_TEST_GRAY)).unwrap_err();
+        assert!(
+            err.to_string().contains("would not decode (unknown_pps)"),
+            "{err:#}"
+        );
+    }
+
+    #[test]
+    fn output_that_is_not_the_gray_encoded_fails_the_round_trip() {
+        // Decodes cleanly but is black: what a driver that zeroes or drops
+        // the picture looks like.
+        let (header, packets) = libx264_output(16);
+        assert!(round_trip_decode(&header, &packets, None).unwrap() >= 1);
+        let err = round_trip_decode(&header, &packets, Some(SELF_TEST_GRAY)).unwrap_err();
+        assert!(err.to_string().contains("mean"), "{err:#}");
+    }
+
+    #[test]
+    fn a_decoder_error_fails_the_round_trip() {
+        // Header and packet framing look fine, but the slice data is junk.
+        let (header, mut packets) = libx264_output(SELF_TEST_GRAY);
+        let data = packets[0].data_mut().unwrap();
+        let len = data.len();
+        for byte in &mut data[len / 2..] {
+            *byte = 0xff;
+        }
+        assert!(round_trip_decode(&header, &packets, Some(SELF_TEST_GRAY)).is_err());
+    }
+
+    #[test]
+    fn software_and_videotoolbox_takes_are_not_read_back() {
+        assert!(!self_check_wanted("libx264"));
+        assert!(!self_check_wanted("h264_videotoolbox"));
+        for name in ["h264_nvenc", "h264_amf", "h264_mf"] {
+            assert!(self_check_wanted(name), "{name}");
+        }
+    }
+
+    fn write_libx264_take(path: &Path, seconds: i64) {
+        let cfg = small_cfg();
+        let mut enc = Mp4Encoder::open_with_encoders(path, cfg, &["libx264"]).unwrap();
+        for i in 0..seconds * 30 {
+            let pts = i * (VIDEO_TIME_BASE as i64 / 30);
+            enc.queue_video(black_nv12_frame(cfg.width, cfg.height, pts))
+                .unwrap();
+        }
+        enc.finish().unwrap();
+        let report = enc.video_report();
+        assert_eq!(report.name, "libx264");
+        assert!(!report.self_tested, "software encoders are not self-tested");
+        assert_eq!(report.bad_output, 0);
+        assert!(!report.retired);
+    }
+
+    #[test]
+    fn a_finished_take_reads_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("good.mp4");
+        write_libx264_take(&path, 4);
+        match check_recorded_video(&path) {
+            crate::encoder_health::SelfCheck::Passed { packets, frames } => {
+                assert_eq!(packets, SELF_CHECK_PACKETS, "bounded to the first packets");
+                assert!(frames >= packets - 2, "{frames} of {packets}");
+            }
+            other => panic!("expected a pass, got {other:?}"),
+        }
+        assert!(path.exists(), "the take itself is left alone");
+    }
+
+    #[test]
+    fn a_take_whose_avcc_lacks_the_pps_fails_the_read_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("broken.mp4");
+        write_libx264_take(&path, 2);
+        let mut bytes = std::fs::read(&path).unwrap();
+        // avcC: version, profile, compat, level, length size, SPS count,
+        // then each SPS (u16 length + bytes), then the PPS count.
+        let at = bytes.windows(4).position(|w| w == b"avcC").unwrap() + 4;
+        assert_eq!(bytes[at], 1);
+        let sps_count = usize::from(bytes[at + 5] & 0x1f);
+        let mut cursor = at + 6;
+        for _ in 0..sps_count {
+            let len = usize::from(u16::from_be_bytes([bytes[cursor], bytes[cursor + 1]]));
+            cursor += 2 + len;
+        }
+        assert!(bytes[cursor] >= 1, "the avcC had a PPS");
+        bytes[cursor] = 0;
+        std::fs::write(&path, &bytes).unwrap();
+        let outcome = check_recorded_video(&path);
+        assert!(outcome.retires_encoder(), "{outcome:?}");
+    }
+
+    #[test]
+    fn a_missing_or_empty_take_is_not_judged() {
+        let dir = tempfile::tempdir().unwrap();
+        let gone = check_recorded_video(&dir.path().join("gone.mp4"));
+        assert!(!gone.retires_encoder(), "{gone:?}");
+        let empty = dir.path().join("empty.mp4");
+        std::fs::write(&empty, b"").unwrap();
+        assert!(!check_recorded_video(&empty).retires_encoder());
+    }
+
     #[test]
     fn sanitize_passes_increasing_timestamps_through() {
         assert_eq!(sanitize_video_ts(Some(100), Some(100), Some(99)), (100, 100));
@@ -2065,6 +2914,57 @@ mod tests {
         enc.queue_video(bgra).expect("BGRA of another size");
         assert_eq!(enc.rescaled_video_frames(), 2);
         enc.finish().expect("finish");
+    }
+
+    /// Intel's Media Foundation encoder gives no extradata (1.1.104 on
+    /// Windows wrote an 8-byte avcC and every take was unreadable). libx264
+    /// opened the same way stands in for it here.
+    #[test]
+    fn encoder_without_extradata_still_writes_a_readable_header() {
+        let _emulated = emulate_missing_extradata();
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("no-extradata.mp4");
+        let cfg = Config {
+            width: 320,
+            height: 180,
+            fps: 30,
+            video_bitrate_bps: 800_000,
+        };
+        let mut enc = Mp4Encoder::open_with_encoders(&path, cfg, &["libx264"]).expect("open");
+        assert!(enc.video.self_tested);
+        for i in 0..45i64 {
+            let pts = i * (VIDEO_TIME_BASE as i64 / 30);
+            enc.queue_video(black_nv12_frame(cfg.width, cfg.height, pts))
+                .expect("queue_video");
+        }
+        enc.finish().expect("finish");
+
+        // The packet check compares with the header the file got, so a
+        // healthy take on such an encoder must not count as bad output.
+        let check = enc.video.output_check.as_ref().expect("output watched");
+        assert_eq!(check.health.bad_total(), 0, "{:?}", check.health.first_bad());
+        assert_eq!(crate::h264_bitstream::header_problem(&check.header), None);
+        // Nor may the read-back after Stop retire it.
+        match check_recorded_video(&path) {
+            crate::encoder_health::SelfCheck::Passed { .. } => {}
+            other => panic!("the take must read back: {other:?}"),
+        }
+
+        let bytes = std::fs::read(&path).unwrap();
+        let at = bytes.windows(4).position(|w| w == b"avcC").expect("avcC") - 4;
+        let size = u32::from_be_bytes(bytes[at..at + 4].try_into().unwrap());
+        assert!(size > 8 + 7, "avcC must hold the SPS and PPS, got {size} bytes");
+        assert_eq!(bytes[at + 8], 1, "avcC configuration version");
+
+        let decoded = std::process::Command::new("ffmpeg")
+            .args(["-v", "error", "-xerror", "-i"])
+            .arg(&path)
+            .args(["-f", "null", "-"])
+            .status();
+        if let Ok(status) = decoded {
+            assert!(status.success(), "ffmpeg could not decode the take");
+        }
     }
 
     #[test]

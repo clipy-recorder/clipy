@@ -34,7 +34,7 @@ pub(crate) const MAX_TEXT_BYTES: usize = 64 * 1024;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum DictationKind {
-    /// Control by default: words only.
+    /// Fn by default on the Mac: words only.
     Dictate,
     /// Option by default: words plus the recording's AREC path.
     Show,

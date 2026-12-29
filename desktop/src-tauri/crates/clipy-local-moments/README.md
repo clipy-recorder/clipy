@@ -8,10 +8,12 @@ moment selection.
   with their accessibility labels, and pointer rests, read from the
   interaction sidecar. Nothing leaves the machine.
 - **Spoken cues, optional.** When the user has configured a model provider,
-  the transcript and a compacted cursor context go to its OpenAI-compatible
-  `/chat/completions` endpoint. The model returns spoken cues ("this button",
-  "it breaks here"), and the cues are fused with the same evidence. Fusion
-  stays deterministic and local.
+  the transcript goes to its OpenAI-compatible `/chat/completions` endpoint as
+  numbered lines, each with the clicks, highlights, drawings and scrolls made
+  while it was spoken. The model answers with a line, a short quote from it and
+  a caption ("this button", "it breaks here"). Code finds the time of the quote
+  and fuses the cue with the same evidence, so fusion stays deterministic and
+  local.
 
 It is a port of the rules-only and model paths of `planMoments` in
 `@clipy/moments` (`packages/moments`), held to its output by golden files.
@@ -79,7 +81,7 @@ of `packages/config/src/presets.ts`:
 | Preset | Base URL | Default model | Key |
 |---|---|---|---|
 | OpenRouter | `https://openrouter.ai/api/v1` | `google/gemini-3.1-flash-lite` | required; sends `HTTP-Referer: https://clipy.online`, `X-Title: Clipy` |
-| OpenAI | `https://api.openai.com/v1` | `gpt-4.1-mini` | required |
+| OpenAI | `https://api.openai.com/v1` | `gpt-6-luna` | required |
 | Gemini | `https://generativelanguage.googleapis.com/v1beta/openai` | `gemini-2.5-flash` | required |
 | Groq | `https://api.groq.com/openai/v1` | `llama-3.3-70b-versatile` | required |
 | Ollama | `http://127.0.0.1:11434/v1` | none, must be given | none |
@@ -87,9 +89,13 @@ of `packages/config/src/presets.ts`:
 | Custom | must be given | must be given | optional |
 
 The request is `POST {base}/chat/completions` with the TypeScript system
-prompt (`SYSTEM_PROMPT`), the user payload `{durationMs, transcript,
-cursorContext}`, `temperature: 0`, `max_tokens: 4096` and
-`response_format: {"type":"json_object"}`. If HTTP 400 names `max_tokens` or
+prompt (`src/index.rs`), the numbered speech lines and their actions as the
+user message, `temperature: 0`, `max_tokens: 4096` and
+`response_format: {"type":"json_object"}`. A recording of up to seven and a
+half minutes is one request; a longer one is read in windows of about five
+minutes, one request each, with a few lines of context around the window. An
+answer that is still cut off after the retries makes the window split in half
+once. If HTTP 400 names `max_tokens` or
 `temperature` (OpenAI's reasoning models), the client sends the same request
 with `max_completion_tokens` and no temperature; if it names `response_format`
 and offers `json_schema` (LM Studio), with a schema for a JSON object instead.
@@ -114,10 +120,10 @@ Tokio runtime, and the two retry waits use a short-lived timer thread.
 
 `tests/golden/*.json` are written by
 `packages/moments/scripts/make-golden.mjs`, which runs the TypeScript
-`planMoments` over twelve synthetic inputs, rules only and with a stubbed model
-that returns given spoken cues. `cargo test` reproduces every one: moments,
+`planMoments` over synthetic inputs, rules only and with a stubbed model
+that returns given answers. `cargo test` reproduces every one: moments,
 order, reasons byte for byte, frame times, coordinates to 1e-6, and for the
-model cases the exact request body. To refresh them after a change to the
+model cases every request body. To refresh them after a change to the
 TypeScript rules:
 
 ```sh
@@ -126,12 +132,13 @@ node packages/moments/scripts/make-golden.mjs
 cd desktop/src-tauri/crates/clipy-local-moments && cargo test
 ```
 
-The golden files check a dozen chosen inputs. `parity-fuzz.mjs` checks many
+The golden files check a small set of chosen inputs. `parity-fuzz.mjs` checks many
 generated ones: seeded synthetic recordings (pointer paths, clicks, drags,
 Control holds with chords and auto-repeat, typing, pen drawings, scrolls,
 labels and transcript words) go through both planners, and the moments are
 compared the way `tests/golden.rs` compares them. With `--model` a local stub
-gives both planners the same generated spoken cues, and the request bodies are
+gives both planners the same generated answers (long recordings, wrong line
+numbers, retractions and cut-off answers included), and the request bodies are
 compared byte for byte as well (except for the surrogate-pair cut below).
 `--chaos` adds equal and out-of-order times, fractional values, and unusual
 whitespace, control and format characters in labels and words.
@@ -169,8 +176,6 @@ Known differences:
   retried.
 - A completion whose `content` is a non-zero number or `true` is
   `Unparseable` here and invalid output in TypeScript. Both are retried.
-- Invalid-output issue strings (`too_big@moments.0.timestamp_ms`) follow
-  Zod's `code@path` shape but are not guaranteed to be Zod's exact codes.
 - `captureTimeline` and `keycodeDialect` are additions; with their defaults
   the output is the TypeScript output.
 - Only the v2 plan is produced (the TypeScript planner also has a v1
