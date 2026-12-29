@@ -238,12 +238,30 @@ pub const SEGMENT_MAX_SEC: f64 = 18.0;
 /// The recognizer reports when a token starts; a word ends a short tail after its last token.
 const TOKEN_TAIL_SEC: f64 = 0.4;
 
+/// ECMAScript `\s` / `String.prototype.trim()` whitespace: Unicode whitespace
+/// plus U+FEFF (BOM), excluding U+0085 (NEL) which Rust treats as whitespace
+/// but JavaScript does not.
+fn is_js_whitespace(c: char) -> bool {
+    (c.is_whitespace() && c != '\u{0085}') || c == '\u{FEFF}'
+}
+
+fn js_trim(s: &str) -> &str {
+    s.trim_matches(is_js_whitespace)
+}
+
+/// Matches JS `/[\p{L}\p{N}]/u`: Rust's `char::is_alphanumeric` includes
+/// Unicode combining/spacing marks (`\p{M}`), which must be excluded so
+/// standalone Indic vowel signs stay attached to their base consonant.
 fn has_letter_or_digit(s: &str) -> bool {
-    s.chars().any(char::is_alphanumeric)
+    s.chars()
+        .any(|c| c.is_alphanumeric() && !is_combining_mark(c))
 }
 
 fn collapse_ws(s: &str) -> String {
-    s.split_whitespace().collect::<Vec<_>>().join(" ")
+    s.split(is_js_whitespace)
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// Group sub-word tokens (with their start times) into segments, the way the
@@ -254,7 +272,11 @@ fn collapse_ws(s: &str) -> String {
 pub fn group_tokens_into_segments(tokens: &[String], timestamps: &[f64]) -> Vec<RelativeSegment> {
     let mut segs: Vec<RelativeSegment> = Vec::new();
     let mut cur: Vec<&str> = Vec::new();
-    let mut seg_start = timestamps.first().copied().unwrap_or(0.0);
+    let mut seg_start = timestamps
+        .first()
+        .copied()
+        .filter(|t| t.is_finite())
+        .unwrap_or(0.0);
     let mut prev = seg_start;
     let flush =
         |cur: &mut Vec<&str>, segs: &mut Vec<RelativeSegment>, seg_start: f64, prev: f64| {
@@ -274,11 +296,14 @@ pub fn group_tokens_into_segments(tokens: &[String], timestamps: &[f64]) -> Vec<
             .copied()
             .filter(|t| t.is_finite())
             .unwrap_or(prev);
+        if cur.is_empty() && js_trim(token).is_empty() {
+            continue;
+        }
         if !cur.is_empty() && !has_letter_or_digit(token) {
             cur.push(token);
             continue;
         }
-        let starts_word = token.chars().next().is_some_and(char::is_whitespace);
+        let starts_word = token.chars().next().is_some_and(is_js_whitespace);
         if !cur.is_empty()
             && (t - prev > SEGMENT_GAP_SEC || (starts_word && t - seg_start > SEGMENT_MAX_SEC))
         {
@@ -514,9 +539,23 @@ const SENTENCE_ENDS: [char; 16] = [
     '\u{061F}', '\u{06D4}', '\u{0589}', '\u{1362}', '\u{1367}', '\u{104B}', '\u{17D4}',
 ];
 
+const OPENING_PUNCT: [char; 10] = [
+    '(', '[', '{', '\u{201C}', '\u{2018}', '\u{300C}', '\u{300E}', '\u{FF08}', '\u{00BF}',
+    '\u{00A1}',
+];
+
+fn starts_with_opening_punct(s: &str) -> bool {
+    s.chars().next().is_some_and(|c| OPENING_PUNCT.contains(&c))
+}
+
 fn ends_sentence(s: &str) -> bool {
-    s.trim_end_matches(SENTENCE_CLOSERS)
-        .ends_with(SENTENCE_ENDS)
+    // Strip at most one closing quote/bracket to match TS `SENTENCE_END` (`[... ]?$`).
+    let stem = s
+        .chars()
+        .next_back()
+        .filter(|c| SENTENCE_CLOSERS.contains(c))
+        .map_or(s, |c| &s[..s.len() - c.len_utf8()]);
+    stem.ends_with(SENTENCE_ENDS)
 }
 
 fn tidy_punctuation(s: &str) -> String {
@@ -528,15 +567,15 @@ fn tidy_punctuation(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut i = 0;
     while i < chars.len() {
-        if chars[i].is_whitespace() {
+        if is_js_whitespace(chars[i]) {
             let ws_end = (i..chars.len())
-                .find(|&j| !chars[j].is_whitespace())
+                .find(|&j| !is_js_whitespace(chars[j]))
                 .unwrap_or(chars.len());
             let run_end = (ws_end..chars.len())
                 .find(|&j| !is_punct(chars[j]))
                 .unwrap_or(chars.len());
             let stands_alone =
-                run_end > ws_end && (run_end == chars.len() || chars[run_end].is_whitespace());
+                run_end > ws_end && (run_end == chars.len() || is_js_whitespace(chars[run_end]));
             if !stands_alone {
                 out.extend(&chars[i..ws_end]);
             }
@@ -554,12 +593,15 @@ fn tidy_punctuation(s: &str) -> String {
 pub fn group_words_into_segments(words: &[TimedWord], joiner: &str) -> Vec<RelativeSegment> {
     let placed: Vec<Placed> = words
         .iter()
-        .map(|word| Placed { word, before: None })
+        .map(|word| Placed {
+            word: word.clone(),
+            before: None,
+        })
         .collect();
     group_placed(&placed, |cur| {
         let joined = cur
             .iter()
-            .map(|p| p.word.text.trim())
+            .map(|p| js_trim(&p.word.text))
             .filter(|t| !t.is_empty())
             .collect::<Vec<_>>()
             .join(joiner);
@@ -586,20 +628,23 @@ pub fn group_words_for_language(
         Some(a) => a
             .iter()
             .map(|(word, before)| Placed {
-                word,
+                word: (*word).clone(),
                 before: Some(before.as_str()),
             })
             .collect(),
         None => words
             .iter()
-            .map(|word| Placed { word, before: None })
+            .map(|word| Placed {
+                word: word.clone(),
+                before: None,
+            })
             .collect(),
     };
     group_placed(&placed, |cur| {
         let mut out = String::new();
         for (i, p) in cur.iter().enumerate() {
             if i > 0 {
-                out.push_str(unspaced_separator(cur[i - 1], p));
+                out.push_str(unspaced_separator(&cur[i - 1], p));
             }
             out.push_str(&p.word.text);
         }
@@ -608,23 +653,28 @@ pub fn group_words_for_language(
 }
 
 /// A word and, when the display transcript gave it, the whitespace before it.
+#[derive(Clone)]
 struct Placed<'w> {
-    word: &'w TimedWord,
+    word: TimedWord,
     before: Option<&'w str>,
 }
 
 fn group_placed<'w>(
     words: &[Placed<'w>],
-    join: impl Fn(&[&Placed<'w>]) -> String,
+    join: impl Fn(&[Placed<'w>]) -> String,
 ) -> Vec<RelativeSegment> {
     let mut segs = Vec::new();
-    let mut cur: Vec<&Placed<'w>> = Vec::new();
+    let mut cur: Vec<Placed<'w>> = Vec::new();
     let mut segment_end = 0.0_f64;
-    let flush = |cur: &mut Vec<&Placed<'w>>, segment_end: f64, segs: &mut Vec<RelativeSegment>| {
+    let mut sentence_ended = false;
+    let flush = |cur: &mut Vec<Placed<'w>>,
+                 segment_end: f64,
+                 sentence_ended: &mut bool,
+                 segs: &mut Vec<RelativeSegment>| {
         if cur.is_empty() {
             return;
         }
-        let text = join(cur).trim().to_string();
+        let text = js_trim(&join(cur)).to_string();
         if !text.is_empty() {
             segs.push(RelativeSegment {
                 start: cur[0].word.start,
@@ -633,17 +683,31 @@ fn group_placed<'w>(
             });
         }
         cur.clear();
+        *sentence_ended = false;
     };
     for p in words {
-        let w = p.word;
-        if w.text.trim().is_empty() {
+        let w = &p.word;
+        let trimmed = js_trim(&w.text);
+        if trimmed.is_empty() {
             continue;
         }
-        if !cur.is_empty()
-            && (w.start - segment_end > SEGMENT_GAP_SEC
-                || w.end - cur[0].word.start > SEGMENT_MAX_SEC)
-        {
-            flush(&mut cur, segment_end, &mut segs);
+        let would_split = !cur.is_empty()
+            && (sentence_ended
+                || w.start - segment_end > SEGMENT_GAP_SEC
+                || w.end - cur[0].word.start > SEGMENT_MAX_SEC);
+        if would_split {
+            if !has_letter_or_digit(trimmed) && !starts_with_opening_punct(trimmed) {
+                let first_start = cur[0].word.start;
+                if let Some(last) = cur.last_mut() {
+                    let merged = format!("{}{}", js_trim(&last.word.text), trimmed);
+                    if ends_sentence(&merged) && last.word.end - first_start >= 3.0 {
+                        sentence_ended = true;
+                    }
+                    last.word.text = merged;
+                }
+                continue;
+            }
+            flush(&mut cur, segment_end, &mut sentence_ended, &mut segs);
         }
         // Overlapping word timestamps can end out of order.
         let word_end = w.start.max(w.end);
@@ -652,12 +716,12 @@ fn group_placed<'w>(
         } else {
             segment_end.max(word_end)
         };
-        cur.push(p);
-        if ends_sentence(w.text.trim()) && w.end - cur[0].word.start >= 3.0 {
-            flush(&mut cur, segment_end, &mut segs);
+        cur.push(p.clone());
+        if ends_sentence(trimmed) && w.end - cur[0].word.start >= 3.0 {
+            sentence_ended = true;
         }
     }
-    flush(&mut cur, segment_end, &mut segs);
+    flush(&mut cur, segment_end, &mut sentence_ended, &mut segs);
     segs
 }
 
@@ -738,12 +802,101 @@ fn is_latin_or_digit(c: char) -> bool {
 }
 
 fn is_combining_mark(c: char) -> bool {
+    // Unicode combining & spacing marks (\p{M}) across Latin, Greek/Cyrillic,
+    // Semitic, Indic (Devanagari, Bengali, Gurmukhi, Gujarati, Oriya, Tamil,
+    // Telugu, Kannada, Malayalam, Sinhala), Southeast Asian (Thai, Lao,
+    // Tibetan, Myanmar, Khmer), and CJK/variation selectors.
     matches!(
         c,
-        '\u{300}'..='\u{36F}'
+        '\u{0300}'..='\u{036F}'
+            | '\u{0483}'..='\u{0489}'
+            | '\u{0591}'..='\u{05BD}'
+            | '\u{05BF}'
+            | '\u{05C1}'..='\u{05C2}'
+            | '\u{05C4}'..='\u{05C5}'
+            | '\u{05C7}'
+            | '\u{0610}'..='\u{061A}'
+            | '\u{064B}'..='\u{065F}'
+            | '\u{0670}'
+            | '\u{06D6}'..='\u{06DC}'
+            | '\u{06DF}'..='\u{06E4}'
+            | '\u{06E7}'..='\u{06E8}'
+            | '\u{06EA}'..='\u{06ED}'
+            | '\u{0900}'..='\u{0903}'
+            | '\u{093A}'..='\u{094F}'
+            | '\u{0951}'..='\u{0957}'
+            | '\u{0962}'..='\u{0963}'
+            | '\u{0981}'..='\u{0983}'
+            | '\u{09BC}'
+            | '\u{09BE}'..='\u{09C4}'
+            | '\u{09C7}'..='\u{09C8}'
+            | '\u{09CB}'..='\u{09CD}'
+            | '\u{09D7}'
+            | '\u{09E2}'..='\u{09E3}'
+            | '\u{0A01}'..='\u{0A03}'
+            | '\u{0A3C}'
+            | '\u{0A3E}'..='\u{0A42}'
+            | '\u{0A47}'..='\u{0A48}'
+            | '\u{0A4B}'..='\u{0A4D}'
+            | '\u{0A70}'..='\u{0A71}'
+            | '\u{0A81}'..='\u{0A83}'
+            | '\u{0ABC}'
+            | '\u{0ABE}'..='\u{0AC5}'
+            | '\u{0AC7}'..='\u{0AC9}'
+            | '\u{0ACB}'..='\u{0ACD}'
+            | '\u{0AE2}'..='\u{0AE3}'
+            | '\u{0B01}'..='\u{0B03}'
+            | '\u{0B3C}'
+            | '\u{0B3E}'..='\u{0B44}'
+            | '\u{0B47}'..='\u{0B48}'
+            | '\u{0B4B}'..='\u{0B4D}'
+            | '\u{0B55}'..='\u{0B57}'
+            | '\u{0B62}'..='\u{0B63}'
+            | '\u{0B82}'
+            | '\u{0BBE}'..='\u{0BC2}'
+            | '\u{0BC6}'..='\u{0BC8}'
+            | '\u{0BCA}'..='\u{0BCD}'
+            | '\u{0BD7}'
+            | '\u{0C00}'..='\u{0C04}'
+            | '\u{0C3E}'..='\u{0C44}'
+            | '\u{0C46}'..='\u{0C48}'
+            | '\u{0C4A}'..='\u{0C4D}'
+            | '\u{0C55}'..='\u{0C56}'
+            | '\u{0C62}'..='\u{0C63}'
+            | '\u{0C81}'..='\u{0C83}'
+            | '\u{0CBC}'
+            | '\u{0CBE}'..='\u{0CC4}'
+            | '\u{0CC6}'..='\u{0CC8}'
+            | '\u{0CCA}'..='\u{0CCD}'
+            | '\u{0CD5}'..='\u{0CD6}'
+            | '\u{0CE2}'..='\u{0CE3}'
+            | '\u{0D00}'..='\u{0D03}'
+            | '\u{0D3B}'..='\u{0D3C}'
+            | '\u{0D3E}'..='\u{0D44}'
+            | '\u{0D46}'..='\u{0D48}'
+            | '\u{0D4A}'..='\u{0D4D}'
+            | '\u{0D57}'
+            | '\u{0D62}'..='\u{0D63}'
+            | '\u{0D81}'..='\u{0D83}'
+            | '\u{0DCA}'
+            | '\u{0DCF}'..='\u{0DD4}'
+            | '\u{0DD6}'
+            | '\u{0DD8}'..='\u{0DDF}'
+            | '\u{0E31}'
+            | '\u{0E34}'..='\u{0E3A}'
+            | '\u{0E47}'..='\u{0E4E}'
+            | '\u{0EB1}'
+            | '\u{0EB4}'..='\u{0EBC}'
+            | '\u{0EC8}'..='\u{0ECE}'
+            | '\u{0F71}'..='\u{0F84}'
+            | '\u{102B}'..='\u{103E}'
+            | '\u{17B4}'..='\u{17D3}'
             | '\u{1AB0}'..='\u{1AFF}'
             | '\u{1DC0}'..='\u{1DFF}'
             | '\u{20D0}'..='\u{20FF}'
+            | '\u{302A}'..='\u{302F}'
+            | '\u{3099}'..='\u{309A}'
+            | '\u{FE00}'..='\u{FE0F}'
             | '\u{FE20}'..='\u{FE2F}'
     )
 }
@@ -1540,5 +1693,103 @@ mod overlap_tests {
         assert_eq!(text(&out), "before after");
         let out = merge(&p[..2], &[vec![], vec![(" after", 131.0)]]);
         assert_eq!(text(&out), "after");
+    }
+
+    #[test]
+    fn token_and_word_grouping_match_chunking_ts_edge_cases() {
+        // 1. Leading blank token must not open a segment at its earlier timestamp.
+        let toks: Vec<String> = [" ", ",", " the", ","]
+            .iter()
+            .map(|s| (*s).into())
+            .collect();
+        let segs = group_tokens_into_segments(&toks, &[0.8, 7.6, 7.9, 9.2]);
+        assert_eq!(segs.len(), 1);
+        assert_eq!(segs[0].text, ", the,");
+        assert!((segs[0].start - 7.6).abs() < 1e-9);
+
+        // 2. NaN first timestamp falls back to 0.0 so subsequent pause splits still work.
+        let toks: Vec<String> = [".", ",", "re"].iter().map(|s| (*s).into()).collect();
+        let segs = group_tokens_into_segments(&toks, &[f64::NAN, 2.26, 2.97]);
+        assert_eq!(segs.len(), 2);
+        assert_eq!(segs[0].text, ".,");
+        assert_eq!(segs[0].start, 0.0);
+        assert_eq!(segs[1].text, "re");
+
+        // 3. Devanagari vowel sign (U+093F) stays attached to its consonant, never splits syllable.
+        let toks: Vec<String> = [" क", "ि", " स"].iter().map(|s| (*s).into()).collect();
+        let segs = group_tokens_into_segments(&toks, &[0.0, 1.5, 1.6]);
+        assert_eq!(segs.len(), 2);
+        assert_eq!(segs[0].text, "कि");
+        assert_eq!(segs[1].text, "स");
+
+        // 4. ends_sentence strips at most one closer, matching TS SENTENCE_END.
+        let words = vec![
+            TimedWord {
+                text: "He".into(),
+                start: 0.0,
+                end: 0.5,
+            },
+            TimedWord {
+                text: "said".into(),
+                start: 0.5,
+                end: 1.0,
+            },
+            TimedWord {
+                text: "(\"stop.\")".into(),
+                start: 1.0,
+                end: 3.5,
+            },
+            TimedWord {
+                text: "Then".into(),
+                start: 3.6,
+                end: 4.0,
+            },
+        ];
+        let segs = group_words_into_segments(&words, " ");
+        assert_eq!(segs.len(), 1);
+        assert_eq!(segs[0].text, "He said (\"stop.\") Then");
+
+        // 5. U+FEFF (BOM) is whitespace to JS trim, U+0085 (NEL) is not.
+        let bom_words = vec![
+            TimedWord {
+                text: "Hi".into(),
+                start: 0.0,
+                end: 0.2,
+            },
+            TimedWord {
+                text: "\u{feff}".into(),
+                start: 0.2,
+                end: 0.3,
+            },
+            TimedWord {
+                text: "there".into(),
+                start: 0.3,
+                end: 0.5,
+            },
+        ];
+        let segs = group_words_into_segments(&bom_words, " ");
+        assert_eq!(segs.len(), 1);
+        assert_eq!(segs[0].text, "Hi there");
+
+        let nel_words = vec![
+            TimedWord {
+                text: "Yes".into(),
+                start: 0.0,
+                end: 0.2,
+            },
+            TimedWord {
+                text: "\u{0085},".into(),
+                start: 0.2,
+                end: 0.3,
+            },
+            TimedWord {
+                text: "ok".into(),
+                start: 0.3,
+                end: 0.5,
+            },
+        ];
+        let segs = group_words_into_segments(&nel_words, " ");
+        assert_eq!(segs.len(), 1);
+        assert_eq!(segs[0].text, "Yes \u{0085}, ok");
     }
 }
