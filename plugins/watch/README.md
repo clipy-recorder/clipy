@@ -73,6 +73,7 @@ validator is MIT. Read it at [arecformat.org](https://arecformat.org).
 
 For a video file or an X post, the first import needs an on-device speech
 model (X publishes no captions, so an X post's video is transcribed too).
+Claude checks with `clipy local status` first and names only what is missing.
 It is a one-time setup that you run in your own terminal:
 
 ```bash
