@@ -273,7 +273,8 @@ function mergeTranscription(stored: StoredTranscription | undefined, env: NodeJS
   const envKind = envValue(env, "CLIPY_TRANSCRIBE");
   const envKey = envValue(env, "CLIPY_TRANSCRIBE_API_KEY");
   const envModel = envValue(env, "CLIPY_TRANSCRIBE_MODEL");
-  const envBase = envValue(env, "CLIPY_TRANSCRIBE_BASE_URL");
+  // An explicit CLIPY_TRANSCRIBE=none opts out even if a base URL is exported in the shell.
+  const envBase = envKind === "none" ? undefined : envValue(env, "CLIPY_TRANSCRIBE_BASE_URL");
   const envLanguage = envValue(env, "CLIPY_TRANSCRIBE_LANGUAGE");
 
   const notes: string[] = [];

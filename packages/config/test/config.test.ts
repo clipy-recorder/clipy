@@ -369,6 +369,27 @@ describe("transcription presets", () => {
     });
   });
 
+  it("honors an explicit opt-out even when the shell has a base URL", () => {
+    const shell = {
+      ...env,
+      CLIPY_TRANSCRIBE: "none",
+      CLIPY_TRANSCRIBE_BASE_URL: "http://127.0.0.1:8000/v1",
+      CLIPY_TRANSCRIBE_API_KEY: "sk-shell",
+      CLIPY_TRANSCRIBE_MODEL: "whisper-1",
+    };
+    expect(loadConfig(shell).transcription).toStrictEqual({ kind: "none" });
+    expect(explainConfig(shell).transcription).toEqual({
+      kind: "env:CLIPY_TRANSCRIBE",
+      baseUrl: null,
+      model: null,
+      apiKey: null,
+      language: null,
+    });
+    // The same with a saved server: the opt-out still wins.
+    saveConfig({ transcription: { kind: "openai-compatible", baseUrl: "http://127.0.0.1:9000/v1", model: "large-v3" } }, env);
+    expect(loadConfig(shell).transcription).toStrictEqual({ kind: "none" });
+  });
+
   it("never includes the API key in the error message or stack when refusing a base URL", () => {
     const secret = "sk-secret-transcribe-key-xyz";
     saveConfig({ transcription: { kind: "deepgram", apiKey: secret, model: "nova-3" } }, env);
