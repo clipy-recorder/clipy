@@ -37,6 +37,19 @@ function withoutCheckbox(text: string): string {
   return match ? match[1].trim() : text;
 }
 
+/** The prompt's four sections, by the exact names it asks for. */
+const SECTION_NAMES = new Set(["summary", "decisions", "action items", "discussion"]);
+
+/** One of those sections written at another heading level or as a bold line
+ *  ("# Decisions", "**Action items:**"), as `misplaced_section` in notes.rs
+ *  reads it. "### Decisions on pricing" is not one: it stays a topic. */
+function misplacedSection(line: string): string | null {
+  const bold = line.startsWith("**") && (line.endsWith("**") || line.endsWith("**:"));
+  if (!line.startsWith("#") && !bold) return null;
+  const name = line.replace(/^#+/, "").trim().replace(/^\*+/, "").replace(/[*:]+$/, "").trim();
+  return SECTION_NAMES.has(name.toLowerCase()) ? name : null;
+}
+
 export function notesBlocks(markdown: string, noteLines: readonly MeetingNoteLineDto[]): NotesBlock[] {
   const blocks: NotesBlock[] = [];
   let next = 0;
@@ -45,6 +58,11 @@ export function notesBlocks(markdown: string, noteLines: readonly MeetingNoteLin
     if (!line) continue;
     if (line.startsWith("## ")) {
       blocks.push({ kind: "section", text: line.slice(3).trim() });
+      continue;
+    }
+    const section = misplacedSection(line);
+    if (section !== null) {
+      blocks.push({ kind: "section", text: section });
       continue;
     }
     if (line.startsWith("### ")) {

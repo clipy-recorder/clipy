@@ -60,6 +60,32 @@ describe("notesBlocks", () => {
     const blocks = notesBlocks("## Summary\nSomething new.", []);
     expect(blocks[1]).toMatchObject({ kind: "paragraph", line: null });
   });
+
+  it("shows a section heading written at another level or in bold", () => {
+    for (const heading of ["# Decisions", "### Decisions", "#### Decisions", "**Decisions**", "**Decisions:**", "**Decisions**:"]) {
+      const blocks = notesBlocks(`## Action items\n- [ ] **Elena**: Send the deck\n\n${heading}\n- Ship on Friday.`, [
+        { text: "**Elena**: Send the deck", action: 0, done: false },
+        { text: "Ship on Friday.", action: null, done: false },
+      ]);
+      expect(blocks, heading).toEqual([
+        { kind: "section", text: "Action items" },
+        { kind: "item", text: "**Elena**: Send the deck", line: 0, action: 0, done: false },
+        { kind: "section", text: "Decisions" },
+        { kind: "item", text: "Ship on Friday.", line: 1, action: null, done: false },
+      ]);
+    }
+  });
+
+  it("keeps a discussion topic named like a section, and a bold paragraph", () => {
+    const blocks = notesBlocks("## Discussion\n### Decisions on pricing\n**Elena**: wants a lower tier\n**Lower tier**", []);
+    expect(blocks.map((b) => [b.kind, b.text])).toEqual([
+      ["section", "Discussion"],
+      ["topic", "Decisions on pricing"],
+      ["paragraph", "**Elena**: wants a lower tier"],
+      ["paragraph", "**Lower tier**"],
+    ]);
+  });
+
   it("keeps the checkbox of an item whose text holds a Unicode line or paragraph separator", () => {
     for (const sep of [" ", " "]) {
       const text = `**Maya**: Share the numbers${sep}and include the chart`;
