@@ -275,7 +275,9 @@ any agent can read it.
 
 See the [annotated AREC walkthrough](docs/arec-walkthrough.md) for a
 section-by-section tour of a
-[sample `recording.arec`](docs/examples/sample/recording.arec).
+[sample `recording.arec`](docs/examples/sample/recording.arec). For a local
+prototype that combines completed recordings into one labeled AREC, see
+[Joining recordings](docs/joining-recordings.md).
 
 ## What Clipy is
 
