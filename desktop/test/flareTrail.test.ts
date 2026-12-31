@@ -27,4 +27,11 @@ describe("Flare trail", () => {
     expect(splitTrail([start, last, dot, resumed], 500)).toEqual([[start, last], [dot], [resumed]]);
     expect(splitTrail([], 500)).toEqual([]);
   });
+
+  it("keeps a pen stroke whole across a stall and breaks it only on pen up or down", () => {
+    const start = { t: 0, x: 10, y: 20, pen: true };
+    const afterStall = { t: 400, x: 60, y: 20, pen: true };
+    const nextStroke = { t: 420, x: 70, y: 20, pen: true, breakBefore: true };
+    expect(splitTrail([start, afterStall, nextStroke], 500)).toEqual([[start, afterStall], [nextStroke]]);
+  });
 });

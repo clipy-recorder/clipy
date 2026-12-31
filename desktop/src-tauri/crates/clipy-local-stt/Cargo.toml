@@ -40,7 +40,8 @@ sherpa-onnx-sys = { version = "=2.0.2", default-features = false, optional = tru
 # whisper.cpp cannot move. Used directly (not `whisper-rs`) because the safe
 # crate has no setter for `carry_initial_prompt`, which this needs.
 whisper-rs-sys = { version = "=0.15.0", optional = true }
-reqwest = { version = "0.12", default-features = false, features = ["blocking", "multipart", "rustls-tls"] }
+# `rustls` checks certificates with the operating system (company roots included).
+reqwest = { version = "0.13", default-features = false, features = ["blocking", "multipart", "query", "rustls"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"

@@ -12,6 +12,10 @@
 //! dismissed pairs, field text read for learning and names from the screen
 //! never leave this computer. Clipy Local keeps the list on the computer.
 //!
+//! Beside the user's list there is a global one (`global.json`): names Clipy
+//! keeps for everyone. It adds to what the engines listen for, after the
+//! saved words, and is never shown in the list or saved.
+//!
 //! Two uses, both run on this computer:
 //! - Apple Speech gets the words as contextual strings when a session opens
 //!   (live SpeechAnalyzer, live SFSpeech, and the file fallback), so it
@@ -146,6 +150,56 @@ pub(crate) fn default_entries() -> Vec<rules::Entry> {
         word: "Clipy".into(),
         sounds_like: vec!["Clippy".into()],
     }]
+}
+
+/// The global dictionary: names every account's transcripts should spell
+/// right. Not in the user's list. The server has the same one
+/// (`lib/dictionary/global.ts`; a web test keeps them equal).
+static GLOBAL: std::sync::LazyLock<Vec<rules::Entry>> = std::sync::LazyLock::new(|| {
+    serde_json::from_str::<Vec<EntryDto>>(include_str!("global.json"))
+        .map(to_rules)
+        .unwrap_or_default()
+});
+
+/// `saved`, then the global words it does not cover. The user wins: a word
+/// they have, or list as a misspelling of another, leaves the global list.
+fn with_global(saved: &[rules::Entry]) -> Vec<rules::Entry> {
+    let used: std::collections::HashSet<String> = saved
+        .iter()
+        .flat_map(|e| std::iter::once(&e.word).chain(&e.sounds_like))
+        .map(|w| w.to_lowercase())
+        .collect();
+    let added = GLOBAL
+        .iter()
+        .filter(|e| !used.contains(&e.word.to_lowercase()))
+        .map(|e| rules::Entry {
+            word: e.word.clone(),
+            sounds_like: e
+                .sounds_like
+                .iter()
+                .filter(|alias| !used.contains(&alias.to_lowercase()))
+                .cloned()
+                .collect(),
+        });
+    saved.iter().cloned().chain(added).collect()
+}
+
+/// The words an engine listens for: the saved ones first.
+fn heard() -> Vec<rules::Entry> {
+    with_global(&CURRENT.read())
+}
+
+/// The entries of the spelling pass. A global word joins it only with a
+/// misspelling of its own: the pass also changes words that sound close, and
+/// "cloud" must not become "Claude" for somebody who never added it.
+fn spelled(saved: &[rules::Entry]) -> Vec<rules::Entry> {
+    let mut entries = with_global(saved);
+    let mut index = 0;
+    entries.retain(|e| {
+        index += 1;
+        index <= saved.len() || !e.sounds_like.is_empty()
+    });
+    entries
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -642,7 +696,7 @@ fn current_names() -> Vec<String> {
 /// then that take's screen names, at most 100.
 #[cfg_attr(target_os = "windows", allow(dead_code))]
 pub fn contextual_strings(dir: &Path) -> Vec<String> {
-    screen_names::contextual_strings(&CURRENT.read(), &names_for(dir))
+    screen_names::contextual_strings(&heard(), &names_for(dir))
 }
 
 /// The words for a downloaded model that takes them (the `english-words`
@@ -653,16 +707,16 @@ pub fn contextual_strings(dir: &Path) -> Vec<String> {
 /// first words first.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn prompt_words(dir: &Path) -> Vec<String> {
-    merge_prompt_words(&CURRENT.read(), contextual_strings(dir))
+    merge_prompt_words(&heard(), contextual_strings(dir))
 }
 
 /// The prompt words for a dictation (the Dictate key): every saved word,
 /// and no screen names, since a dictation reads none.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn saved_prompt_words() -> Vec<String> {
-    let saved = CURRENT.read().clone();
-    let phrases = screen_names::contextual_strings(&saved, &[]);
-    merge_prompt_words(&saved, phrases)
+    let words = heard();
+    let phrases = screen_names::contextual_strings(&words, &[]);
+    merge_prompt_words(&words, phrases)
 }
 
 /// The terms for a model that boosts them while it transcribes (Parakeet on
@@ -672,7 +726,7 @@ pub fn saved_prompt_words() -> Vec<String> {
 /// `rules::MAX_BOOST_TERMS`.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn boost_terms(words: &[String]) -> Vec<rules::BoostTerm> {
-    rules::boost_terms(&CURRENT.read(), words)
+    rules::boost_terms(&heard(), words)
 }
 
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -717,14 +771,14 @@ pub fn live_contextual_strings_json() -> String {
             .and_then(|t| t.names.clone())
             .unwrap_or_default()
     };
-    to_json(&screen_names::contextual_strings(&CURRENT.read(), &names))
+    to_json(&screen_names::contextual_strings(&heard(), &names))
 }
 
 /// The saved words only, for a dictation's live session: no screen names
 /// and no wait.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn saved_contextual_strings_json() -> String {
-    to_json(&screen_names::contextual_strings(&CURRENT.read(), &[]))
+    to_json(&screen_names::contextual_strings(&heard(), &[]))
 }
 
 /// The current take's phrases without waiting, for a refresh after late
@@ -732,7 +786,7 @@ pub fn saved_contextual_strings_json() -> String {
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn current_contextual_strings_json() -> String {
     to_json(&screen_names::contextual_strings(
-        &CURRENT.read(),
+        &heard(),
         &current_names(),
     ))
 }
@@ -751,7 +805,7 @@ pub fn correct_segments(
     segments: &mut Vec<Value>,
     protected: impl Fn(&str) -> bool,
 ) -> usize {
-    let entries = CURRENT.read().clone();
+    let entries = spelled(&CURRENT.read());
     let mut changed = correct_with(segments, &entries, &protected);
     let screen = screen_names::spelling_entries(&entries, &names_for(dir));
     if !screen.is_empty() {
@@ -765,8 +819,7 @@ pub fn correct_segments(
 /// segment changes it made.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn correct_saved_segments(segments: &mut Vec<Value>) -> usize {
-    let entries = CURRENT.read().clone();
-    correct_with(segments, &entries, |_| false)
+    correct_with(segments, &spelled(&CURRENT.read()), |_| false)
 }
 
 fn correct_with(
@@ -881,6 +934,39 @@ mod tests {
                 json!({"startMs": 300, "endMs": 400, "text": "Codewright"}),
             ]
         );
+    }
+
+    fn saved(word: &str, sounds_like: &[&str]) -> rules::Entry {
+        rules::Entry {
+            word: word.into(),
+            sounds_like: sounds_like.iter().map(|s| s.to_string()).collect(),
+        }
+    }
+
+    #[test]
+    fn global_words_come_after_the_saved_ones() {
+        let words = with_global(&[saved("Priya", &[])]);
+        assert_eq!(words[0].word, "Priya");
+        assert_eq!(words[1].word, "Clipy");
+        assert_eq!(words.len(), GLOBAL.len() + 1);
+        assert!(words.len() < rules::MAX_BOOST_TERMS);
+    }
+
+    #[test]
+    fn a_saved_word_beats_the_global_one() {
+        let words = with_global(&[saved("clippy", &[]), saved("Claud", &["Claude"])]);
+        let clipy = words.iter().find(|e| e.word == "Clipy").unwrap();
+        assert!(clipy.sounds_like.is_empty());
+        assert!(words.iter().all(|e| e.word != "Claude"));
+    }
+
+    #[test]
+    fn global_words_fix_only_their_own_misspellings() {
+        let entries = spelled(&[]);
+        let mut segments =
+            vec![json!({"startMs": 0, "endMs": 1, "text": "Clippy and Vercel use the cloud, claud"})];
+        correct_with(&mut segments, &entries, |_| false);
+        assert_eq!(segments[0]["text"], "Clipy and Vercel use the cloud, claud");
     }
 
     /// The take tests share `TAKE`; one at a time.

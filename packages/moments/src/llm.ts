@@ -44,6 +44,8 @@ interface ProviderScope {
   answers: number;
   /** This provider asked for json_schema during the current plan. */
   useObjectSchema: boolean;
+  /** This provider asked for max_completion_tokens during the current plan. */
+  useReasoningForm: boolean;
 }
 
 const providerScope = new AsyncLocalStorage<ProviderScope>();
@@ -66,7 +68,7 @@ export async function runWithModelProvider<T>(
   provider: ModelProvider | null,
   fn: () => Promise<T>,
 ): Promise<{ result: T; modelAnswers: number }> {
-  const scope: ProviderScope = { provider, answers: 0, useObjectSchema: false };
+  const scope: ProviderScope = { provider, answers: 0, useObjectSchema: false, useReasoningForm: false };
   const result = await providerScope.run(scope, fn);
   return { result, modelAnswers: scope.answers };
 }
@@ -185,23 +187,24 @@ export async function chatJSON<T = unknown>(opts: ChatOptions): Promise<{ parsed
   let request: Record<string, unknown> = {
     model: provider.model,
     messages: opts.messages.map((message) => ({ ...message })),
-    temperature: opts.temperature,
-    max_tokens: opts.maxTokens,
+    // A reasoning model takes max_completion_tokens, and only the default temperature.
+    ...(scope.useReasoningForm
+      ? { max_completion_tokens: opts.maxTokens }
+      : { temperature: opts.temperature, max_tokens: opts.maxTokens }),
     response_format: scope.useObjectSchema ? OBJECT_SCHEMA_FORMAT : { type: "json_object" },
   };
   let res = await send(request);
   // A 400 can ask for the request in another form: send it again in that
-  // form at once. Each change is made once, so this ends.
-  let reasoning = false;
+  // form at once. Each change is made once per plan, so this ends, and later
+  // calls in the plan (a long recording is read in parts) start with it.
   while (res.status === 400) {
     const asks = await badRequestAsks(res, opts.signal);
-    if (asks === "samplingParams" && !reasoning) {
-      // A reasoning model: max_completion_tokens, and only the default temperature.
-      reasoning = true;
+    if (asks === "samplingParams" && !("max_completion_tokens" in request)) {
+      scope.useReasoningForm = true;
       const { max_tokens, temperature: _temperature, ...rest } = request;
       request = { ...rest, max_completion_tokens: max_tokens };
     } else if (asks === "objectSchema" && request.response_format !== OBJECT_SCHEMA_FORMAT) {
-      // LM Studio refuses json_object; later calls in this plan start with the schema.
+      // LM Studio refuses json_object.
       scope.useObjectSchema = true;
       request = { ...request, response_format: OBJECT_SCHEMA_FORMAT };
     } else {

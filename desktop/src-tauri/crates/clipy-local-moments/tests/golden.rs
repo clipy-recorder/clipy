@@ -1,12 +1,13 @@
 //! Parity with the TypeScript planner: every golden file written by
 //! `packages/moments/scripts/make-golden.mjs` is reproduced exactly
 //! (moments, order, reasons, frame times, coordinates to 1e-6, and for the
-//! model cases the request body byte for byte).
+//! model cases every request body byte for byte).
 
 mod common;
 
 use std::fs;
 use std::path::PathBuf;
+use std::time::Duration;
 
 use clipy_local_moments::{plan_rules, plan_with_provider, Input, Planner, ProviderConfig};
 use serde_json::Value;
@@ -22,7 +23,7 @@ fn golden_files() -> Vec<(String, Value)> {
         .collect();
     files.sort();
     assert!(
-        files.len() >= 9,
+        files.len() >= 23,
         "expected the golden files, found {}",
         files.len()
     );
@@ -92,10 +93,15 @@ async fn spoken_cues_match_the_typescript_planner() {
             continue;
         };
         cases += 1;
-        let reply = model["reply"].as_str().unwrap().to_string();
-        let server = common::serve(move |_| common::Reply::completion(&reply)).await;
-        let config =
+        let replies: Vec<String> = serde_json::from_value(model["replies"].clone()).unwrap();
+        let server = common::serve(move |n| match replies.get(n) {
+            Some(reply) => common::Reply::completion(reply),
+            None => common::Reply::json(400, "{}"),
+        })
+        .await;
+        let mut config =
             ProviderConfig::new(server.base_url.clone(), "test/model").with_api_key("test-key");
+        config.retry_delays = vec![Duration::ZERO, Duration::ZERO];
         let plan = plan_with_provider(&input_of(&golden), &config)
             .await
             .unwrap_or_else(|e| panic!("{name}: {e}"));
@@ -110,13 +116,9 @@ async fn spoken_cues_match_the_typescript_planner() {
         assert_same(&name, "model.moments", &got, &model["moments"]);
 
         let requests = server.requests();
-        let want = &model["request"];
-        assert_eq!(
-            requests.len() as u64,
-            want["requests"].as_u64().unwrap(),
-            "{name}: request count"
-        );
-        if let Some(seen) = requests.first() {
+        let wanted = model["requests"].as_array().unwrap();
+        assert_eq!(requests.len(), wanted.len(), "{name}: request count");
+        for (seen, want) in requests.iter().zip(wanted) {
             assert_eq!(seen.method, "POST", "{name}");
             assert_eq!(seen.path, want["path"].as_str().unwrap(), "{name}");
             assert_eq!(
@@ -150,7 +152,7 @@ async fn spoken_cues_match_the_typescript_planner() {
             }
         }
     }
-    assert!(cases >= 6, "expected model cases, found {cases}");
+    assert!(cases >= 14, "expected model cases, found {cases}");
 }
 
 #[test]

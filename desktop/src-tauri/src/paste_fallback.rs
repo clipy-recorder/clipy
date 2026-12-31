@@ -1,19 +1,28 @@
 //! When a Talk take's paste may not have landed, a small pop-up in the
 //! bottom-right corner shows the words with a Copy button
 //! (`src/routes/PasteFallback.tsx`), like Wispr Flow. Every take's text is
-//! also in the dictation history and stays on the clipboard, so this is a
-//! visible hint, not the only copy.
+//! also in the dictation history, and stays on the clipboard when the paste
+//! may not have landed, so this is a visible hint, not the only copy. When it
+//! did land, what the user had copied before goes back on the clipboard
+//! (`clipboard_swap`).
 //!
 //! What triggers it (`decide`, pure and tested), checked in this order:
 //! 1. The text could not be written to the clipboard.
 //! 2. Clipy may not press keys in other apps (no Accessibility), so nothing
 //!    was pasted.
 //! 3. The paste could not be sent: the app the take started over could not
-//!    be brought back to the front, or the keystroke failed.
+//!    be brought back to the front, or the keystroke failed. The same when
+//!    the app was responding and never read the text (macOS only).
 //! 4. Clipy itself was frontmost when the paste was sent, so it went into a
 //!    Clipy window or nowhere.
 //! 5. The frontmost app changed between the take starting, the key being let
-//!    go and the paste (the user moved on while the words were transcribed).
+//!    go and the paste (the user moved on while the words were transcribed),
+//!    unless Accessibility confirms a text field has focus where it pasted,
+//!    or the app read the text and Accessibility cannot tell.
+//!    The paste goes back to the app, and on macOS the window, the take
+//!    started in (`clipboard_history::bring_to_front`, `remember_talk_window`),
+//!    so a Show take where the user clicked elsewhere to point at something
+//!    still lands, and the pop-up stays away when it did.
 //! 6. Accessibility says the app has no text field focused: no focused
 //!    element at all, or a focused element whose role is plainly not text (a
 //!    button, a list, a table, an image, a menu, a link).
@@ -23,11 +32,12 @@
 //! a web area: Electron apps and GPU terminals without accessibility look
 //! like this). Pasting into those usually works, and showing the pop-up on
 //! every paste into Slack or a terminal would teach people to ignore it. The
-//! text is still on the clipboard and in the Transcribe tab.
+//! text is still in the Transcribe tab.
 //!
 //! The pop-up never takes focus (`focused(false)`, `focusable(false)`), is
 //! excluded from screen capture like the clipboard picker, and hides itself
-//! 10 s after it appears unless the pointer is over it. Copy and close hand
+//! 8 s after it appears unless the pointer is moving over it. Its height follows
+//! the text (`height`), so the words are readable without scrolling. Copy and close hand
 //! focus back to the app the user was in if a click brought Clipy forward.
 //!
 //! Windows: the same pop-up, history and rules for
@@ -47,6 +57,7 @@
 
 #![cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
 
+use crate::clipboard_swap::Taken;
 use serde::Serialize;
 
 /// What Accessibility says about the focused element of the app pasted into.
@@ -135,6 +146,8 @@ pub(crate) struct PasteSignals {
     /// the same.
     pub app_changed: bool,
     pub field: FieldCheck,
+    /// Whether the app read the text after the keystroke.
+    pub taken: Taken,
 }
 
 /// Why the pop-up is shown. The frontend words it (`pasteFallback.reasons`).
@@ -164,7 +177,14 @@ pub(crate) fn decide(s: &PasteSignals) -> Option<Reason> {
     if s.into_clipy {
         return Some(Reason::IntoClipy);
     }
-    if s.app_changed {
+    if s.taken == Taken::No {
+        return Some(Reason::NotPasted);
+    }
+    // Brought back to the start app and a text field has focus there, or the
+    // app took the text: it landed, wherever the user had moved to meanwhile.
+    let landed = s.field == FieldCheck::Editable
+        || (s.field == FieldCheck::Unknown && s.taken == Taken::Yes);
+    if s.app_changed && !landed {
         return Some(Reason::AppChanged);
     }
     if s.field == FieldCheck::NotText {
@@ -173,23 +193,105 @@ pub(crate) fn decide(s: &PasteSignals) -> Option<Reason> {
     None
 }
 
-/// The pop-up hides 10 s after it appears.
-pub(crate) const AUTO_HIDE_MS: u64 = 10_000;
-/// After the pointer leaves it, the pop-up stays this much longer.
-pub(crate) const AFTER_HOVER_MS: u64 = 3_000;
-
-/// Whether the pop-up should hide now. `since_hover_ms` is the time since
-/// the pointer was last over it, if it ever was.
-pub(crate) fn hide_due(since_shown_ms: u64, since_hover_ms: Option<u64>, hovered: bool) -> bool {
-    if hovered {
-        return false;
+/// Where a Talk paste goes, from the focus when the take started and when
+/// the key was let go (or tapped to stop a hands-free take):
+/// - a text field focused at release gets it: the user clicked into the box
+///   they want the words in;
+/// - a take started with no text field focused goes where the user is at
+///   release, unless that is plainly not text either: they started the take
+///   first and picked the box after;
+/// - otherwise back to the app (and on macOS the window) the take started
+///   in, because pointing at something often means clicking away from where
+///   they were typing. Terminals and Electron apps read as `Unknown`, so a
+///   take started in Claude Code still goes back there.
+///
+/// Returns the target and whether to go back to the start window.
+pub(crate) fn choose_target<T: Copy + PartialEq>(
+    started_in: Option<T>,
+    start_field: FieldCheck,
+    released_in: Option<T>,
+    release_field: FieldCheck,
+) -> (Option<T>, bool) {
+    match released_in {
+        Some(release) if release_field == FieldCheck::Editable => (Some(release), false),
+        Some(release)
+            if start_field == FieldCheck::NotText && release_field != FieldCheck::NotText =>
+        {
+            (Some(release), false)
+        }
+        _ => (started_in, true),
     }
-    since_shown_ms >= AUTO_HIDE_MS && since_hover_ms.is_none_or(|ms| ms >= AFTER_HOVER_MS)
 }
 
-/// Logical size of the pop-up.
-pub(crate) const WIDTH: f64 = 360.0;
-pub(crate) const HEIGHT: f64 = 196.0;
+/// The pop-up hides this long after it appears.
+pub(crate) const AUTO_HIDE_MS: u64 = 8_000;
+/// After the pointer last moved over it, a pop-up stays this much longer.
+pub(crate) const AFTER_HOVER_MS: u64 = 4_000;
+
+/// Whether a corner pop-up shown for `limit_ms` should hide now.
+/// `since_hover_ms` is the time since the pointer last moved over it, if it
+/// ever did (`HoverWatch`).
+pub(crate) fn hide_due(limit_ms: u64, since_shown_ms: u64, since_hover_ms: Option<u64>) -> bool {
+    since_shown_ms >= limit_ms && since_hover_ms.is_none_or(|ms| ms >= AFTER_HOVER_MS)
+}
+
+/// When the pointer last moved over a corner pop-up. Only movement counts: a
+/// pointer left resting in that corner while the user types must not hold the
+/// pop-up open for good.
+#[derive(Default)]
+pub(crate) struct HoverWatch {
+    pointer: Option<(f64, f64)>,
+    moved_over: Option<std::time::Instant>,
+}
+
+impl HoverWatch {
+    /// Takes the pointer's position and the window's frame (left, top, width,
+    /// height) and returns how long ago the pointer moved over the window.
+    pub(crate) fn see(&mut self, pointer: Option<(f64, f64)>, frame: Option<(f64, f64, f64, f64)>) -> Option<u64> {
+        if let Some((x, y)) = pointer {
+            let moved = self.pointer.is_some_and(|last| last != (x, y));
+            let over = frame.is_some_and(|(left, top, width, height)| {
+                x >= left && x <= left + width && y >= top && y <= top + height
+            });
+            if moved && over {
+                self.moved_over = Some(std::time::Instant::now());
+            }
+            self.pointer = Some((x, y));
+        }
+        self.moved_over.map(|at| at.elapsed().as_millis() as u64)
+    }
+
+    /// `see` with the live pointer and `window`.
+    pub(crate) fn check(&mut self, app: &tauri::AppHandle, window: &tauri::WebviewWindow) -> Option<u64> {
+        let pointer = app.cursor_position().ok().map(|p| (p.x, p.y));
+        let frame = window.outer_position().ok().zip(window.outer_size().ok()).map(|(origin, size)| {
+            (f64::from(origin.x), f64::from(origin.y), f64::from(size.width), f64::from(size.height))
+        });
+        self.see(pointer, frame)
+    }
+}
+
+/// Logical width of the pop-up.
+pub(crate) const WIDTH: f64 = 420.0;
+/// Height of everything but the words (header, reason, buttons, padding),
+/// and of one line of the words, measured from the built page.
+const BASE_HEIGHT: f64 = 192.0;
+const LINE_HEIGHT: f64 = 22.0;
+/// Characters that fit on one line of the words at 15 px in the text box.
+const CHARS_PER_LINE: usize = 40;
+/// Lines shown before the words scroll.
+const MAX_LINES: usize = 6;
+
+/// Window height for `text`: enough lines to show it without scrolling, up
+/// to `MAX_LINES`.
+pub(crate) fn height(text: &str) -> f64 {
+    let lines: usize = text
+        .trim()
+        .split('\n')
+        .map(|line| line.chars().count().div_ceil(CHARS_PER_LINE).max(1))
+        .sum();
+    BASE_HEIGHT + LINE_HEIGHT * lines.clamp(1, MAX_LINES) as f64
+}
 /// Gap from the work area's edges.
 pub(crate) const MARGIN: f64 = 16.0;
 
@@ -210,7 +312,7 @@ pub(crate) fn corner_position(
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 // Talk delivers through it on Linux too.
 #[cfg_attr(target_os = "linux", allow(unused_imports))]
-pub(crate) use mac::deliver;
+pub(crate) use mac::{deliver, record_start_field};
 
 /// What the pop-up shows, read by its window when it opens.
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
@@ -254,7 +356,8 @@ mod mac {
         fn from(kind: TalkKind) -> Self {
             match kind {
                 TalkKind::Show => DictationKind::Show,
-                TalkKind::Dictate => DictationKind::Dictate,
+                // A task is never pasted; it starts a run (`act.rs`).
+                TalkKind::Dictate | TalkKind::Do => DictationKind::Dictate,
             }
         }
     }
@@ -274,23 +377,65 @@ mod mac {
     }
 
     static SHOWN: Mutex<Option<Shown>> = Mutex::new(None);
+    /// What had focus in the app a Talk take started in, read on the
+    /// take's focus thread (`clipboard_history::remember_talk_window`).
+    static START_FIELD: Mutex<Option<(PasteTarget, FieldCheck)>> = Mutex::new(None);
+
+    /// Reads what `target` has focused as a take starts. Blocking AX IPC:
+    /// call it off the key watcher and the async runtime.
+    pub(crate) fn record_start_field(target: Option<PasteTarget>) {
+        #[cfg(target_os = "macos")]
+        let field = target.map(|t| {
+            let PasteTarget::Pid(pid) = t;
+            (t, focused_field(pid))
+        });
+        #[cfg(any(target_os = "windows", target_os = "linux"))]
+        let field = target.map(|t| (t, FieldCheck::Unknown));
+        *START_FIELD.lock() = field;
+    }
+
+    fn start_field(target: Option<PasteTarget>) -> FieldCheck {
+        match (*START_FIELD.lock(), target) {
+            (Some((recorded, field)), Some(target)) if recorded == target => field,
+            _ => FieldCheck::Unknown,
+        }
+    }
     /// Each showing gets a new number; a stale auto-hide timer stops.
     static GENERATION: AtomicU64 = AtomicU64::new(0);
 
     /// Records the take, pastes it, and shows the pop-up when the paste may
     /// not have landed. `released_in` is the frontmost app when the key was
-    /// let go. Returns whether ⌘V was sent.
+    /// let go. Returns whether ⌘V was sent, and the app it was sent to
+    /// (`choose_target`), so "Learn from my edits" watches that field.
     pub(crate) async fn deliver(
         app: &AppHandle,
         kind: TalkKind,
         text: &str,
         target: Option<PasteTarget>,
         released_in: Option<PasteTarget>,
-    ) -> bool {
+    ) -> (bool, Option<PasteTarget>) {
         // History first: whatever happens to the paste, the words are kept.
         crate::dictation_history::record(app, text, kind.into());
+        // A text field focused where the key was let go wins over the app
+        // the take started in. Windows and Linux cannot check the field yet.
+        #[cfg(target_os = "macos")]
+        let release_field = match released_in {
+            Some(PasteTarget::Pid(pid)) => tauri::async_runtime::spawn_blocking(move || focused_field(pid))
+                .await
+                .unwrap_or_default(),
+            None => FieldCheck::Unknown,
+        };
+        #[cfg(any(target_os = "windows", target_os = "linux"))]
+        let release_field = FieldCheck::Unknown;
+        let start_field = start_field(target);
+        let (target, go_back) = choose_target(target, start_field, released_in, release_field);
+        if !go_back {
+            tracing::info!("talk paste goes to the text field focused when the key was let go");
+            crate::clipboard_history::forget_talk_window();
+        }
         let before = crate::clipboard_history::frontmost_target();
         let report = crate::clipboard_history::paste_text_reporting(app, text, target).await;
+        crate::clipboard_history::forget_talk_window();
         let into_clipy = report.keystroke_sent && crate::clipboard_history::clipy_is_frontmost();
         let pasted_into = crate::clipboard_history::frontmost_target();
         #[cfg(target_os = "macos")]
@@ -306,6 +451,12 @@ mod mac {
         // on Linux (AT-SPI).
         #[cfg(any(target_os = "windows", target_os = "linux"))]
         let field = FieldCheck::Unknown;
+        let taken = match report.paste {
+            Some(paste) if report.keystroke_sent && !into_clipy => {
+                crate::clipboard_swap::wait_until_taken(paste, pasted_into).await
+            }
+            _ => Taken::Unknown,
+        };
         let signals = PasteSignals {
             clipboard_written: report.clipboard_written,
             can_paste: report.can_paste,
@@ -313,8 +464,13 @@ mod mac {
             into_clipy,
             app_changed: target != released_in || released_in != before,
             field,
+            taken,
         };
-        if let Some(reason) = decide(&signals) {
+        let reason = decide(&signals);
+        if let Some(paste) = report.paste {
+            crate::clipboard_swap::settle(app, paste, text, reason.is_none(), taken).await;
+        }
+        if let Some(reason) = reason {
             // Nothing keeps the pop-up out of a Linux recording, so during a
             // take a notification without the words stands in for it.
             #[cfg(target_os = "linux")]
@@ -323,7 +479,7 @@ mod mac {
                     "talk paste may not have landed ({reason:?}); a take is under way, so no copy pop-up"
                 );
                 notify_while_recording(app, report.clipboard_written);
-                return report.keystroke_sent;
+                return (report.keystroke_sent, target);
             }
             tracing::info!(
                 "talk paste may not have landed ({reason:?}); showing the copy pop-up ({} chars)",
@@ -337,7 +493,7 @@ mod mac {
                 }
             }
         }
-        report.keystroke_sent
+        (report.keystroke_sent, target)
     }
 
     #[cfg(target_os = "linux")]
@@ -381,7 +537,7 @@ mod mac {
             WebviewUrl::App("index.html#paste-fallback".into()),
         )
         .title(crate::i18n::t("notifications.talkTitle"))
-        .inner_size(WIDTH, HEIGHT)
+        .inner_size(WIDTH, BASE_HEIGHT + LINE_HEIGHT)
         .decorations(false)
         .transparent(true)
         // Windows draws an undecorated window's shadow as a square
@@ -422,7 +578,7 @@ mod mac {
     }
 
     /// Bottom-right of the display under the pointer.
-    fn place(app: &AppHandle, window: &tauri::WebviewWindow) {
+    fn place(app: &AppHandle, window: &tauri::WebviewWindow, height: f64) {
         let monitor = app
             .cursor_position()
             .ok()
@@ -438,7 +594,7 @@ mod mac {
                 f64::from(work.size.width),
                 f64::from(work.size.height),
             ),
-            (WIDTH * scale, HEIGHT * scale),
+            (WIDTH * scale, height * scale),
             MARGIN * scale,
         );
         let position = tauri::PhysicalPosition::new(x.round() as i32, y.round() as i32);
@@ -446,7 +602,7 @@ mod mac {
         let _ = window.set_position(position);
         let _ = window.set_size(tauri::PhysicalSize::new(
             (WIDTH * scale).round() as u32,
-            (HEIGHT * scale).round() as u32,
+            (height * scale).round() as u32,
         ));
         let _ = window.set_position(position);
     }
@@ -469,7 +625,7 @@ mod mac {
         });
         let generation = GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
         let window = window(app)?;
-        place(app, &window);
+        place(app, &window, height(&dto.text));
         let _ = window.emit_to(LABEL, EVENT_SHOW, &dto);
         window.show().map_err(|e| e.to_string())?;
         let app = app.clone();
@@ -477,24 +633,9 @@ mod mac {
         Ok(())
     }
 
-    fn pointer_over(app: &AppHandle, window: &tauri::WebviewWindow) -> bool {
-        let (Ok(pointer), Ok(origin), Ok(size)) = (
-            app.cursor_position(),
-            window.outer_position(),
-            window.outer_size(),
-        ) else {
-            return false;
-        };
-        let (left, top) = (f64::from(origin.x), f64::from(origin.y));
-        pointer.x >= left
-            && pointer.x <= left + f64::from(size.width)
-            && pointer.y >= top
-            && pointer.y <= top + f64::from(size.height)
-    }
-
     async fn auto_hide(app: AppHandle, generation: u64) {
         let shown = Instant::now();
-        let mut last_hover: Option<Instant> = None;
+        let mut hover = HoverWatch::default();
         loop {
             tokio::time::sleep(Duration::from_millis(250)).await;
             if GENERATION.load(Ordering::SeqCst) != generation {
@@ -503,21 +644,14 @@ mod mac {
             let Some(window) = app.get_webview_window(LABEL) else {
                 return;
             };
-            if !window.is_visible().unwrap_or(false) {
-                return;
-            }
             // A take starting while it is up: gone before capture begins.
             #[cfg(target_os = "linux")]
             if crate::clipboard_history::take_under_way(&app) {
                 hide(&app, false);
                 return;
             }
-            let hovered = pointer_over(&app, &window);
-            if hovered {
-                last_hover = Some(Instant::now());
-            }
-            let since_hover = last_hover.map(|at| at.elapsed().as_millis() as u64);
-            if hide_due(shown.elapsed().as_millis() as u64, since_hover, hovered) {
+            let since_hover = hover.check(&app, &window);
+            if hide_due(AUTO_HIDE_MS, shown.elapsed().as_millis() as u64, since_hover) {
                 hide(&app, false);
                 return;
             }
@@ -604,7 +738,8 @@ mod mac {
     #[cfg(target_os = "macos")]
     impl Owned {
         fn new(ptr: *mut c_void) -> Option<Self> {
-            (!ptr.is_null()).then_some(Self(ptr))
+            // Not `then_some`: it builds and drops `Self` even when null.
+            (!ptr.is_null()).then(|| Self(ptr))
         }
     }
 
@@ -695,6 +830,13 @@ mod mac {
             .is_some();
         classify_field(0, role.as_deref(), has_selection)
     }
+
+    // Releasing a null reference ends the process.
+    #[cfg(all(test, target_os = "macos"))]
+    #[test]
+    fn a_null_reference_is_none() {
+        assert!(Owned::new(std::ptr::null_mut()).is_none());
+    }
 }
 
 #[cfg(test)]
@@ -709,6 +851,7 @@ mod tests {
             into_clipy: false,
             app_changed: false,
             field: FieldCheck::Editable,
+            taken: Taken::Unknown,
         }
     }
 
@@ -764,6 +907,7 @@ mod tests {
             (
                 PasteSignals {
                     app_changed: true,
+                    field: FieldCheck::Unknown,
                     ..landed()
                 },
                 Reason::AppChanged,
@@ -782,6 +926,84 @@ mod tests {
     }
 
     #[test]
+    fn a_paste_back_into_a_text_field_after_switching_apps_shows_nothing() {
+        // A Show take: the user clicked into a browser to point at
+        // something, and the paste went back to the field they started in.
+        assert_eq!(
+            decide(&PasteSignals {
+                app_changed: true,
+                ..landed()
+            }),
+            None
+        );
+    }
+
+    #[test]
+    fn whether_the_app_read_the_text_settles_what_accessibility_cannot() {
+        // Never read: nothing was pasted, whatever has focus.
+        assert_eq!(
+            decide(&PasteSignals {
+                taken: Taken::No,
+                ..landed()
+            }),
+            Some(Reason::NotPasted)
+        );
+        // Read by a terminal or Electron app the paste went back to.
+        let back = PasteSignals {
+            app_changed: true,
+            field: FieldCheck::Unknown,
+            taken: Taken::Yes,
+            ..landed()
+        };
+        assert_eq!(decide(&back), None);
+        // A read does not make a button a text field.
+        assert_eq!(
+            decide(&PasteSignals {
+                field: FieldCheck::NotText,
+                app_changed: false,
+                ..back
+            }),
+            Some(Reason::NoTextField)
+        );
+    }
+
+    #[test]
+    fn a_text_field_focused_at_release_gets_the_paste() {
+        use FieldCheck::*;
+        for start in [Editable, NotText, Unknown] {
+            // Clicked into a text box in another app, then tapped the key.
+            assert_eq!(choose_target(Some(1), start, Some(2), Editable), (Some(2), false));
+            // Same app, another window or field: stay where the user is.
+            assert_eq!(choose_target(Some(1), start, Some(1), Editable), (Some(1), false));
+        }
+    }
+
+    #[test]
+    fn a_take_started_outside_a_text_field_pastes_where_the_user_ends_up() {
+        use FieldCheck::*;
+        // Started over Finder or a page, ended in Claude Code in a terminal,
+        // which Accessibility cannot read.
+        assert_eq!(choose_target(Some(1), NotText, Some(2), Unknown), (Some(2), false));
+        // Ended over something plainly not text: back to the start.
+        assert_eq!(choose_target(Some(1), NotText, Some(2), NotText), (Some(1), true));
+    }
+
+    #[test]
+    fn otherwise_the_paste_goes_back_to_where_the_take_started() {
+        use FieldCheck::*;
+        // Typing in a box (or a terminal), clicked into a browser page to
+        // point at something.
+        for start in [Editable, Unknown] {
+            for release in [NotText, Unknown] {
+                assert_eq!(choose_target(Some(1), start, Some(2), release), (Some(1), true));
+            }
+        }
+        // Clipy was in front at release.
+        assert_eq!(choose_target(Some(1), NotText, None, Unknown), (Some(1), true));
+        assert_eq!(choose_target::<i32>(None, Unknown, None, Unknown), (None, true));
+    }
+
+    #[test]
     fn the_earliest_failure_names_the_reason() {
         let all = PasteSignals {
             clipboard_written: false,
@@ -790,6 +1012,7 @@ mod tests {
             into_clipy: true,
             app_changed: true,
             field: FieldCheck::NotText,
+            taken: Taken::No,
         };
         assert_eq!(decide(&all), Some(Reason::ClipboardFailed));
         assert_eq!(
@@ -867,15 +1090,42 @@ mod tests {
     }
 
     #[test]
-    fn it_hides_ten_seconds_after_showing_unless_hovered() {
-        assert!(!hide_due(9_999, None, false));
-        assert!(hide_due(10_000, None, false));
-        assert!(!hide_due(60_000, Some(0), true));
-        // Left it a moment ago: a short grace before hiding.
-        assert!(!hide_due(12_000, Some(1_000), false));
-        assert!(hide_due(12_000, Some(3_000), false));
-        // Hovered early and left long ago: the 10 s still count.
-        assert!(!hide_due(5_000, Some(4_000), false));
+    fn it_hides_after_its_time_unless_the_pointer_is_using_it() {
+        assert!(!hide_due(AUTO_HIDE_MS, 7_999, None));
+        assert!(hide_due(AUTO_HIDE_MS, 8_000, None));
+        // Moved over it a moment ago: a short grace before hiding.
+        assert!(!hide_due(AUTO_HIDE_MS, 60_000, Some(1_000)));
+        assert!(hide_due(AUTO_HIDE_MS, 60_000, Some(4_000)));
+        // Used early and left long ago: its own time still counts.
+        assert!(!hide_due(AUTO_HIDE_MS, 5_000, Some(4_500)));
+    }
+
+    #[test]
+    fn a_resting_pointer_does_not_hold_a_popup_open() {
+        let frame = Some((100.0, 100.0, 50.0, 50.0));
+        let mut resting = HoverWatch::default();
+        assert_eq!(resting.see(Some((120.0, 120.0)), frame), None);
+        assert_eq!(resting.see(Some((120.0, 120.0)), frame), None);
+        // Moving over it counts, and so does a pointer that arrives on it.
+        assert!(resting.see(Some((121.0, 120.0)), frame).is_some());
+        let mut arriving = HoverWatch::default();
+        assert_eq!(arriving.see(Some((10.0, 10.0)), frame), None);
+        assert!(arriving.see(Some((110.0, 110.0)), frame).is_some());
+        // Moving elsewhere does not, nor does a pointer that cannot be read.
+        let mut elsewhere = HoverWatch::default();
+        assert_eq!(elsewhere.see(Some((1.0, 1.0)), frame), None);
+        assert_eq!(elsewhere.see(None, frame), None);
+        assert_eq!(elsewhere.see(Some((2.0, 2.0)), frame), None);
+    }
+
+    #[test]
+    fn the_height_follows_the_words_up_to_six_lines() {
+        let one = height("Fix the header");
+        assert_eq!(one, BASE_HEIGHT + LINE_HEIGHT);
+        assert_eq!(height(&"word ".repeat(18)), BASE_HEIGHT + 3.0 * LINE_HEIGHT);
+        assert_eq!(height("one\ntwo"), BASE_HEIGHT + 2.0 * LINE_HEIGHT);
+        assert_eq!(height(&"word ".repeat(400)), BASE_HEIGHT + 6.0 * LINE_HEIGHT);
+        assert_eq!(height("   "), one);
     }
 
     #[test]

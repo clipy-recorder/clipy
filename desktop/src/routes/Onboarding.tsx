@@ -1,8 +1,24 @@
 import { useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState, type ReactNode } from "react";
-import { open } from "@tauri-apps/plugin-shell";
+import { TipMascot } from "../components/TipMascot";
 import { useTranslations } from "use-intl";
 import { ClipyMark, ClipyWordmark } from "../components/ClipyWordmark";
 import { Switch } from "../components/recorder/ui";
+import {
+  BackButton,
+  CheckIcon,
+  GrantedBadge,
+  KeyName,
+  Notice,
+  PrimaryButton,
+  SecondaryButton,
+  StepLayout,
+  settingsName,
+} from "../components/setup/chrome";
+import { DictationStep } from "../components/setup/DictationStep";
+import { FinishInSettings, PermissionsStep, askFor, isGranted } from "../components/setup/PermissionsStep";
+import { ShowStep } from "../components/setup/ShowStep";
+import { useTalk } from "../components/setup/talk";
+import { hasKey, inlineKeyLabel } from "../components/tips/tipKeys";
 import { RecordingsDriveChooser, formatSpace, useRecordingsLocation } from "../components/RecordingsLocation";
 import {
   beginSignIn,
@@ -12,30 +28,23 @@ import {
   getAuthState,
   getLoginItemStatus,
   onAuthStateChanged,
+  onPermissionGuideState,
   openTraySettings,
-  openPrivacySettings,
   probeScreenCaptureStrict,
   relaunchIntoSetup,
-  requestDesktopPermission,
   setLaunchAtLogin,
-  getTalkSettings,
   getDesktopSession,
   type DesktopSessionKind,
-  getTranscriptionDictionary,
-  setTranscriptionDictionaryLearning,
   startModelAutoDownload,
   getModelAutoDownload,
   getClipyTranscription,
   declineModelAutoDownload,
   downloadTranscriptionModel,
   cancelTranscriptionModelDownload,
-  getTranscriptionSettings,
   onModelAutoDownload,
   onTranscriptionModelProgress,
   type ModelAutoDownloadDto,
-  type TranscriptionModelDto,
   type AuthStateDto,
-  type TalkKey,
   type DesktopPermission,
   type DesktopPermissionsDto,
   type LoginItemStatus,
@@ -45,8 +54,9 @@ import { hotkeyKeycaps } from "../lib/hotkey";
 import { useDesktopT, type DesktopT } from "../lib/messages";
 import { byPlatform, deviceName, hostPlatform, isLinux, isMacOS, isWindows } from "../lib/platform";
 import { onboardingSteps, type StepId } from "../lib/onboardingSteps";
-import { APP_NAME, LOCAL_EDITION } from "../lib/edition";
-import { useMacAppRecordsScreen } from "../lib/olderMacos";
+import { LOCAL_EDITION } from "../lib/edition";
+import { PasteSignInLink } from "../components/PasteSignInLink";
+import { useSignInFailure } from "../lib/useSignInFailure";
 
 /**
  * First-run setup: one thing per step, in a real window.
@@ -64,13 +74,6 @@ import { useMacAppRecordsScreen } from "../lib/olderMacos";
 // Which steps each platform shows, and why: `lib/onboardingSteps.ts`.
 const STEPS: StepId[] = onboardingSteps(hostPlatform, LOCAL_EDITION);
 
-/** Talk keys with a name in `shortcuts.talk.keys`; F-keys print as themselves. */
-const NAMED_TALK_KEYS = ["option", "right_option", "control", "right_control", "fn", "right_shift"] as const;
-type NamedTalkKey = (typeof NAMED_TALK_KEYS)[number];
-/** Keys Windows names in words (`shortcuts.talk.keysWindows`). */
-const WINDOWS_TALK_KEYS = ["control", "right_control", "right_shift"] as const;
-type WindowsTalkKey = (typeof WINDOWS_TALK_KEYS)[number];
-
 /** The local edition's stand-in for the account state: never signed in, and
  *  never asked to. */
 const LOCAL_AUTH: AuthStateDto = { signed_in: false, user: null };
@@ -78,11 +81,6 @@ const LOCAL_AUTH: AuthStateDto = { signed_in: false, user: null };
 function stepLabel(id: StepId, t: DesktopT): string {
   if (id === "find") return t(isMacOS ? "onboarding.steps.menuBar" : "onboarding.steps.systemTray");
   return t(`onboarding.steps.${id}`);
-}
-
-/** "System Settings" on the Mac, "Windows Settings" on Windows, "your system settings" on Linux. */
-function settingsName(t: DesktopT): string {
-  return t(byPlatform({ mac: "onboarding.settingsName.mac", windows: "onboarding.settingsName.windows", linux: "onboarding.settingsName.linux" }));
 }
 
 /** Launch at login: a login item on the Mac, an XDG autostart entry on Linux. */
@@ -108,19 +106,18 @@ function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T | undefined>
   });
 }
 
-const isGranted = (status: PermissionStatus | undefined) => status === "granted" || status === "notNeeded";
-
 function firstStepFor(
-  auth: AuthStateDto,
+  accountReady: boolean,
   permissions: DesktopPermissionsDto | null,
   screenBlocked: boolean,
 ): StepId {
-  if (!auth.signed_in) return "welcome";
+  if (!accountReady) return "welcome";
   if (isLinux) return "session";
   if (!isMacOS) return "media";
-  if (!permissions) return "screen";
-  if (!isGranted(permissions.screenRecording) || screenBlocked) return "screen";
-  if (!isGranted(permissions.accessibility)) return "accessibility";
+  if (!permissions) return "permissions";
+  if (!isGranted(permissions.screenRecording) || screenBlocked || !isGranted(permissions.accessibility)) {
+    return "permissions";
+  }
   return "media";
 }
 
@@ -152,7 +149,36 @@ function navigate(state: Nav, action: NavAction): Nav {
   };
 }
 
-export default function Onboarding() {
+/** The permission the helper over the system's settings is out for, if any.
+ *  Its coming back means something may have changed. */
+function usePermissionGuide(refresh: () => Promise<void>): DesktopPermission | null {
+  const [guiding, setGuiding] = useState<DesktopPermission | null>(null);
+  useEffect(() => {
+    let active = true;
+    let unlisten: (() => void) | undefined;
+    onPermissionGuideState((permission) => {
+      if (!active) return;
+      setGuiding(permission);
+      if (permission === null) void refresh();
+    })
+      .then((off) => (active ? (unlisten = off) : off()))
+      .catch(() => {});
+    return () => {
+      active = false;
+      unlisten?.();
+    };
+  }, [refresh]);
+  return guiding;
+}
+
+interface OnboardingProps {
+  /** Chose "Use without an account" and has not signed in since. */
+  guest?: boolean;
+  /** Set where using Clipy without an account is offered (`guestModeAvailable`). */
+  onUseWithoutAccount?: () => void;
+}
+
+export default function Onboarding({ guest = false, onUseWithoutAccount }: OnboardingProps) {
   const t = useDesktopT();
   // The checks below are memoised once; they read the current words here.
   const tRef = useRef(t);
@@ -375,9 +401,9 @@ export default function Onboarding() {
   const permissionsKnown = checked || checkError !== null;
   useEffect(() => {
     if (step !== null || !auth || !permissionsKnown) return;
-    const first = firstStepFor(auth, permissions, screenStale || screenPending);
+    const first = firstStepFor(auth.signed_in || guest, permissions, screenStale || screenPending);
     dispatch({ type: "go", to: first });
-  }, [auth, permissions, permissionsKnown, screenStale, screenPending, step]);
+  }, [auth, guest, permissions, permissionsKnown, screenStale, screenPending, step]);
 
   const goTo = useCallback((to: StepId) => dispatch({ type: "go", to }), []);
   const next = useCallback(() => dispatch({ type: "next" }), []);
@@ -393,13 +419,15 @@ export default function Onboarding() {
     if (auth) wasSignedIn.current = signedIn;
   }, [auth, signedIn, step, next]);
 
+  const guiding = usePermissionGuide(refresh);
+
   const stepIndex = step ? STEPS.indexOf(step) : -1;
   // A layout effect runs before any child's passive effects, so the last
   // step's entry check already sees it wanted.
   useLayoutEffect(() => {
     probeWanted.current = step === null;
     pollWanted.current =
-      step === null || step === "screen" || step === "accessibility" || step === "media" || step === "done";
+      step === null || step === "permissions" || step === "media" || step === "done";
   }, [step]);
 
   return (
@@ -407,7 +435,7 @@ export default function Onboarding() {
       <Sidebar
         current={stepIndex}
         furthest={furthest}
-        satisfied={(id) => stepSatisfied(id, auth, permissions, screenStale || screenPending)}
+        satisfied={(id) => stepSatisfied(id, signedIn || guest, permissions, screenStale || screenPending)}
         onSelect={(i) => goTo(STEPS[i])}
       />
       <section className="relative flex min-w-0 flex-1 flex-col">
@@ -423,11 +451,25 @@ export default function Onboarding() {
             className={`flex min-h-0 flex-1 flex-col px-10 pb-7 pt-10 ${direction === "back" ? "animate-slide-back" : "animate-slide-in"}`}
           >
             {step === "welcome" && <WelcomeStep onNext={next} />}
-            {!LOCAL_EDITION && step === "signin" && <SignInStep auth={auth} onBack={back} onNext={next} />}
-            {(step === "screen" || step === "accessibility") && (
-              <MacPermissionStep
-                permission={step === "screen" ? "screen" : "accessibility"}
+            {!LOCAL_EDITION && step === "signin" && (
+              <SignInStep
+                auth={auth}
+                onBack={back}
+                onNext={next}
+                onUseWithoutAccount={
+                  onUseWithoutAccount
+                    ? () => {
+                        onUseWithoutAccount();
+                        next();
+                      }
+                    : undefined
+                }
+              />
+            )}
+            {step === "permissions" && (
+              <PermissionsStep
                 permissions={permissions}
+                guiding={guiding}
                 screenStale={screenStale}
                 screenPending={screenPending}
                 screenUnanswered={screenUnanswered}
@@ -441,6 +483,7 @@ export default function Onboarding() {
             {step === "media" && (
               <MediaStep
                 permissions={permissions}
+                guiding={guiding}
                 checkError={checkError}
                 refresh={refresh}
                 onBack={back}
@@ -450,11 +493,13 @@ export default function Onboarding() {
             {step === "session" && <SessionStep onBack={back} onNext={next} />}
             {step === "recordings" && <RecordingsStep onBack={back} onNext={next} />}
             {step === "transcription" && <TranscriptionStep onBack={back} onNext={next} />}
+            {!LOCAL_EDITION && step === "show" && <ShowStep onBack={back} onNext={next} />}
             {step === "dictation" && <DictationStep onBack={back} onNext={next} />}
             {step === "find" && <FindStep onBack={back} onNext={next} />}
             {step === "done" && (
               <DoneStep
                 auth={auth}
+                guest={guest}
                 permissions={permissions}
                 screenStale={screenStale}
                 verify={verify}
@@ -474,17 +519,15 @@ export default function Onboarding() {
 /** Whether a step's requirement is met right now, independent of visits. */
 function stepSatisfied(
   id: StepId,
-  auth: AuthStateDto | null,
+  accountReady: boolean,
   permissions: DesktopPermissionsDto | null,
   screenStale: boolean,
 ): boolean {
   switch (id) {
     case "signin":
-      return Boolean(auth?.signed_in);
-    case "screen":
-      return isGranted(permissions?.screenRecording) && !screenStale;
-    case "accessibility":
-      return isGranted(permissions?.accessibility);
+      return accountReady;
+    case "permissions":
+      return isGranted(permissions?.screenRecording) && !screenStale && isGranted(permissions?.accessibility);
     case "media":
       return isGranted(permissions?.camera) && isGranted(permissions?.microphone);
     default:
@@ -510,7 +553,7 @@ function Sidebar({
       data-tauri-drag-region
       className={`flex w-[212px] shrink-0 flex-col border-r border-subtle bg-canvas px-5 pb-6 ${isMacOS ? "pt-12" : "pt-7"}`}
     >
-      <div data-tauri-drag-region className="mb-7 px-1.5">
+      <div data-tauri-drag-region className={`px-1.5 ${STEPS.length > 10 ? "mb-5" : "mb-7"}`}>
         <ClipyWordmark size={24} />
       </div>
       <ol className="flex flex-col gap-0.5">
@@ -529,7 +572,7 @@ function Sidebar({
                 disabled={!reachable || active}
                 onClick={() => onSelect(index)}
                 aria-current={active ? "step" : undefined}
-                className={`flex w-full items-center gap-2.5 rounded-md px-1.5 py-1.5 text-left text-[13px] transition-colors ${
+                className={`flex w-full items-center gap-2.5 rounded-md px-1.5 text-left text-[13px] transition-colors ${STEPS.length > 10 ? "py-1" : "py-1.5"} ${
                   active
                     ? "bg-surface font-semibold text-ink-text shadow-[0_1px_2px_rgba(10,13,22,0.06)]"
                     : reachable
@@ -563,147 +606,7 @@ function Sidebar({
   );
 }
 
-function StepLayout({
-  visual,
-  eyebrow,
-  title,
-  children,
-  footer,
-}: {
-  visual?: ReactNode;
-  eyebrow?: string;
-  title: string;
-  children?: ReactNode;
-  footer: ReactNode;
-}) {
-  return (
-    <>
-      {visual && (
-        <div className="relative h-[208px] shrink-0 overflow-hidden rounded-xl border border-subtle bg-canvas">
-          {visual}
-        </div>
-      )}
-      <div className={`min-h-0 flex-1 overflow-y-auto ${visual ? "mt-6" : ""}`}>
-        {eyebrow && (
-          <p className="mb-1 text-[11px] font-semibold uppercase tracking-[0.12em] text-flash-600">{eyebrow}</p>
-        )}
-        <h1 className="text-[22px] font-semibold leading-tight tracking-[-0.01em]">{title}</h1>
-        <div className="mt-2 text-[13px] leading-relaxed text-ink-secondary">{children}</div>
-      </div>
-      <div className="mt-5 flex shrink-0 items-center gap-3">{footer}</div>
-    </>
-  );
-}
-
-function PrimaryButton({
-  children,
-  onClick,
-  disabled,
-  autoFocus,
-}: {
-  children: ReactNode;
-  onClick: () => void;
-  disabled?: boolean;
-  autoFocus?: boolean;
-}) {
-  // Not the `autoFocus` attribute: React applies that only at mount, and the
-  // Done button is enabled after a re-check, so Enter would land nowhere.
-  // Focus when it first becomes wanted and pressable, and again whenever it
-  // turns pressable after being disabled (a re-check, a failed finish), since
-  // disabling it dropped focus. Nothing else moves focus, so it is never
-  // pulled off a control the user is operating.
-  const ref = useRef<HTMLButtonElement | null>(null);
-  const focused = useRef(false);
-  const wasDisabled = useRef(Boolean(disabled));
-  useEffect(() => {
-    const reEnabled = wasDisabled.current && !disabled;
-    wasDisabled.current = Boolean(disabled);
-    if (!autoFocus || disabled || (focused.current && !reEnabled)) return;
-    focused.current = true;
-    ref.current?.focus();
-  }, [autoFocus, disabled]);
-  return (
-    <button
-      ref={ref}
-      type="button"
-      onClick={onClick}
-      disabled={disabled}
-      className="ml-auto inline-flex min-w-[148px] items-center justify-center gap-2 rounded-xl bg-flash-500 px-5 py-2.5 text-[13px] font-semibold text-white transition-colors hover:bg-flash-600 focus:outline-none focus-visible:ring-4 focus-visible:ring-flash-500/25 disabled:cursor-not-allowed disabled:bg-row-hover disabled:text-ink-secondary"
-    >
-      {children}
-    </button>
-  );
-}
-
-function SecondaryButton({ children, onClick, disabled }: { children: ReactNode; onClick: () => void; disabled?: boolean }) {
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      disabled={disabled}
-      className="inline-flex items-center justify-center rounded-xl border border-strong bg-surface px-4 py-2.5 text-[13px] font-medium text-ink-text transition-colors hover:border-flash-400/60 hover:text-flash-600 focus:outline-none focus-visible:ring-2 focus-visible:ring-flash-500/60 disabled:opacity-50"
-    >
-      {children}
-    </button>
-  );
-}
-
-function BackButton({ onClick }: { onClick: () => void }) {
-  const t = useDesktopT();
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      className="rounded-lg px-2 py-2 text-[13px] font-medium text-ink-secondary transition-colors hover:text-ink-text focus:outline-none focus-visible:ring-2 focus-visible:ring-flash-500/60"
-    >
-      {t("onboarding.back")}
-    </button>
-  );
-}
-
-function GrantedBadge({ children }: { children: ReactNode }) {
-  return (
-    <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 px-2.5 py-1 text-[12px] font-medium text-emerald-700">
-      <CheckIcon size={12} />
-      {children}
-    </span>
-  );
-}
-
-function Notice({ children, action }: { children: ReactNode; action?: ReactNode }) {
-  return (
-    <div role="status" className="mt-3 flex items-center gap-3 rounded-lg border border-spark-400/30 bg-spark-50 px-3 py-2.5">
-      <p className="flex-1 text-[12px] leading-snug text-amber-900">{children}</p>
-      {action}
-    </div>
-  );
-}
-
 // ─── Steps ───────────────────────────────────────────────────────────────────
-
-/** Ask for a permission the way the OS allows: prompt when it has not been
- * decided, otherwise (or when the prompt is refused) open its settings page.
- * Throws only when neither works. */
-async function requestOrOpenSettings(
-  permission: DesktopPermission,
-  status: PermissionStatus | undefined,
-  t: DesktopT,
-  stale = false,
-) {
-  try {
-    if (status === "denied" || stale) {
-      await openPrivacySettings(permission);
-    } else if (!(await requestDesktopPermission(permission))) {
-      await openPrivacySettings(permission);
-    }
-  } catch (err) {
-    try {
-      await openPrivacySettings(permission);
-    } catch {
-      throw new Error(t("onboarding.errors.openSettingsFailed", { settings: settingsName(t), error: String(err) }));
-    }
-  }
-}
 
 function WelcomeStep({ onNext }: { onNext: () => void }) {
   const t = useDesktopT();
@@ -725,16 +628,30 @@ function WelcomeStep({ onNext }: { onNext: () => void }) {
   );
 }
 
-function SignInStep({ auth, onBack, onNext }: { auth: AuthStateDto | null; onBack: () => void; onNext: () => void }) {
+function SignInStep({
+  auth,
+  onBack,
+  onNext,
+  onUseWithoutAccount,
+}: {
+  auth: AuthStateDto | null;
+  onBack: () => void;
+  onNext: () => void;
+  onUseWithoutAccount?: () => void;
+}) {
   const t = useDesktopT();
   const rich = useTranslations("desktop");
   const [waiting, setWaiting] = useState(false);
+  const [attempts, setAttempts] = useState(0);
   const [error, setError] = useState<string | null>(null);
+  const [failure, clearFailure] = useSignInFailure();
   const signedIn = Boolean(auth?.signed_in);
 
   const start = async () => {
     setError(null);
+    clearFailure();
     setWaiting(true);
+    setAttempts((n) => n + 1);
     try {
       await beginSignIn();
     } catch (err) {
@@ -750,6 +667,9 @@ function SignInStep({ auth, onBack, onNext }: { auth: AuthStateDto | null; onBac
       footer={
         <>
           <BackButton onClick={onBack} />
+          {onUseWithoutAccount && !signedIn && (
+            <SecondaryButton onClick={onUseWithoutAccount}>{t("onboarding.signIn.withoutAccount")}</SecondaryButton>
+          )}
           {signedIn ? (
             <PrimaryButton onClick={onNext} autoFocus>
               {t("onboarding.continue")}
@@ -782,167 +702,16 @@ function SignInStep({ auth, onBack, onNext }: { auth: AuthStateDto | null; onBac
       ) : (
         <>{t("onboarding.signIn.body")}</>
       )}
-      {error && (
+      {(error ?? (signedIn ? null : failure)) && (
         <p role="alert" className="mt-2 text-[12px] text-flash-600">
-          {error}
+          {error ?? failure}
         </p>
       )}
-    </StepLayout>
-  );
-}
-
-/** The words of the two macOS grant steps (`onboarding.screen`, `onboarding.accessibility`). */
-function macCopy(permission: "screen" | "accessibility", t: DesktopT) {
-  const key = (field: string) => t(`onboarding.${permission}.${field}`);
-  return {
-    title: key("title"),
-    body: key("body"),
-    pane: key("pane"),
-    allow: key("allow"),
-    granted: key("granted"),
-  };
-}
-
-/** Where a Mac below macOS 13 gets the Chrome extension (it records there). */
-const CHROME_EXTENSION_PAGE_URL = "https://clipy.online/chrome-screen-recorder";
-
-function MacPermissionStep({
-  permission,
-  permissions,
-  screenStale,
-  screenPending,
-  screenUnanswered,
-  checkError,
-  refresh,
-  recheckScreen,
-  onBack,
-  onNext,
-}: {
-  permission: "screen" | "accessibility";
-  permissions: DesktopPermissionsDto | null;
-  screenStale: boolean;
-  screenPending: boolean;
-  screenUnanswered: number;
-  recheckScreen: () => Promise<void>;
-  checkError: string | null;
-  refresh: () => Promise<void>;
-  onBack: () => void;
-  onNext: () => void;
-}) {
-  const t = useDesktopT();
-  const recordsScreen = useMacAppRecordsScreen();
-  const copy = macCopy(permission, t);
-  const settings = settingsName(t);
-  const raw = permission === "screen" ? permissions?.screenRecording : permissions?.accessibility;
-  const stale = permission === "screen" && screenStale;
-  const pending = permission === "screen" && screenPending && !stale;
-  const granted = isGranted(raw) && !stale && !pending;
-  const [busy, setBusy] = useState(false);
-  const [asked, setAsked] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
-  // Move on by ourselves only when the grant arrives while this step is
-  // showing. Landing here already granted (Back, or a reopen) waits for a click.
-  // `null` until the first successful read: a step entered before the
-  // permissions could be read must not treat that first answer as a grant
-  // that just arrived.
-  const known = permissions !== null;
-  const wasGranted = useRef<boolean | null>(known ? granted : null);
-  useEffect(() => {
-    if (!known) return;
-    if (granted && wasGranted.current === false) {
-      const timer = window.setTimeout(onNext, 900);
-      wasGranted.current = true;
-      return () => window.clearTimeout(timer);
-    }
-    wasGranted.current = granted;
-  }, [known, granted, onNext]);
-
-  const restart = () => {
-    setError(null);
-    relaunchIntoSetup().catch((err) => setError(t("onboarding.errors.restartFailed", { error: String(err) })));
-  };
-
-  const allow = async () => {
-    setBusy(true);
-    setError(null);
-    try {
-      await requestOrOpenSettings(permission, raw, t, stale);
-      setAsked(true);
-      await refresh();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  return (
-    <StepLayout
-      visual={<SettingsVisual pane={copy.pane} on={granted} />}
-      title={copy.title}
-      footer={
-        <>
-          <BackButton onClick={onBack} />
-          {granted && <GrantedBadge>{copy.granted}</GrantedBadge>}
-          {granted ? (
-            <PrimaryButton onClick={onNext} autoFocus>
-              {t("onboarding.continue")}
-            </PrimaryButton>
-          ) : (
-            <PrimaryButton onClick={() => void (pending ? recheckScreen() : allow())} disabled={busy}>
-              {busy
-                ? t("onboarding.permission.opening")
-                : pending
-                  ? t("onboarding.permission.checkAgain")
-                  : asked || raw === "denied" || stale
-                    ? t("onboarding.permission.openSettings", { settings })
-                    : copy.allow}
-            </PrimaryButton>
-          )}
-        </>
-      }
-    >
-      {copy.body}
-      {/* macOS 12: the permission alone does not get frames from
-          ScreenCaptureKit there, so say where this Mac records. */}
-      {permission === "screen" && !recordsScreen && (
-        <Notice
-          action={
-            LOCAL_EDITION ? undefined : (
-              <SecondaryButton onClick={() => void open(CHROME_EXTENSION_PAGE_URL).catch((err) => setError(String(err)))}>
-                {t("home.olderMacos.getExtension")}
-              </SecondaryButton>
-            )
-          }
-        >
-          {LOCAL_EDITION ? t("home.olderMacos.noteLocal", { app: APP_NAME }) : t("home.olderMacos.note")}
-        </Notice>
-      )}
-      {stale && (
-        <Notice action={<SecondaryButton onClick={restart}>{t("onboarding.permission.restart")}</SecondaryButton>}>
-          {t("onboarding.permission.stale", { settings })}
-        </Notice>
-      )}
-      {pending && screenUnanswered < 2 && (
-        <p role="status" className="mt-3 inline-flex items-center gap-2 text-[12px] text-ink-secondary">
-          <span className="onb-spinner" aria-hidden="true" />
-          {t("onboarding.permission.checking")}
-        </p>
-      )}
-      {pending && screenUnanswered >= 2 && (
-        <Notice action={<SecondaryButton onClick={restart}>{t("onboarding.permission.restart")}</SecondaryButton>}>
-          {t("onboarding.permission.unanswered")}
-        </Notice>
-      )}
-      {!stale && !pending && !granted && permission === "screen" && asked && (
-        <Notice action={<SecondaryButton onClick={restart}>{t("onboarding.permission.quitReopen")}</SecondaryButton>}>
-          {t("onboarding.permission.switchedOn")}
-        </Notice>
-      )}
-      {(error || checkError) && (
-        <p role="alert" className="mt-2 break-words text-[12px] text-flash-600">
-          {error ?? checkError}
+      <PasteSignInLink waiting={waiting && !signedIn} attempts={attempts} />
+      {onUseWithoutAccount && !signedIn && (
+        <p className="mt-3">
+          <span className="font-medium text-ink-text">{t("onboarding.signIn.withoutAccount")}:</span>{" "}
+          {t("onboarding.signIn.withoutAccountHint", { device: deviceName })}
         </p>
       )}
     </StepLayout>
@@ -951,12 +720,14 @@ function MacPermissionStep({
 
 function MediaStep({
   permissions,
+  guiding,
   checkError,
   refresh,
   onBack,
   onNext,
 }: {
   permissions: DesktopPermissionsDto | null;
+  guiding: DesktopPermission | null;
   checkError: string | null;
   refresh: () => Promise<void>;
   onBack: () => void;
@@ -968,12 +739,12 @@ function MediaStep({
   const cameraOn = isGranted(permissions?.camera);
   const micOn = isGranted(permissions?.microphone);
 
-  const allow = async (permission: "camera" | "microphone") => {
+  const allow = async (permission: "camera" | "microphone", card: Element | null) => {
     const status = permission === "camera" ? permissions?.camera : permissions?.microphone;
     setBusy(permission);
     setError(null);
     try {
-      await requestOrOpenSettings(permission, status, t);
+      await askFor(permission, status, card, t);
       await refresh();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -1004,7 +775,8 @@ function MediaStep({
           icon={<CameraGlyph />}
           status={permissions?.camera}
           busy={busy === "camera"}
-          onAllow={() => void allow("camera")}
+          guiding={guiding === "camera"}
+          onAllow={(card) => void allow("camera", card)}
         />
         <MediaCard
           title={t("onboarding.media.microphone.title")}
@@ -1013,7 +785,8 @@ function MediaStep({
           icon={<MicGlyph />}
           status={permissions?.microphone}
           busy={busy === "microphone"}
-          onAllow={() => void allow("microphone")}
+          guiding={guiding === "microphone"}
+          onAllow={(card) => void allow("microphone", card)}
         />
       </div>
       {(error || checkError) && (
@@ -1032,6 +805,7 @@ function MediaCard({
   icon,
   status,
   busy,
+  guiding,
   onAllow,
 }: {
   title: string;
@@ -1040,12 +814,15 @@ function MediaCard({
   icon: ReactNode;
   status: PermissionStatus | undefined;
   busy: boolean;
-  onAllow: () => void;
+  guiding: boolean;
+  onAllow: (card: Element | null) => void;
 }) {
   const t = useDesktopT();
   const granted = isGranted(status);
+  const card = useRef<HTMLDivElement>(null);
   return (
     <div
+      ref={card}
       className={`flex flex-col rounded-xl border p-4 transition-colors ${
         granted ? "border-emerald-200 bg-emerald-50/50" : "border-subtle bg-canvas"
       }`}
@@ -1058,10 +835,15 @@ function MediaCard({
       </div>
       <p className="mt-3 text-[14px] font-semibold text-ink-text">{title}</p>
       <p className="mt-0.5 text-[12px] leading-snug text-ink-secondary">{detail}</p>
-      {!granted && (
+      {!granted && guiding && (
+        <div className="mt-3">
+          <FinishInSettings onAgain={() => onAllow(null)} />
+        </div>
+      )}
+      {!granted && !guiding && (
         <button
           type="button"
-          onClick={onAllow}
+          onClick={() => onAllow(card.current)}
           disabled={busy || status === undefined}
           aria-label={
             status === "denied"
@@ -1297,162 +1079,6 @@ function TranscriptionStep({ onBack, onNext }: { onBack: () => void; onNext: () 
   );
 }
 
-/** Optional: how dictation works and that Clipy learns the words you fix.
- *  The switch is "Learn from my edits", on unless turned off here or in
- *  Settings. Never blocks setup. */
-function DictationStep({ onBack, onNext }: { onBack: () => void; onNext: () => void }) {
-  const t = useDesktopT();
-  const [dictateKey, setDictateKey] = useState<TalkKey | null>(null);
-  const [learning, setLearning] = useState<boolean | null>(null);
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  useEffect(() => {
-    getTalkSettings()
-      .then((talk) => setDictateKey(talk.dictateKey))
-      .catch(() => {});
-    getTranscriptionDictionary()
-      .then((dictionary) => setLearning(dictionary.learnFromEdits))
-      .catch(() => {});
-  }, []);
-  const toggle = (enabled: boolean) => {
-    setSaving(true);
-    setError(null);
-    setTranscriptionDictionaryLearning(enabled)
-      .then((dictionary) => setLearning(dictionary.learnFromEdits))
-      .catch((err) => setError(String(err)))
-      .finally(() => setSaving(false));
-  };
-  const keyName =
-    dictateKey && dictateKey !== "off"
-      ? !isMacOS && (WINDOWS_TALK_KEYS as readonly string[]).includes(dictateKey)
-        ? t(`shortcuts.talk.keysWindows.${dictateKey as WindowsTalkKey}`)
-        : (NAMED_TALK_KEYS as readonly string[]).includes(dictateKey)
-          ? t(`shortcuts.talk.keys.${dictateKey as NamedTalkKey}`)
-          : dictateKey.toUpperCase()
-      : null;
-  return (
-    <StepLayout
-      eyebrow={t("onboarding.dictation.eyebrow")}
-      title={t("onboarding.dictation.title")}
-      footer={
-        <>
-          <BackButton onClick={onBack} />
-          <PrimaryButton onClick={onNext} autoFocus>
-            {t("onboarding.continue")}
-          </PrimaryButton>
-        </>
-      }
-    >
-      {keyName ? (
-        <p>
-          {t("onboarding.dictation.holdBefore")}{" "}
-          <kbd className="min-w-[26px] rounded-md border border-strong bg-surface px-1.5 py-0.5 text-center font-sans text-[12px] font-semibold text-ink-text shadow-[0_1px_0_#d0cabe]">
-            {keyName}
-          </kbd>{" "}
-          {t("onboarding.dictation.holdAfter")}
-        </p>
-      ) : (
-        dictateKey === "off" && <p>{t("onboarding.dictation.keyOff")}</p>
-      )}
-      {/* Windows: Dictate needs the downloaded model, and Learn from my
-          edits reads the field through macOS Accessibility only. */}
-      {!isMacOS ? (
-        <WindowsModelDownload />
-      ) : (
-        <>
-          <p className="mt-2">{t("onboarding.dictation.learnBody")}</p>
-          <DictationExample />
-        </>
-      )}
-      {isMacOS && learning !== null && (
-        <div className="mt-3 flex items-start gap-3 rounded-xl border border-subtle bg-surface px-3 py-2.5">
-          <div className="min-w-0 flex-1">
-            <div className="text-[13px] font-medium text-ink-text">
-              {t("settings.transcription.dictionary.learnTitle")}
-            </div>
-            <div className="text-[12px] leading-snug text-ink-secondary">{t("onboarding.dictation.learnHint")}</div>
-          </div>
-          <Switch
-            checked={learning}
-            onChange={toggle}
-            disabled={saving}
-            label={t("settings.transcription.dictionary.learnTitle")}
-          />
-        </div>
-      )}
-      {error && <p className="mt-2 text-[12px] text-flash-600">{error}</p>}
-    </StepLayout>
-  );
-}
-
-/** Windows onboarding: Dictate turns words into text with a model on this
- *  PC, so offer the recommended one right here. It also downloads by itself
- *  about 90 s after setup (`model_auto_download`); this button only starts
- *  it sooner. */
-function WindowsModelDownload() {
-  const t = useDesktopT();
-  const [model, setModel] = useState<TranscriptionModelDto | null>(null);
-  const [fraction, setFraction] = useState<number | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const refresh = useCallback(() => {
-    getTranscriptionSettings()
-      .then((settings) => setModel(settings.models.find((m) => m.recommended) ?? null))
-      .catch(() => setModel(null));
-  }, []);
-  useEffect(refresh, [refresh]);
-  useEffect(() => {
-    const unlisten = onTranscriptionModelProgress((event) => {
-      if (event.state === "downloading") setFraction(event.fraction);
-      else {
-        setFraction(null);
-        refresh();
-      }
-    });
-    return () => {
-      void unlisten.then((stop) => stop());
-    };
-  }, [refresh]);
-  if (!model) return null;
-  const start = () => {
-    setError(null);
-    setFraction(0);
-    downloadTranscriptionModel(model.id)
-      .catch((err) => {
-        const message = String(err);
-        if (!message.includes("cancelled")) setError(message);
-      })
-      .finally(() => {
-        setFraction(null);
-        refresh();
-      });
-  };
-  const size = `${Math.round(model.sizeBytes / 1_000_000)} MB`;
-  return (
-    <div className="mt-3 rounded-xl border border-subtle bg-surface px-3 py-2.5">
-      <p className="text-[13px] text-ink-text">{t("onboarding.dictation.modelWindows")}</p>
-      <div className="mt-2 flex items-center gap-3">
-        <span className="min-w-0 flex-1 text-[12px] text-ink-secondary">
-          {model.installed
-            ? t("settings.transcription.model.installed", { size })
-            : fraction !== null
-              ? t("settings.transcription.model.downloading", { percent: Math.round(fraction * 100) })
-              : `${model.label} · ${t("settings.transcription.model.size", { size })}`}
-        </span>
-        {!model.installed && fraction === null && (
-          <button
-            type="button"
-            onClick={start}
-            className="text-[13px] font-medium text-sheet-link hover:underline"
-          >
-            {t("settings.transcription.model.download")}
-          </button>
-        )}
-      </div>
-      {error && <p className="mt-1 text-[12px] text-flash-600">{error}</p>}
-    </div>
-  );
-}
-
 /** Linux only: which session Clipy runs in, read once. */
 function useDesktopSession(): DesktopSessionKind | null {
   const [session, setSession] = useState<DesktopSessionKind | null>(null);
@@ -1610,6 +1236,7 @@ function FindStep({ onBack, onNext }: { onBack: () => void; onNext: () => void }
 
 function DoneStep({
   auth,
+  guest,
   permissions,
   screenStale,
   verify,
@@ -1617,6 +1244,7 @@ function DoneStep({
   onFix,
 }: {
   auth: AuthStateDto | null;
+  guest: boolean;
   permissions: DesktopPermissionsDto | null;
   screenStale: boolean;
   verify: () => Promise<boolean>;
@@ -1628,6 +1256,10 @@ function DoneStep({
   const [error, setError] = useState<string | null>(null);
   const [loginItem, setLoginItem] = useState<LoginItemStatus>("unavailable");
   const [loginBusy, setLoginBusy] = useState(false);
+  const [talk] = useTalk();
+  const rich = useTranslations("desktop.onboarding.done");
+  const showKey =
+    !LOCAL_EDITION && talk?.supported && talk.showSupported && hasKey(talk.key) ? inlineKeyLabel(talk.key, talk.platform, t) : null;
   const session = useDesktopSession();
   const sessionDetail = session === null ? undefined : t(`onboarding.session.kind.${session}`);
   // The screen grant can go stale while earlier steps skip the deep probe.
@@ -1662,20 +1294,21 @@ function DoneStep({
       .catch(() => setLoginItem("unavailable"));
   }, []);
 
-  const signedIn = LOCAL_EDITION || Boolean(auth?.signed_in);
+  const signedIn = Boolean(auth?.signed_in);
+  const accountReady = LOCAL_EDITION || signedIn || guest;
   // Only the Mac has screen and click grants. Linux has nothing to grant at
   // all, so it never waits on the permission read either.
   const screenReady = !isMacOS || (isGranted(permissions?.screenRecording) && !screenStale);
   const clicksReady = !isMacOS || isGranted(permissions?.accessibility);
   const permissionsReady = isLinux || (permissions?.ready ?? false);
-  const ready = rechecked && screenConfirmed && signedIn && screenReady && clicksReady && permissionsReady;
+  const ready = rechecked && screenConfirmed && accountReady && screenReady && clicksReady && permissionsReady;
 
   const rows: Array<{ id: string; label: string; ok: boolean; optional?: boolean; fix: StepId; detail?: string }> = [
     { id: "signedIn", label: t("onboarding.done.rows.signedIn"), ok: signedIn, fix: "signin", detail: auth?.user?.email },
     ...(isMacOS
       ? [
-          { id: "screen", label: t("onboarding.done.rows.screen"), ok: screenReady, fix: "screen" as StepId },
-          { id: "clicks", label: t("onboarding.done.rows.clicks"), ok: clicksReady, fix: "accessibility" as StepId },
+          { id: "screen", label: t("onboarding.done.rows.screen"), ok: screenReady, fix: "permissions" as StepId },
+          { id: "clicks", label: t("onboarding.done.rows.clicks"), ok: clicksReady, fix: "permissions" as StepId },
         ]
       : []),
     // Linux: no camera or mic grants exist, so no rows that could only
@@ -1699,8 +1332,8 @@ function DoneStep({
           },
         ]),
   ];
-  // No account in the local edition: drop the "Signed in" row.
-  if (LOCAL_EDITION) rows.shift();
+  // No account in the local edition, or none wanted: drop the "Signed in" row.
+  if (accountReady && !signedIn) rows.shift();
 
   // Missing rows decide the heading straight away; the re-check can only
   // turn "ready" into "almost there", never the other way round.
@@ -1750,11 +1383,13 @@ function DoneStep({
         </span>
         <p>
           {!blocked
-            ? t(
-                LOCAL_EDITION
-                  ? "onboarding.done.readyLocal"
-                  : "onboarding.done.ready",
-              )
+            ? showKey
+              ? rich.rich("readyShow", { key: () => <KeyName>{showKey}</KeyName> })
+              : t(
+                  LOCAL_EDITION
+                    ? "onboarding.done.readyLocal"
+                    : "onboarding.done.ready",
+                )
             : missingRow
               ? t("onboarding.done.missing")
               : isMacOS
@@ -1862,10 +1497,7 @@ function WelcomeVisual() {
           <path d="M5 3l14 7-6 2-2 6z" fill="#0a0d16" stroke="#fff" strokeWidth="1.5" strokeLinejoin="round" />
         </svg>
         <span className="onb-click absolute left-[112px] top-[72px] h-5 w-5 rounded-full border-2 border-flash-500" />
-        <div className="absolute -bottom-4 -left-5 h-[62px] w-[62px] overflow-hidden rounded-[18px] border-[3px] border-white bg-[linear-gradient(160deg,#ffd7c8,#ff8a66)] shadow-soft">
-          <div className="absolute left-1/2 top-[13px] h-[18px] w-[18px] -translate-x-1/2 rounded-full bg-[#fff3ec]" />
-          <div className="absolute -bottom-3 left-1/2 h-[30px] w-[42px] -translate-x-1/2 rounded-full bg-[#fff3ec]" />
-        </div>
+        <TipMascot pose="hi" size={132} className="!absolute -bottom-5 -left-[92px]" />
         <div className="absolute -top-3 left-1/2 inline-flex -translate-x-1/2 items-center gap-1.5 rounded-full bg-ink-950 px-2.5 py-1 text-[11px] font-semibold text-white shadow-soft">
           <span className="h-1.5 w-1.5 animate-record-pulse rounded-full bg-flash-500" />
           0:42
@@ -1908,88 +1540,6 @@ function SignInVisual({ waiting }: { waiting: boolean }) {
           <div className="h-5 w-full rounded-md bg-flash-500/90" />
         </div>
       </div>
-    </div>
-  );
-}
-
-const SETTINGS_SIDEBAR = ["general", "appearance", "privacy", "desktopDock", "displays"] as const;
-
-function SettingsVisual({ pane, on }: { pane: string; on: boolean }) {
-  const t = useDesktopT();
-  return (
-    <div className="absolute inset-0 flex items-end justify-center pt-5">
-      <div className="flex h-[188px] w-[440px] overflow-hidden rounded-t-xl border border-b-0 border-subtle bg-surface shadow-pop">
-        <div className="w-[140px] shrink-0 border-r border-subtle bg-row/70 p-2.5">
-          <div className="mb-3 flex gap-1">
-            <span className="h-2 w-2 rounded-full bg-[#ff5f57]" />
-            <span className="h-2 w-2 rounded-full bg-[#febc2e]" />
-            <span className="h-2 w-2 rounded-full bg-[#28c840]" />
-          </div>
-          {SETTINGS_SIDEBAR.map((item) => (
-            <div
-              key={item}
-              className={`mb-1 truncate rounded px-1.5 py-1 text-[11px] ${item === "privacy" ? "bg-[#0a84ff] font-medium text-white" : "text-ink-secondary"}`}
-            >
-              {t(`onboarding.visuals.settings.${item}`)}
-            </div>
-          ))}
-        </div>
-        <div className="min-w-0 flex-1 p-3.5">
-          <p className="text-[11px] text-ink-muted">‹ {t("onboarding.visuals.settings.privacy")}</p>
-          <p className="mt-0.5 truncate text-[13px] font-semibold text-ink-text">{pane}</p>
-          <div className="mt-3 divide-y divide-subtle rounded-lg border border-subtle">
-            <div className="relative flex items-center gap-2 px-2.5 py-2">
-              <span className="flex h-6 w-6 items-center justify-center rounded-md bg-surface shadow-[0_0_0_1px_#e6e2da]">
-                <ClipyMark size={18} />
-              </span>
-              <span className="flex-1 text-[12px] font-medium text-ink-text">{APP_NAME}</span>
-              <span className={`relative h-[18px] w-[32px] rounded-full ${on ? "bg-[#0a84ff]" : "onb-switch bg-stone-300"}`}>
-                <span className={`absolute top-[2px] h-[14px] w-[14px] rounded-full bg-white shadow ${on ? "left-[16px]" : "onb-knob left-[2px]"}`} />
-              </span>
-              {!on && (
-                <svg className="onb-pointer absolute right-1 top-5" width="16" height="16" viewBox="0 0 24 24" aria-hidden>
-                  <path d="M5 3l14 7-6 2-2 6z" fill="#0a0d16" stroke="#fff" strokeWidth="1.5" strokeLinejoin="round" />
-                </svg>
-              )}
-            </div>
-            {[0.55, 0.4].map((w) => (
-              <div key={w} className="flex items-center gap-2 px-2.5 py-2 opacity-50">
-                <span className="h-6 w-6 rounded-md bg-row-hover" />
-                <span className="h-2 rounded bg-row-hover" style={{ width: `${w * 100}%` }} />
-                <span className="ml-auto h-[18px] w-[32px] rounded-full bg-stone-300" />
-              </div>
-            ))}
-          </div>
-        </div>
-      </div>
-    </div>
-  );
-}
-
-// A dictated line with a misheard name fixed by hand, and the suggestion
-// Clipy then offers. Inline and compact: the setup window is a fixed 540px
-// tall, and the step's switch has to stay above the footer.
-function DictationExample() {
-  const t = useDesktopT();
-  return (
-    <div className="mt-3 flex items-center gap-3 rounded-xl border border-subtle bg-canvas px-3 py-2 text-[12px] leading-snug">
-      <span className="min-w-0 flex-1 text-ink-text">
-        {t("onboarding.visuals.dictation.before")}{" "}
-        <span className="text-ink-secondary line-through decoration-flash-500 decoration-2">
-          {t("onboarding.visuals.dictation.heard")}
-        </span>{" "}
-        <span className="rounded bg-flash-500/15 px-1 font-semibold text-flash-600">
-          {t("onboarding.visuals.dictation.fixed")}
-        </span>
-        {t("onboarding.visuals.dictation.after")}
-      </span>
-      <span aria-hidden="true" className="text-ink-secondary">
-        →
-      </span>
-      <span className="onb-pop flex shrink-0 items-center gap-1.5 rounded-lg border border-subtle bg-surface px-2 py-1 text-ink-text shadow-sm">
-        <ClipyMark size={14} />
-        {t("onboarding.visuals.dictation.suggestion")}
-      </span>
     </div>
   );
 }
@@ -2168,14 +1718,6 @@ function PopoverMock({ className }: { className: string }) {
 }
 
 // ─── Glyphs ──────────────────────────────────────────────────────────────────
-
-function CheckIcon({ size = 14 }: { size?: number }) {
-  return (
-    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-      <path d="m3 8.5 3 3 7-7" />
-    </svg>
-  );
-}
 
 function GoogleIcon({ size = 16 }: { size?: number }) {
   return (

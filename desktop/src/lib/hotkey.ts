@@ -108,6 +108,11 @@ export function hotkeyFromEvent(event: ShortcutEvent): string | null {
   return parts.join("+");
 }
 
+/** Whether a stored key is a combination ("Ctrl+KeyD"), not one key ("fn"). */
+export function isCombination(key: string): key is `${string}+${string}` {
+  return key.includes("+");
+}
+
 /** What a key press does while a shortcut field is listening. */
 export type ShortcutCaptureAction =
   /** The input method owns the key; leave it alone. */
@@ -120,6 +125,8 @@ export type ShortcutCaptureAction =
   | { kind: "clear" }
   /** A modified key becomes the new shortcut. */
   | { kind: "set"; hotkey: string }
+  /** A key on its own, which would fire while typing: say what to add. */
+  | { kind: "alone" }
   /** Anything else is swallowed and ignored. */
   | { kind: "ignore" };
 
@@ -132,5 +139,6 @@ export function shortcutCaptureAction(event: ShortcutEvent, { canClear }: { canC
   if (event.key === "Escape") return { kind: "cancel" };
   if (canClear && (event.key === "Backspace" || event.key === "Delete")) return { kind: "clear" };
   const hotkey = hotkeyFromEvent(event);
-  return hotkey ? { kind: "set", hotkey } : { kind: "ignore" };
+  if (hotkey) return { kind: "set", hotkey };
+  return ["Meta", "Control", "Alt", "Shift", "Fn", "CapsLock", "Backspace", "Delete"].includes(event.key) ? { kind: "ignore" } : { kind: "alone" };
 }

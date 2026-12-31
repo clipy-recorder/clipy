@@ -136,28 +136,9 @@ jobs:
           toolchain: stable
           targets: x86_64-pc-windows-msvc
 
-      # The FFmpeg 7.1 shared build desktop/README.md asks for (Gyan), checked
-      # against a pinned SHA-256, with FFMPEG_DIR set as the README says.
-      - name: Download FFmpeg shared build
-        working-directory: ${{ github.workspace }}
-        env:
-          FFMPEG_WIN_URL: "https://github.com/GyanD/codexffmpeg/releases/download/7.1/ffmpeg-7.1-full_build-shared.7z"
-          FFMPEG_WIN_SHA256: "01915dfe8591248be20d3d83453c91c1f71cfd10c07460e6fa2d2e667f513606"
-          FFMPEG_ARCHIVE_NAME: "ffmpeg-7.1-full_build-shared"
-        run: |
-          $dst = "$env:RUNNER_TEMP\ffmpeg.7z"
-          Invoke-WebRequest -Uri $env:FFMPEG_WIN_URL -OutFile $dst
-          $actualHash = (Get-FileHash -Path $dst -Algorithm SHA256).Hash.ToLowerInvariant()
-          if ($actualHash -ne $env:FFMPEG_WIN_SHA256) {
-            throw "FFmpeg archive checksum mismatch: $actualHash"
-          }
-          7z x $dst -o"$env:RUNNER_TEMP\ffmpeg-extracted" -y | Out-Null
-          $stable = "$env:RUNNER_TEMP\ffmpeg"
-          Move-Item -Path (Join-Path $env:RUNNER_TEMP "ffmpeg-extracted\$env:FFMPEG_ARCHIVE_NAME") -Destination $stable
-          "FFMPEG_DIR=$stable" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-
       # The steps in desktop/README.md, "Build it". `pnpm tauri:build`
-      # generates the icons itself, as it does for a person.
+      # generates the icons and, with no FFMPEG_DIR set, downloads the pinned
+      # FFmpeg shared build itself, as it does for a person.
       - run: pnpm install --frozen-lockfile
       - run: pnpm tauri:build
 

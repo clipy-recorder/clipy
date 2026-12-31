@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useId, useState, type FormEvent } from "react";
 import { useTranslations } from "use-intl";
 import {
   acceptTranscriptionSuggestion,
@@ -21,7 +21,7 @@ import { isMacOS } from "../../lib/platform";
  *  the listening limit, screen names and Learn from my edits are Mac-only;
  *  Windows and Linux get the model-only dictionary. */
 const macDictionary = isMacOS;
-import { SettingRow, Switch } from "./ui";
+import { InfoTip, SettingRow, Switch } from "./ui";
 
 const FIELD =
   "w-full rounded-xl bg-row px-3 py-2 text-[14px] text-ink-text placeholder:text-ink-muted focus:outline-none focus:ring-2 focus:ring-flash-500/50";
@@ -58,6 +58,7 @@ function unusableIn(entry: DictionaryEntryDto, unusable: string[]): string[] {
  */
 export function TranscriptionDictionary() {
   const t = useTranslations("desktop.settings.transcription.dictionary");
+  const id = useId();
   const [dictionary, setDictionary] = useState<TranscriptionDictionaryDto | null>(null);
   const [open, setOpen] = useState(false);
   const [word, setWord] = useState("");
@@ -230,6 +231,7 @@ export function TranscriptionDictionary() {
     <SettingRow
       title={t("title")}
       subtitle={entries.length === 0 ? t("empty") : t("count", { count: entries.length })}
+      more={[macDictionary ? t("more") : t("moreWindows"), t("moreAccount")]}
       trailing={
         <button type="button" onClick={() => setOpen((value) => !value)} className={LINK} aria-expanded={open}>
           {open ? t("hide") : t("edit")}
@@ -239,7 +241,6 @@ export function TranscriptionDictionary() {
       {!open && suggestionList}
       {open && (
         <div className="space-y-3">
-          <p className="text-[12px] leading-snug text-ink-secondary">{macDictionary ? t("intro") : t("introWindows")}</p>
           {model && (
             <p className="text-[12px] leading-snug text-ink-secondary" data-testid="dictionary-model-hint">
               {model.hearsDictionary
@@ -317,7 +318,10 @@ export function TranscriptionDictionary() {
           {full && <p className="text-[12px] leading-snug text-ink-secondary">{t("full", { max: maxEntries })}</p>}
           {macDictionary && <div className="flex items-start gap-3 rounded-xl bg-row px-3 py-2">
             <div className="min-w-0 flex-1">
-              <div className="text-[14px] font-medium text-ink-text">{t("screenNames.title")}</div>
+              <div className="flex items-center gap-1">
+                <div id={`${id}-screen-names`} className="text-[14px] font-medium text-ink-text">{t("screenNames.title")}</div>
+                <InfoTip text={t("screenNames.more")} labelledBy={`${id}-screen-names`} />
+              </div>
               <div className="text-[12px] leading-snug text-ink-secondary">{t("screenNames.hint")}</div>
             </div>
             <Switch
@@ -335,7 +339,10 @@ export function TranscriptionDictionary() {
           Windows has no reader yet. */}
       {macDictionary && <div className={`flex items-start gap-3 rounded-xl bg-row px-3 py-2 ${open || suggestions.length > 0 ? "mt-3" : ""}`}>
         <div className="min-w-0 flex-1">
-          <div className="text-[14px] font-medium text-ink-text">{t("learnTitle")}</div>
+          <div className="flex items-center gap-1">
+            <div id={`${id}-learn`} className="text-[14px] font-medium text-ink-text">{t("learnTitle")}</div>
+            <InfoTip text={[t("learnMore"), t("learnPrivacy")]} labelledBy={`${id}-learn`} />
+          </div>
           <div className="text-[12px] leading-snug text-ink-secondary">{t("learnHint")}</div>
         </div>
         <Switch checked={learnFromEdits} onChange={setLearning} disabled={saving} label={t("learnTitle")} />

@@ -68,6 +68,7 @@ test("comment text carries the marker and the LinkedIn link, with no em dashes",
     assert.match(body, /\[Add the certificate to LinkedIn\]\(https:\/\/www\.linkedin\.com\/profile\/add\?/);
     assert.match(body, /\[View your certificate\]\(https:\/\/clipy\.online\/contributors\/ana\)/);
     assert.ok(!body.includes("—"));
+    assert.match(body, /free year of Clipy Pro/);
   }
 });
 

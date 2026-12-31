@@ -384,6 +384,24 @@ mod content_warmup {
     }
 }
 
+/// The picked window closed between the picker and the start. The same words
+/// as on Windows and Linux; this used to show "window 42 not found in
+/// ShareableContent".
+fn window_gone() -> anyhow::Error {
+    anyhow::Error::new(super::failure::CaptureFailure::new(
+        "source_gone",
+        "That window has closed or can no longer be recorded. Pick it again, then retry.",
+    ))
+}
+
+/// The same for a display that was unplugged.
+fn display_gone() -> anyhow::Error {
+    anyhow::Error::new(super::failure::CaptureFailure::new(
+        "source_gone",
+        "That display is no longer connected. Pick a screen, then retry.",
+    ))
+}
+
 fn switch_stream_display(stream: &cidre::sc::Stream, id: u32) -> Result<DisplayBounds> {
     tauri::async_runtime::block_on(async {
         let content = cidre::sc::ShareableContent::current()
@@ -724,7 +742,7 @@ impl ScreenCapturer {
                 let window = windows
                     .iter()
                     .find(|w| w.id() == *id)
-                    .ok_or_else(|| anyhow!("window {id} not found in ShareableContent"))?;
+                    .ok_or_else(window_gone)?;
                 if !window.is_on_screen() {
                     return Err(anyhow!(
                         "window {id} is not visible; restore it and try again"
@@ -813,7 +831,7 @@ impl ScreenCapturer {
                     .displays()
                     .iter()
                     .find(|d| d.display_id().0 == *id)
-                    .ok_or_else(|| anyhow!("display {id} not found in ShareableContent"))?
+                    .ok_or_else(display_gone)?
                     .retained();
                 let (width, height) = display_physical_size(&display);
                 let empty_windows = cidre::ns::Array::<cidre::sc::Window>::new();
@@ -852,7 +870,7 @@ impl ScreenCapturer {
                     .displays()
                     .iter()
                     .find(|d| d.display_id().0 == *display_id)
-                    .ok_or_else(|| anyhow!("display {display_id} not found in ShareableContent"))?
+                    .ok_or_else(display_gone)?
                     .retained();
                 let (display_width, display_height) = display_logical_size(&display);
                 let display_frame = display.frame();

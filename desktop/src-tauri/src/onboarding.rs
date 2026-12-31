@@ -80,6 +80,8 @@ pub async fn show_onboarding_window(app: AppHandle) -> Result<(), String> {
     let handle = app.clone();
     window.on_window_event(move |event| {
         if let WindowEvent::CloseRequested { .. } = event {
+            crate::permission_guide::setup_closed(&handle);
+            crate::talk_practice::setup_closed();
             // Closed on purpose: a later relaunch does not bring it back.
             if let Err(err) = clear_flag(&handle, RESUME_KEY) {
                 tracing::warn!("could not clear setup resume: {err}");
@@ -143,27 +145,16 @@ pub async fn offer_onboarding_window(app: AppHandle) -> Result<bool, String> {
 /// Screen Recording change, and come back to setup afterwards.
 #[tauri::command]
 pub async fn relaunch_into_setup(app: AppHandle) -> Result<(), String> {
-    // Same gate as restart-to-update: a restart here must never cut off a
-    // recording or an upload (desktop HARD RULE).
-    let rec = app.state::<crate::recording::RecordingController>();
-    let start_gate = rec.start_restart_gate().lock().await;
-    if !matches!(rec.dto().phase, crate::types::RecordingPhase::Idle) {
-        return Err("A recording is in progress. Stop it before restarting.".into());
-    }
-    if rec.upload_in_flight() {
-        return Err("An upload is still finishing. Try again in a moment.".into());
-    }
-    // Showing setup already set this; set it again in case that save failed.
-    // The restart is what applies the grant, so a failure here never blocks it.
-    if let Err(err) = set_flag(&app, RESUME_KEY) {
-        tracing::warn!("could not record setup resume: {err}");
-    }
-    crate::commands::relaunch_app(app.clone());
-    // `request_restart` only queues the exit. Keep the gate held until the
-    // process is gone, as restart-to-update does, so a recording cannot
-    // start in between and be cut off by the restart.
-    std::mem::forget(start_gate);
-    Ok(())
+    let resume = app.clone();
+    crate::commands::restart_when_idle(&app, move || {
+        // Showing setup already set this; set it again in case that save
+        // failed. The restart is what applies the grant, so a failure here
+        // never blocks it.
+        if let Err(err) = set_flag(&resume, RESUME_KEY) {
+            tracing::warn!("could not record setup resume: {err}");
+        }
+    })
+    .await
 }
 
 /// The last step's button: remember that setup is done (so launch stops
@@ -180,6 +171,8 @@ pub async fn relaunch_into_setup(app: AppHandle) -> Result<(), String> {
 pub async fn finish_onboarding(app: AppHandle) -> Result<(), String> {
     mark_completed(&app).map_err(|e| format!("Clipy couldn't save that setup is done: {e}"))?;
     let _ = app.emit("onboarding-complete", ());
+    // In-app tips: the talk key, a moment after the window goes.
+    crate::talk::tip_triggers::setup_finished(&app);
     match app.get_webview_window(LABEL) {
         Some(window) => {
             FINISHING.store(true, std::sync::atomic::Ordering::SeqCst);
@@ -248,7 +241,7 @@ fn flag<R: Runtime>(app: &AppHandle<R>, key: &str) -> bool {
 /// Dev builds share settings.json with the release app on the same Mac (same
 /// identifier) but skip the launch gate, so they neither write nor read its
 /// flags: dev and release must not change each other's setup behavior.
-const PERSIST_FLAGS: bool = !cfg!(debug_assertions);
+pub(crate) const PERSIST_FLAGS: bool = !cfg!(debug_assertions);
 
 fn set_flag(app: &AppHandle, key: &str) -> Result<(), String> {
     if !PERSIST_FLAGS {
@@ -364,6 +357,12 @@ pub enum LaunchSurface {
 
 /// Called once from `setup()`. Says what to put on screen.
 #[cfg_attr(debug_assertions, allow(dead_code))]
+/// Whether setup was finished on this computer.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) fn completed(app: &AppHandle) -> bool {
+    flag(app, COMPLETED_KEY)
+}
+
 pub fn on_launch(app: &AppHandle) -> LaunchSurface {
     let resume = flag(app, RESUME_KEY);
     if resume {
@@ -379,6 +378,9 @@ pub fn on_launch(app: &AppHandle) -> LaunchSurface {
             if let Err(err) = clear_flag(app, DISMISSED_KEY) {
                 tracing::warn!("could not clear dismissed setup: {err}");
             }
+            // An install that finished setup on an earlier version never
+            // saw the talk intro; it is offered once, a little after launch.
+            crate::talk::tip_triggers::launched_after_setup(app);
             LaunchSurface::Usual
         }
         LaunchSetup::Show => {

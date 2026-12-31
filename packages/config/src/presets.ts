@@ -5,10 +5,35 @@ import { isHttpUrl, type ModelPreset } from "./schema.js";
 /** Default model per preset. Ollama, LM Studio and custom have none: the user picks what they run. */
 export const DEFAULT_MODELS: Partial<Record<ModelPreset, string>> = {
   openrouter: DEFAULT_OPENROUTER_MODEL, // google/gemini-3.1-flash-lite, as the hosted planner uses
-  openai: "gpt-4.1-mini",
+  openai: "gpt-6-luna",
   gemini: "gemini-2.5-flash",
   groq: "llama-3.3-70b-versatile",
 };
+
+/**
+ * OpenAI models that OpenAI shuts down (14 January 2027 for the GPT-4o and
+ * GPT-4.1 families, earlier for gpt-4o-2024-05-13), with their dated
+ * snapshots. A config saved with one keeps working: on OpenAI's own endpoint
+ * it is sent as the preset's default, OpenAI's named replacement. Same list as
+ * `RETIRED_OPENAI_MODELS` in the desktop's clipy-local-moments crate.
+ */
+export const RETIRED_OPENAI_MODELS: ReadonlySet<string> = new Set([
+  "gpt-4o",
+  "gpt-4o-2024-05-13",
+  "gpt-4o-2024-08-06",
+  "gpt-4o-2024-11-20",
+  "gpt-4o-mini",
+  "gpt-4o-mini-2024-07-18",
+  "gpt-4.1",
+  "gpt-4.1-2025-04-14",
+  "gpt-4.1-mini",
+  "gpt-4.1-mini-2025-04-14",
+]);
+
+/** The model to send for a saved OpenAI model name: a retired one becomes the default, anything else is kept. */
+export function currentOpenAIModel(model: string): string {
+  return RETIRED_OPENAI_MODELS.has(model.trim().toLowerCase()) ? (DEFAULT_MODELS.openai as string) : model;
+}
 
 /** Presets that run on the user's machine and need no key. */
 const LOCAL_PRESETS: ReadonlySet<ModelPreset> = new Set(["ollama", "lmstudio"]);
@@ -60,7 +85,11 @@ export function presetProvider(preset: ModelPreset, apiKey?: string, model?: str
     );
   }
 
-  const provider: ModelProvider = { baseUrl: url, model: chosenModel };
+  // A retired OpenAI model saved in a config would fail once OpenAI shuts it
+  // down. Only on OpenAI's own endpoint: a base URL that replaces it (a proxy,
+  // Azure) may still serve that name.
+  const onOpenAI = preset === "openai" && url.replace(/\/+$/, "") === PROVIDER_BASE_URLS.openai;
+  const provider: ModelProvider = { baseUrl: url, model: onOpenAI ? currentOpenAIModel(chosenModel) : chosenModel };
   if (key) provider.apiKey = key;
   if (preset === "openrouter") provider.headers = { "HTTP-Referer": "https://clipy.online", "X-Title": "Clipy" };
   return provider;

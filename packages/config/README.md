@@ -16,7 +16,7 @@ const path = configPath();
 
 // Save provider and transcription settings to disk
 saveConfig({
-  model: { preset: "openai", apiKey: "sk-...", model: "gpt-4.1-mini" },
+  model: { preset: "openai", apiKey: "sk-...", model: "gpt-6-luna" },
   transcription: { kind: "local", model: "english-fast" },
 });
 

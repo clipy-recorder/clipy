@@ -88,7 +88,7 @@ describe("platform words", () => {
       expect(text).not.toMatch(/\bMac\b|macOS|\bPC\b|Finder|Explorer|System Settings|⌘/);
     }
     // The Windows lines Linux shares name the device instead of saying "PC".
-    expect(en.settings.transcription.introWindows).toContain("{device}");
+    expect(en.settings.transcription.moreWindows).toContain("{device}");
     expect(en.modelNotice.downloadingBodyWindows).toContain("{device}");
     expect(en.modelNotice.finishedWindows).toContain("{device}");
     expect(en.local.preferences.transcription.windowsSubtitle).toContain("{device}");
@@ -124,7 +124,7 @@ describe("hotkey labels per platform", () => {
 });
 
 describe("setup steps per platform", () => {
-  const macOnly = ["screen", "accessibility", "transcription"];
+  const macOnly = ["permissions", "transcription"];
 
   it("skips the macOS permission steps on Linux and explains the session instead", () => {
     for (const local of [true, false]) {
@@ -139,9 +139,18 @@ describe("setup steps per platform", () => {
   });
 
   it("keeps the Mac and Windows steps", () => {
-    expect(onboardingSteps("macos", true)).toEqual(["welcome", "screen", "accessibility", "media", "recordings", "find", "done"]);
+    expect(onboardingSteps("macos", true)).toEqual(["welcome", "permissions", "media", "recordings", "find", "done"]);
     expect(onboardingSteps("windows", true)).toEqual(["welcome", "media", "recordings", "find", "done"]);
-    expect(onboardingSteps("windows", false)).toEqual(["welcome", "signin", "media", "recordings", "dictation", "find", "done"]);
+    expect(onboardingSteps("windows", false)).toEqual(["welcome", "signin", "media", "recordings", "show", "dictation", "find", "done"]);
+  });
+
+  it("introduces Show on every platform of the official app, before Dictation", () => {
+    for (const platform of ["macos", "windows", "linux"] as const) {
+      const steps = onboardingSteps(platform, false);
+      expect(steps, platform).toContain("show");
+      if (steps.includes("dictation")) expect(steps.indexOf("dictation")).toBe(steps.indexOf("show") + 1);
+      expect(onboardingSteps(platform, true)).not.toContain("show");
+    }
   });
 
   it("asks where recordings are saved on every platform, after the device steps", () => {

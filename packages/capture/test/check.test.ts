@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { checkCapture, hasDevice, hasFilter } from "../src/check.js";
-import { looksLikeMacPermissionError, parseProbeJson } from "../src/capture.js";
+import { looksLikeAudioInputError, looksLikeMacPermissionError, parseProbeJson } from "../src/capture.js";
 import { createRunner, type Runner } from "../src/proc.js";
 import { listAvfoundation } from "../src/sources.js";
 import { FAKE_FFMPEG, FAKE_FFPROBE } from "./fakeTools.js";
@@ -184,6 +184,15 @@ describe("capture helpers", () => {
     ).toBe(true);
     expect(looksLikeMacPermissionError("[AVFoundation indev @ 0x1] Video device not found\nError opening input file 7:none.")).toBe(false);
     expect(looksLikeMacPermissionError("Conversion failed!")).toBe(false);
+  });
+
+  it("recognizes an audio input ffmpeg could not open", () => {
+    const mic = { audio: { backend: "pulse", device: "default" } } as const;
+    const ffmpeg7 = "[in#1 @ 0x1] Error opening input: No such process\nError opening input file default.\nError opening input files: No such process";
+    expect(looksLikeAudioInputError(ffmpeg7, mic)).toBe(true);
+    expect(looksLikeAudioInputError("default: Connection refused", mic)).toBe(true);
+    expect(looksLikeAudioInputError(ffmpeg7, {})).toBe(false);
+    expect(looksLikeAudioInputError("[in#0 @ 0x1] Error opening input: Input/output error\nError opening input file :99.", mic)).toBe(false);
   });
 
   it.each(["-0.5", "", " ", null, "1e308"])("ignores an invalid duration from ffprobe (%s)", (duration) => {

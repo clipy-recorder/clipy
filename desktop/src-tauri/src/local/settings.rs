@@ -130,45 +130,26 @@ pub fn save_local_settings(
     Ok(to_dto(&next, &next_keys))
 }
 
-/// Whether the official app offers Clipy transcription here.
-
-/// `settings.json` key, Mac: whether this install started on Clipy cloud.
-/// Written once, the first time the choice is read: true while setup has not
-/// been finished (a new install), false for an install that finished setup
-/// before the cloud-first rule.
-
-/// Windows and Linux: a speech model the user picked. Their built-in choice
-/// ("Clipy (online)") is stored by default and is no choice against Clipy
-/// cloud.
-
 /// What the unset "Transcribe with" choice depends on.
 #[allow(dead_code)]
 #[derive(Clone, Copy)]
 struct CloudDefault {
-    /// This install starts on Clipy cloud (every PC, a new Mac).
-    starts_on_cloud: bool,
     signed_in: bool,
     /// The user picked an engine on the computer themselves.
     picked_by_user: bool,
-    /// A downloaded model is installed and in use (the automatic download's
-    /// included).
-    model_in_use: bool,
-    /// Stay on Clipy cloud once the model is in, with the model as the
-    /// fallback (a low-end PC).
-    keeps_cloud: bool,
+    /// The model on the computer is ready to take over: downloaded, warmed
+    /// up and fast enough, on a computer that does not stay on the cloud
+    /// (`model_readiness::model_takes_over`).
+    model_takes_over: bool,
 }
 
-/// The unset "Transcribe with" choice: Clipy cloud while starting out and
-/// signed in, until the downloaded model is in use, unless the user picked
+/// The unset "Transcribe with" choice: Clipy cloud while signed in, until
+/// the model on the computer is ready to take over, unless the user picked
 /// an engine themselves.
 #[allow(dead_code)]
 fn clipy_by_default(d: CloudDefault) -> bool {
-    d.starts_on_cloud && d.signed_in && !d.picked_by_user && (!d.model_in_use || d.keeps_cloud)
+    d.signed_in && !d.picked_by_user && !d.model_takes_over
 }
-
-/// Why "Transcribe with" recommends Clipy cloud here, for Settings: on a PC
-/// it is the default, and a low-end one gets its memory and processor count
-/// named.
 
 #[tauri::command]
 pub fn local_model_status() -> Vec<LocalModelStatusDto> {
@@ -556,42 +537,37 @@ mod downloads {
 mod tests {
     use super::{clipy_by_default, CloudDefault};
 
-    /// Someone starting out, signed in, before the model downloaded.
     const STARTING: CloudDefault = CloudDefault {
-        starts_on_cloud: true,
         signed_in: true,
         picked_by_user: false,
-        model_in_use: false,
-        keeps_cloud: false,
+        model_takes_over: false,
     };
 
     #[test]
-    fn someone_starting_out_uses_clipy_cloud_until_the_model_is_in() {
+    fn clipy_cloud_transcribes_until_the_model_is_ready() {
+        // No model yet, or one still downloading, warming up, failed to
+        // load, too slow here, or on a low-end PC.
         assert!(clipy_by_default(STARTING));
-        // The automatic download finished: the model takes over.
-        assert!(!clipy_by_default(CloudDefault { model_in_use: true, ..STARTING }));
-        // A low-end PC stays on Clipy cloud, the model as its fallback.
-        assert!(clipy_by_default(CloudDefault {
-            model_in_use: true,
-            keeps_cloud: true,
+        // Downloaded, warmed up and fast enough: the model takes over.
+        assert!(!clipy_by_default(CloudDefault {
+            model_takes_over: true,
             ..STARTING
         }));
     }
 
     #[test]
     fn a_choice_the_user_made_is_kept() {
-        assert!(!clipy_by_default(CloudDefault { picked_by_user: true, ..STARTING }));
         assert!(!clipy_by_default(CloudDefault {
             picked_by_user: true,
-            model_in_use: true,
-            keeps_cloud: true,
             ..STARTING
         }));
     }
 
     #[test]
-    fn signed_out_or_an_older_mac_never_defaults_to_the_cloud() {
-        assert!(!clipy_by_default(CloudDefault { signed_in: false, ..STARTING }));
-        assert!(!clipy_by_default(CloudDefault { starts_on_cloud: false, ..STARTING }));
+    fn signed_out_never_defaults_to_the_cloud() {
+        assert!(!clipy_by_default(CloudDefault {
+            signed_in: false,
+            ..STARTING
+        }));
     }
 }

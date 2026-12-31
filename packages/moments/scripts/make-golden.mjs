@@ -5,10 +5,10 @@
  *
  * Every case is run through the TypeScript `planMoments`:
  * - rules only (no provider), always;
- * - with a stubbed model when the case lists spoken cues: a local
- *   OpenAI-compatible server answers with those cues, and the exact request
- *   body the planner sent is recorded, so the Rust client can be checked
- *   byte for byte.
+ * - with a stubbed model when the case has answers: a local
+ *   OpenAI-compatible server gives them, one per request, and the exact
+ *   request bodies the planner sent are recorded, so the Rust client can be
+ *   checked byte for byte.
  *
  * One case carries a capture timeline. The planner input has no field for it
  * (the hosted endpoint never received one), so that case runs through
@@ -56,9 +56,12 @@ const { buildCursorEvidenceFromTrack, captureRectAt, normalizeClick } = await im
   pathToFileURL(join(pkg, "dist", "generated", "keyMomentsCursorContext.js")).href
 );
 const { fuseMoments } = await import(pathToFileURL(join(pkg, "dist", "generated", "keyMomentsFusion.js")).href);
-const { LOCAL_SPOKEN_MOMENTS_MAX, LOCAL_GESTURE_MOMENTS_MAX, LOCAL_V2_MOMENTS_MAX } = await import(
+const { LOCAL_FUSED_MOMENTS_MAX, LOCAL_GESTURE_MOMENTS_MAX, LOCAL_RULES_CLICKS_MAX, LOCAL_V2_MOMENTS_MAX, localPlannerRetry } = await import(
   pathToFileURL(join(pkg, "dist", "generated", "localMomentPlan.js")).href
 );
+const { buildIndexLines } = await import(pathToFileURL(join(pkg, "dist", "generated", "momentIndex.js")).href);
+// A case with an unusable answer is asked again; do not wait for it.
+localPlannerRetry.delaysMs = [0, 0];
 
 const SELECTION = "bounded sample; full stream retained locally";
 
@@ -155,6 +158,21 @@ function input({ durationMs, transcript = [], interactions = [], clickElements =
   return out;
 }
 
+/**
+ * One answered moment about what is said from `startMs`, the way the model
+ * names it: the line it is in and the words it starts with.
+ */
+function said(transcript, startMs, caption, more = {}) {
+  for (const line of buildIndexLines(transcript, null)) {
+    const part = line.parts.find((p) => p.startMs === startMs);
+    if (!part) continue;
+    const quote = line.text.slice(part.offset).split(" ").slice(0, 6).join(" ");
+    return { line: line.n, quote, type: "state", caption, unclear: false, retracts: [], move_to_line: null, ...more };
+  }
+  throw new Error(`nothing is said at ${startMs} ms`);
+}
+const answer = (...moments) => ({ kind: "other", kind_confidence: 0.5, moments });
+
 const SCREEN = { x: 0, y: 0, width: 1440, height: 900, output_width: 1440, output_height: 900 };
 
 // ---------------------------------------------------------------------------
@@ -183,7 +201,7 @@ const cases = [];
       clickElements: fixture.click_elements,
       capture: { x, y, width, height, output_width, output_height },
     }),
-    cues: fixture.llmMoments,
+    answers: [fixture.modelAnswer],
   });
 }
 
@@ -299,7 +317,7 @@ const cases = [];
     name: "no-capture",
     description: "No capture geometry: moments keep their timing, never coordinates.",
     input: input({ durationMs: 9000, transcript, ...r.done() }),
-    cues: [{ timestamp_ms: 2000, reason: "The speaker asks to press submit." }],
+    answers: [answer(said(transcript, 2000, "Submit button: to be pressed now"))],
   });
 }
 
@@ -334,12 +352,15 @@ const cases = [];
   ];
   cases.push({
     name: "transcript-only",
-    description: "No interactions at all: rules find nothing, spoken cues stand alone.",
+    description: "No interactions at all: rules find nothing, spoken moments stand alone.",
     input: input({ durationMs: 8000, transcript, capture: SCREEN }),
-    cues: [
-      { timestamp_ms: 5000, reason: "  The chart is wrong.  " },
-      { timestamp_ms: 1000, reason: "The report has a typo." },
-      { timestamp_ms: 1000, reason: "Duplicate timestamp, dropped." },
+    answers: [
+      answer(
+        said(transcript, 5000, "  Chart:\n is wrong  "),
+        said(transcript, 1000, "Report has a typo"),
+        said(transcript, 1000, "Report: a second thing said in the same breath"),
+        said(transcript, 1000, "Report has a typo"), // the same moment twice
+      ),
     ],
     fenced: true,
   });
@@ -359,14 +380,14 @@ const cases = [];
     r.at(1300, 100 + i * 30).rest(102_000 + i * 3000, 102_000 + i * 3000 + 2000 + (i % 4) * 200);
   }
   const transcript = [];
-  for (let i = 0; i < 32; i++) transcript.push(...utterance(170_000 + i * 900, 800, `point ${i}`));
-  const cues = [];
-  for (let i = 0; i < 30; i++) cues.push({ timestamp_ms: 170_000 + i * 900, reason: `Spoken point ${i}.` });
+  for (let i = 0; i < 64; i++) transcript.push(...utterance(170_000 + i * 900, 800, `point ${i}`));
+  const moments = [];
+  for (let i = 0; i < 60; i++) moments.push(said(transcript, 170_000 + i * 900, `Spoken point ${i}`, i === 33 ? { type: "retraction" } : {}));
   cases.push({
     name: "caps-exceeded",
-    description: "40 clicks, 40 flares, 20 rests and 30 spoken cues: every cap and the gesture ceiling apply.",
-    input: input({ durationMs: 200_000, transcript, ...r.done(), capture: SCREEN }),
-    cues,
+    description: "40 clicks, 40 flares, 20 rests and 60 spoken moments: every cap and the gesture ceiling apply.",
+    input: input({ durationMs: 230_000, transcript, ...r.done(), capture: SCREEN }),
+    answers: [answer(...moments)],
   });
 }
 
@@ -385,13 +406,15 @@ const cases = [];
   ];
   cases.push({
     name: "speech-fused-click",
-    description: "Spoken cues fused to clicks: best-first assignment, a cue that loses its click, a click nobody mentions.",
+    description: "Spoken moments fused to clicks: best-first assignment, one that loses its click, a click nobody mentions.",
     input: input({ durationMs: 32_000, transcript, ...r.done(), capture: SCREEN }),
-    cues: [
-      { timestamp_ms: 14_000, reason: "Or this one." },
-      { timestamp_ms: 2000, reason: "Click this button." },
-      { timestamp_ms: 11_000, reason: "Then that one." },
-      { timestamp_ms: 13_000, reason: "This one." },
+    answers: [
+      answer(
+        said(transcript, 14_000, "Or this one"),
+        said(transcript, 2000, "Click this button"),
+        said(transcript, 11_000, "Then that one"),
+        said(transcript, 13_000, "This one"),
+      ),
     ],
   });
 }
@@ -418,14 +441,16 @@ const cases = [];
   ];
   cases.push({
     name: "speech-near-gestures",
-    description: "Spoken cues anchored to a flare, a drawing, a rest, a moving cursor (no anchor) and a rest just after the cue.",
+    description: "Spoken moments anchored to a flare, a drawing, a rest, a moving cursor (no anchor) and a rest just after the words.",
     input: input({ durationMs: 33_000, transcript, ...r.done(), capture: SCREEN }),
-    cues: [
-      { timestamp_ms: 3000, reason: "The speaker highlights the line." },
-      { timestamp_ms: 8500, reason: "The speaker draws around the area." },
-      { timestamp_ms: 15_000, reason: "The speaker points at the panel." },
-      { timestamp_ms: 20_000, reason: "The speaker points somewhere." },
-      { timestamp_ms: 26_000, reason: "The speaker points again." },
+    answers: [
+      answer(
+        said(transcript, 3000, "Highlighted line"),
+        said(transcript, 8500, "Circled area"),
+        said(transcript, 15_000, "Panel being pointed at"),
+        said(transcript, 20_000, "Unnamed item over there", { unclear: true }),
+        said(transcript, 26_000, "Unnamed item", { unclear: true }),
+      ),
     ],
   });
 }
@@ -450,7 +475,8 @@ const cases = [];
       ...r.done(),
       capture: { x: 0, y: 0, width: 32, height: 32, output_width: 32, output_height: 32 },
     }),
-    cues: [{ timestamp_ms: 900, reason: `${"\u{1F680}".repeat(10)} rocket` }],
+    // The caption is cut at 160 units, which lands inside an emoji.
+    answers: [answer({ line: 1, quote: "\u00c9\u00c9\u00c9", caption: `r${"\u{1F680}".repeat(90)} rocket` })],
   });
 }
 
@@ -469,25 +495,27 @@ const cases = [];
 
 // 14. Ordinary key presses, with no Control key held.
 {
+  const transcript = utterance(3000, 500, "entering a search query");
   const r = recorder();
   r.key(1000, 0, "key_down").key(1100, 0, "key_up");
   r.key(1300, 1, "key_down").key(1400, 1, "key_up");
   r.key(2600, 2, "key_down").key(2700, 2, "key_up");
   cases.push({
     name: "keyboard-bursts",
-    description: "Ordinary key presses without Control: two key bursts and no flare.",
+    description: "Ordinary key presses without Control: no flare, and typing is not shown to the model.",
     input: input({
       durationMs: 5000,
-      transcript: utterance(3000, 500, "entering a search query"),
+      transcript,
       ...r.done(),
       capture: SCREEN,
     }),
-    cues: [{ timestamp_ms: 3000, reason: "The user enters a search query." }],
+    answers: [answer(said(transcript, 3000, "Search box: a query is entered"))],
   });
 }
 
-// 15. Scroll bursts in the model's cursor context. Scrolls alone do not pick a frame.
+// 15. Scroll bursts among the actions the model reads. Scrolls alone do not pick a frame.
 {
+  const transcript = [{ startMs: 2800, endMs: 3400, text: "This column is clipped." }];
   const interactions = [
     // Deliberately out of order. The 100 ms sample anchors a burst spanning
     // two consecutive 900 ms gaps. Its summed deltas (4, 4) tie.
@@ -508,14 +536,14 @@ const cases = [];
     input: input({
       durationMs: 5000,
       interactions,
-      transcript: [{ startMs: 2800, endMs: 3400, text: "This column is clipped." }],
+      transcript,
       capture: SCREEN,
     }),
-    cues: [{ timestamp_ms: 2800, reason: "The speaker points out the clipped column." }],
+    answers: [answer(said(transcript, 2800, "Column is clipped", { type: "problem" }))],
   });
 }
 
-// 16. Flare coordinates with late post-frame moves (standalone and spoken-cue fused).
+// 16. Flare coordinates with late post-frame moves (standalone and with speech).
 {
   const r = recorder().at(40, 40);
   r.move(0, 40, 40);
@@ -526,7 +554,7 @@ const cases = [];
   r.move(6990, 240, 40); // leaves the 200x200 capture right after the 6880 frame
   r.move(8000, 40, 40);
   r.hold(8500, 11000);
-  r.move(10990, 180, 40); // fused with a spoken cue
+  r.move(10990, 180, 40); // said while it is held
   const transcript = utterance(9000, 1500, "look at this button");
   cases.push({
     name: "flare-late-moves",
@@ -537,7 +565,7 @@ const cases = [];
       ...r.done(),
       capture: { x: 0, y: 0, width: 200, height: 200, output_width: 200, output_height: 200 },
     }),
-    cues: [{ timestamp_ms: 9000, reason: "The speaker highlights this button." }],
+    answers: [answer(said(transcript, 9000, "Highlighted button"))],
   });
 }
 
@@ -564,6 +592,169 @@ const cases = [];
   });
 }
 
+// 18. A recording long enough to be read in parts. The second part's answer is
+// cut off every time, so its halves are asked instead.
+{
+  const durationMs = 1_000_000;
+  const r = recorder().at(200, 200);
+  const transcript = [];
+  for (let i = 0; i < 48; i++) {
+    transcript.push(...utterance(4000 + i * 20_500, 3000, `now part ${i} of the page needs another look.`));
+    if (i % 5 === 0) r.move(4500 + i * 20_500, 100 + i * 20, 300).click(5000 + i * 20_500, `Part ${i}`, "AXButton");
+  }
+  const point = (i, more) => said(transcript, 4000 + i * 20_500, `Part ${i} needs another look`, more);
+  cases.push({
+    name: "long-recording",
+    description: "16 minutes of speech, read in four parts with a few lines of context. The second part's answer is cut off, so it is read in two halves.",
+    input: input({ durationMs, transcript, ...r.done(), capture: SCREEN }),
+    answers: [
+      // Line 14 is only context in the first part: dropped here, kept in the next.
+      answer(point(0), point(6), { ...point(13), quote: "" }),
+      '{"kind":"other","moments":[{"line":14,"quote":"now part',
+      '{"kind":"other","moments":[{"line":14,"quote":"now part',
+      '{"kind":"other","moments":[{"line":14,"quote":"now part',
+      answer(point(13), point(16)),
+      answer(point(20), point(23, { type: "retraction", retracts: [21, 14] })),
+      answer(point(30)),
+      answer(point(40), point(47)),
+    ],
+  });
+}
+
+// 19. Answers as models really write them.
+{
+  const transcript = [
+    ...utterance(1000, 2000, "Please remove the banner."),
+    ...utterance(4000, 3000, "The total says 40 but it should say 45."),
+    ...utterance(8000, 3000, "Move this card over there, next to the chart."),
+    ...utterance(12_000, 2000, "Actually keep the banner."),
+    ...utterance(15_000, 3000, "And the total: rename it, then make it bold."),
+    ...utterance(19_000, 1500, "Scrap both of those."),
+  ];
+  const item = (line, quote, caption, more = {}) => ({ line, quote, caption, ...more });
+  cases.push({
+    name: "answer-shapes",
+    description: "Line numbers as text, a quote from another line, retractions, copied examples, captions in the wrong script, entries without a line or caption.",
+    input: input({ durationMs: 22_000, transcript, capture: SCREEN }),
+    answers: [
+      { moments: [{ line: "?", caption: "No line" }] }, // nothing usable: asked again
+      answer(
+        item("[1]", "REMOVE the banner", "Banner: remove"),
+        item(1, "the total says 40", "Total shows 40, expected 45", { type: "problem" }), // said in line 2
+        item("3", "over there, next", "Card: move next to the chart", { move_to_line: 3 }),
+        item(4, "nothing like this was said", "pivot: Banner stays", { type: "retraction", retracts: ["1", 1, 9] }),
+        item(5, "rename it", "Total: rename"),
+        item(5, "make it bold", "Total: make bold"),
+        item(6, "Scrap both", "Total stays as it is", { type: "retraction", retracts: [5, 4] }),
+        item(99, "", "Line that does not exist"),
+        item(2, "it should say 45", "Pricing tab: the example to copy for fonts and icons."),
+        item(2, "it should say 45", "合計は45のはず"),
+        item(2, "", ""),
+        item(2.5, "it should", "Half a line"),
+        "not an object",
+        item(6, null, `Long caption ${"word ".repeat(60)}`),
+      ),
+    ],
+  });
+}
+
+// 20. Speech in another script, and segments that are only noise.
+{
+  const transcript = [
+    { startMs: 500, endMs: 900, text: " ... " },
+    { startMs: 1000, endMs: 4000, text: "यह बटन काम नहीं करता।" },
+    { startMs: 5000, endMs: 5200, text: "♪" },
+    { startMs: 6000, endMs: 9000, text: ", इसे हटा दो" },
+  ];
+  const r = recorder().at(300, 300).click(2000, "सहेजें", "AXButton");
+  cases.push({
+    name: "other-script",
+    description: "Hindi speech: captions are asked for in Hindi, quotes match by letters and marks, noise-only segments are left out.",
+    input: input({ durationMs: 10_000, transcript, ...r.done(), capture: SCREEN }),
+    answers: [answer({ line: 1, quote: "काम नहीं करता", caption: "बटन काम नहीं करता" }, { line: 2, quote: "हटा दो", caption: "इसे हटाना है" })],
+  });
+}
+
+// 21. Nothing but noise was transcribed: the model has nothing to read.
+cases.push({
+  name: "noise-only",
+  description: "A transcript without a single word: the model is not asked.",
+  input: input({
+    durationMs: 6000,
+    transcript: [{ startMs: 500, endMs: 900, text: "..." }, { startMs: 1000, endMs: 1200, text: " \u2026 " }],
+    ...recorder().at(300, 300).click(2000, "Save", "AXButton").done(),
+    capture: SCREEN,
+  }),
+  answers: [],
+});
+
+// 22. More actions than one line shows, controls named like a recorder's, and a drawing.
+{
+  const transcript = [
+    ...utterance(1000, 2000, "Here is the busy part."),
+    ...utterance(40_000, 1500, "And this one is circled."),
+  ];
+  const r = recorder().at(100, 100);
+  for (let i = 0; i < 16; i++) r.at(60 + i * 80, 100 + (i % 4) * 150).click(3000 + i * 1200, i % 3 === 0 ? null : `Row ${i}`, "AXCell");
+  r.at(720, 450).scroll(23_000, 23_400, 720, 450, -12);
+  r.at(1300, 850).click(26_000, "Pause recording", "AXButton").click(30_000, "Annotation canvas", "AXGroup");
+  r.annotation(39_000, true).at(500, 400);
+  r.events.push({ kind: "down", time_ms: 40_500, x: 500, y: 400, button: 1 });
+  r.glide(40_500, 41_200, 640, 480).events.push({ kind: "up", time_ms: 41_200, x: 640, y: 480, button: 1 });
+  r.annotation(42_000, false);
+  r.at(700, 200).click(44_000, "Stop recording", "AXButton");
+  cases.push({
+    name: "busy-line",
+    description: "16 clicks and a scroll under one sentence, clicks on controls named like a recorder's (ordinary clicks), and a drawing.",
+    input: input({ durationMs: 45_000, transcript, ...r.done(), capture: SCREEN }),
+    answers: [answer(said(transcript, 1000, "Busy part"), said(transcript, 40_000, "Circled item"))],
+  });
+}
+
+// 23. A rest the pointer reaches before, during and long after the words.
+{
+  const r = recorder().at(200, 200);
+  r.glide(500, 1500, 800, 300);
+  r.rest(1500, 16_000);
+  r.glide(16_000, 16_500, 300, 700);
+  r.rest(16_500, 18_000);
+  const transcript = [
+    ...utterance(3000, 1000, "This header is too tall."),
+    ...utterance(12_000, 1000, "And this footer too."),
+    ...utterance(17_000, 1000, "Then this field."),
+  ];
+  cases.push({
+    name: "long-rest",
+    description: "One long pointer rest under two sentences: each frame stays within two seconds of its words.",
+    input: input({ durationMs: 20_000, transcript, ...r.done(), capture: SCREEN }),
+    answers: [answer(said(transcript, 3000, "Header is too tall"), said(transcript, 12_000, "Footer is too tall"), said(transcript, 17_000, "Field below"))],
+  });
+}
+
+// 24. Taking back something from an earlier part: that part is not shown, so it
+// is asked about once more, unless the retraction names the line anyway.
+{
+  const transcript = [];
+  for (let i = 0; i < 40; i++) transcript.push(...utterance(4000 + i * 20_000, 3000, `now part ${i} of the page needs another look.`));
+  const point = (i, caption, more) => said(transcript, 4000 + i * 20_000, caption, more);
+  cases.push({
+    name: "late-retraction",
+    description: "13 minutes of speech in three parts. Two retractions in the last part name no line, so one more request asks which earlier moments they cancel, an earlier retraction included; another names the line itself.",
+    input: input({ durationMs: 810_000, transcript, capture: SCREEN }),
+    answers: [
+      answer(point(2, "Banner: remove"), point(5, "Tab: rename"), point(5, "Tab: move left")),
+      answer(point(20, "Footer: make it smaller")),
+      answer(
+        point(33, "pivot: Banner stays", { type: "retraction" }),
+        point(35, "Table: add a filter"),
+        point(38, "Old name stays", { type: "retraction", retracts: [6] }),
+        point(39, "Banner goes after all", { type: "retraction" }),
+      ),
+      { moments: [{ line: 5, type: "retraction", caption: "banner", retracts: [1, 6, 40] }, { line: 6, caption: "not a retraction", retracts: [2] }, { line: 8, type: "retraction", caption: "banner", retracts: [5] }] },
+    ],
+  });
+}
+
 // ---------------------------------------------------------------------------
 // Running.
 
@@ -585,8 +776,9 @@ function rulesWithTimeline(inp, captureTimeline) {
     strokes: evidence.penStrokes,
     segments: inp.transcript.map((s) => ({ start: s.startMs / 1000, end: s.endMs / 1000, text: s.text })),
     durationMs: inp.durationMs,
-    maxMoments: LOCAL_SPOKEN_MOMENTS_MAX,
+    maxMoments: LOCAL_FUSED_MOMENTS_MAX,
     maxAnnotationMoments: LOCAL_GESTURE_MOMENTS_MAX,
+    maxStandaloneClicks: LOCAL_RULES_CLICKS_MAX,
     normalizeAt: coordsTrusted
       ? (x, y, tMs) => normalizeClick(x, y, frameWidth, frameHeight, captureRectAt(evidence.captureRect, evidence.captureTimeline, tMs))
       : (x, y) => ({ x, y }),
@@ -610,18 +802,17 @@ function rulesWithTimeline(inp, captureTimeline) {
   return { schemaVersion: 2, moments };
 }
 
-async function withFakeProvider(reply, fenced, fn) {
-  const seen = { requests: 0 };
+/** An OpenAI-compatible server that gives `replies` in turn and keeps what it was sent. */
+async function withFakeProvider(replies, fn) {
+  const seen = [];
   const server = createServer(async (req, res) => {
-    let raw = "";
-    for await (const chunk of req) raw += chunk;
-    seen.requests += 1;
-    seen.authorization = req.headers.authorization ?? null;
-    seen.path = req.url;
-    seen.body = raw;
-    const content = fenced ? "```json\n" + JSON.stringify(reply) + "\n```" : JSON.stringify(reply);
+    let body = "";
+    for await (const chunk of req) body += chunk;
+    const content = replies[seen.length];
+    seen.push({ path: req.url, authorization: req.headers.authorization ?? null, body });
+    if (content === undefined) res.statusCode = 400; // asked more often than the case expects
     res.setHeader("Content-Type", "application/json");
-    res.end(JSON.stringify({ choices: [{ message: { content } }] }));
+    res.end(JSON.stringify(content === undefined ? {} : { choices: [{ message: { content } }] }));
   });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   try {
@@ -672,17 +863,14 @@ for (const c of cases) {
     golden.rules = { planner: "rules", moments: v2(rules.plan) };
   }
 
-  if (c.cues) {
-    const reply = { moments: c.cues };
-    const { result, seen } = await withFakeProvider(reply, c.fenced, (baseUrl) =>
+  if (c.answers) {
+    const text = (reply) => (typeof reply === "string" ? reply : JSON.stringify(reply));
+    const replies = c.answers.map((reply) => (c.fenced ? "```json\n" + text(reply) + "\n```" : text(reply)));
+    const { result, seen } = await withFakeProvider(replies, (baseUrl) =>
       planMoments(c.input, { provider: { baseUrl, apiKey: "test-key", model: "test/model" } }),
     );
-    golden.model = {
-      reply: c.fenced ? "```json\n" + JSON.stringify(reply) + "\n```" : JSON.stringify(reply),
-      planner: result.planner,
-      moments: v2(result.plan),
-      request: { requests: seen.requests, path: seen.path, authorization: seen.authorization, body: seen.body ?? null },
-    };
+    if (seen.length !== replies.length) throw new Error(`${c.name}: ${seen.length} requests for ${replies.length} answers`);
+    golden.model = { replies, planner: result.planner, moments: v2(result.plan), requests: seen };
   }
 
   writeFileSync(join(OUT, `${c.name}.json`), `${JSON.stringify(golden, null, 2)}\n`);

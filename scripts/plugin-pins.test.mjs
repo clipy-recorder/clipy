@@ -5,6 +5,10 @@
  * unpinned npx packages, and a skill pinned to an older CLI than the Record
  * button would behave differently in the same session.
  *
+ * The record and watch plugins, which are submitted to that directory, run no
+ * package at all: it refuses a plugin that runs a little-known package, pinned
+ * or not. They use the `clipy` command the user installed.
+ *
  * When a new @clipy/cli is released, bump every pin in plugins/ together.
  */
 import assert from "node:assert/strict";
@@ -44,6 +48,16 @@ for (const file of files) {
 }
 
 assert.deepEqual(problems, [], problems.join("\n"));
+
+const installs = [];
+for (const file of files.filter((f) => /^plugins\/(record|watch)\//.test(relative(root, f).replaceAll("\\", "/")))) {
+  const rel = relative(root, file);
+  // The README may tell a person how to install the CLI. The skill may not run it.
+  const banned = file.endsWith("SKILL.md") ? /\b(npx|npm exec|bunx|uvx|(?:pnpm|yarn) dlx|npm (?:i|install)|pipx? install|pipx run|brew install|winget install|apt(?:-get)? install)\b/ : /\b(npx|npm exec|bunx|uvx|(?:pnpm|yarn) dlx|pipx run)\b/;
+  const hit = banned.exec(readFileSync(file, "utf8"));
+  if (hit) installs.push(`${rel}: "${hit[0]}" makes the Claude plugin directory refuse this plugin`);
+}
+assert.deepEqual(installs, [], installs.join("\n"));
 const cli = [...(versions.get("@clipy/cli") ?? [])];
 const distinct = new Set(cli.map((v) => v.split(" ")[0]));
 assert.ok(cli.length > 0, "expected the plugins to run @clipy/cli through npx");

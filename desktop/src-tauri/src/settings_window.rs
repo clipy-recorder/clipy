@@ -12,19 +12,31 @@ pub const LABEL: &str = "settings";
 /// Asks an open window to show a tab.
 const EVENT_TAB: &str = "settings-window:tab";
 /// The tabs the page knows. Anything else opens it on its first tab.
-const TABS: [&str; 5] = ["enhance", "video", "transcription", "preferences", "shortcuts"];
+const TABS: [&str; 10] = [
+    "enhance",
+    "video",
+    "transcription",
+    "show",
+    "clipboard",
+    "preferences",
+    "do",
+    "shortcuts",
+    "advanced",
+    "report",
+];
 
 #[tauri::command]
 pub async fn show_settings_window(app: AppHandle, tab: Option<String>) -> Result<(), String> {
     open_window(&app, tab)
 }
 
-/// The tray menu's entry. Spawned: building a window must not run on the
-/// main thread (see `whats_new::open_from_menu`).
-pub fn open_from_menu<R: Runtime>(app: &AppHandle<R>) {
+/// The tray menu's entries: Settings, or one tab of it. Spawned: building a
+/// window must not run on the main thread (see `whats_new::open_from_menu`).
+pub fn open_from_menu<R: Runtime>(app: &AppHandle<R>, tab: Option<&str>) {
     let app = app.clone();
+    let tab = tab.map(str::to_owned);
     tauri::async_runtime::spawn(async move {
-        if let Err(err) = open_window(&app, None) {
+        if let Err(err) = open_window(&app, tab) {
             tracing::warn!("open Settings: {err}");
         }
     });
@@ -58,6 +70,7 @@ fn open_window<R: Runtime>(app: &AppHandle<R>, tab: Option<String>) -> Result<()
         .title(crate::i18n::t("windowTitles.settings"))
         .inner_size(880.0, 640.0)
         .min_inner_size(680.0, 460.0)
+        .accept_first_mouse(true)
         .resizable(true)
         .center();
     // The same full-height layout as setup and What's new: the page leaves
@@ -91,6 +104,9 @@ mod tests {
     fn only_known_tabs_are_passed_to_the_page() {
         assert_eq!(known_tab(Some("transcription".into())).as_deref(), Some("transcription"));
         assert_eq!(known_tab(Some("shortcuts".into())).as_deref(), Some("shortcuts"));
+        assert_eq!(known_tab(Some("clipboard".into())).as_deref(), Some("clipboard"));
+        assert_eq!(known_tab(Some("show".into())).as_deref(), Some("show"));
+        assert_eq!(known_tab(Some("report".into())).as_deref(), Some("report"));
         assert_eq!(known_tab(Some("../../etc".into())), None);
         assert_eq!(known_tab(None), None);
     }

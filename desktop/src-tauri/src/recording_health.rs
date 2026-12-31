@@ -78,7 +78,8 @@ pub fn note_video_encoder(recording_id: &str, name: &'static str) {
     *VIDEO_ENCODER.lock() = Some((recording_id.to_owned(), name));
 }
 
-fn video_encoder_for(recording_id: &str) -> Option<&'static str> {
+/// The encoder `recording_id` opened, if it is the latest take.
+pub(crate) fn video_encoder_for(recording_id: &str) -> Option<&'static str> {
     VIDEO_ENCODER
         .lock()
         .as_ref()
@@ -253,8 +254,7 @@ pub fn spawn<R: Runtime>(
 
 /// Total physical memory in bytes, as the OS reports it; `None` when it
 /// cannot be read. Also read by the low-end PC rule
-/// (`transcription_models::pc`).
-#[cfg_attr(target_os = "macos", allow(dead_code))]
+/// (`transcription_models::pc`) and by Do (`act::control_model`).
 pub(crate) fn total_memory_bytes() -> Option<u64> {
     platform::system_memory().0
 }

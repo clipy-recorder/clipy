@@ -184,7 +184,13 @@ struct Shared {
 
 impl Shared {
     fn on_key(&self, down: bool) -> bool {
-        self.gate.lock().on_key(down)
+        let swallow = self.gate.lock().on_key(down);
+        // A press taken here never reaches the watch a run of Do keeps on
+        // Esc (`act::watch`), so a run is told: twice still stops it.
+        if swallow && self.key == SwallowKey::Escape {
+            crate::act::watch::escape_taken(down);
+        }
+        swallow
     }
 
     /// Whether the filter's thread should take the filter down: the owner is
@@ -563,7 +569,6 @@ mod backend {
     const POLL: Duration = Duration::from_millis(20);
 
     /// The keycodes that type Esc on this keyboard.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(super) fn escape_keycodes(conn: &impl Connection) -> anyhow::Result<Vec<u8>> {
         keycodes_for(conn, SwallowKey::Escape.keysym())
     }
@@ -695,6 +700,12 @@ mod backend {
         tracing::info!(what, key = ?shared.key, "key filter off");
         Ok(())
     }
+}
+
+/// The keycodes that type Esc on this X keyboard, for `act::watch`.
+#[cfg(target_os = "linux")]
+pub(crate) fn x11_escape_keycodes(conn: &impl x11rb::connection::Connection) -> anyhow::Result<Vec<u8>> {
+    backend::escape_keycodes(conn)
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]

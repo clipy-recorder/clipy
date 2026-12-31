@@ -1,0 +1,1138 @@
+/*
+ * The tip card's illustrations (`src/components/tips/TipArt.tsx`).
+ *
+ * Every illustration loops on its own clock. Each element's resting style is
+ * the picture's "answer" (the words pasted, the word corrected, the chip
+ * shown), and the keyframes only animate towards it, so with reduced motion
+ * (every animation off) the card still shows a complete, readable picture.
+ */
+
+.tip-card-enter {
+  animation: tip-card-enter 420ms cubic-bezier(0.2, 0.9, 0.25, 1.15) both;
+}
+
+@keyframes tip-card-enter {
+  from {
+    opacity: 0;
+    transform: translateY(14px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.tip-rise {
+  animation: tip-rise 360ms 120ms ease-out both;
+}
+
+@keyframes tip-rise {
+  from {
+    opacity: 0;
+    transform: translateY(5px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+/* ── The stage ─────────────────────────────────────────────────────────── */
+
+.tip-art {
+  position: relative;
+  height: 116px;
+  overflow: hidden;
+  border-radius: 14px;
+  background:
+    radial-gradient(circle at 18% 0%, rgba(255, 77, 41, 0.12), transparent 52%),
+    radial-gradient(circle at 92% 100%, rgba(155, 30, 255, 0.1), transparent 50%),
+    linear-gradient(180deg, #fffaf6, #fff3ec);
+  box-shadow: inset 0 0 0 1px rgba(255, 77, 41, 0.12);
+  color: #0a0d16;
+}
+
+.tip-art::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background-image: radial-gradient(rgba(10, 13, 22, 0.07) 1px, transparent 1px);
+  background-size: 12px 12px;
+  mask-image: linear-gradient(180deg, transparent, black 30%, black 70%, transparent);
+  -webkit-mask-image: linear-gradient(180deg, transparent, black 30%, black 70%, transparent);
+  pointer-events: none;
+}
+
+.tip-stage {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  padding: 0 14px;
+}
+
+.tip-col {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+
+.tip-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.tip-word {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: #6b7180;
+  white-space: nowrap;
+}
+
+/* ── Keycaps ───────────────────────────────────────────────────────────── */
+
+.tip-key {
+  --tip-key-h: 46px;
+  position: relative;
+  display: inline-flex;
+  flex: none;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  min-width: var(--tip-key-h);
+  height: var(--tip-key-h);
+  padding: 0 11px;
+  border-radius: 11px;
+  background: linear-gradient(180deg, #ffffff, #f6f3ee);
+  box-shadow:
+    0 0 0 1px rgba(10, 13, 22, 0.13),
+    0 3px 0 0 #d9d3c9,
+    0 5px 12px -4px rgba(10, 13, 22, 0.28);
+  color: #0a0d16;
+  font-size: 21px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.tip-key.is-wide {
+  padding: 0 14px;
+  font-size: 13.5px;
+}
+
+.tip-key.is-sm {
+  --tip-key-h: 30px;
+  padding: 0 8px;
+  border-radius: 8px;
+  font-size: 13.5px;
+  box-shadow:
+    0 0 0 1px rgba(10, 13, 22, 0.13),
+    0 2px 0 0 #d9d3c9,
+    0 3px 8px -3px rgba(10, 13, 22, 0.25);
+}
+
+.tip-key.is-sm.is-wide {
+  font-size: 11.5px;
+}
+
+.tip-key.is-space {
+  min-width: 92px;
+}
+
+.tip-key.is-dashed {
+  background: rgba(255, 255, 255, 0.6);
+  box-shadow: none;
+  border: 1.5px dashed rgba(255, 77, 41, 0.6);
+  color: #ff4d29;
+}
+
+.tip-key-sub {
+  margin-top: 4px;
+  font-size: 9px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  text-transform: lowercase;
+  color: #6b7180;
+}
+
+/* Down: sunk into the board with an orange glow. */
+@keyframes tip-key-hold {
+  0%, 6%, 64%, 100% {
+    transform: translateY(0);
+    box-shadow:
+      0 0 0 1px rgba(10, 13, 22, 0.13),
+      0 3px 0 0 #d9d3c9,
+      0 5px 12px -4px rgba(10, 13, 22, 0.28);
+  }
+  9%, 60% {
+    transform: translateY(2px);
+    box-shadow:
+      0 0 0 1px rgba(255, 77, 41, 0.6),
+      0 1px 0 0 #d9d3c9,
+      0 0 0 6px rgba(255, 77, 41, 0.14),
+      0 0 22px rgba(255, 77, 41, 0.3);
+  }
+}
+
+@keyframes tip-key-tap {
+  0%, 12%, 100% {
+    transform: translateY(0);
+    box-shadow:
+      0 0 0 1px rgba(10, 13, 22, 0.13),
+      0 3px 0 0 #d9d3c9,
+      0 5px 12px -4px rgba(10, 13, 22, 0.28);
+  }
+  4%, 8% {
+    transform: translateY(2px);
+    box-shadow:
+      0 0 0 1px rgba(255, 77, 41, 0.6),
+      0 1px 0 0 #d9d3c9,
+      0 0 0 5px rgba(255, 77, 41, 0.14);
+  }
+}
+
+@keyframes tip-key-double {
+  0%, 6%, 14%, 20%, 100% {
+    transform: translateY(0);
+    box-shadow:
+      0 0 0 1px rgba(10, 13, 22, 0.13),
+      0 3px 0 0 #d9d3c9,
+      0 5px 12px -4px rgba(10, 13, 22, 0.28);
+  }
+  3%, 17% {
+    transform: translateY(2px);
+    box-shadow:
+      0 0 0 1px rgba(255, 77, 41, 0.6),
+      0 1px 0 0 #d9d3c9,
+      0 0 0 5px rgba(255, 77, 41, 0.16);
+  }
+}
+
+.tip-anim-hold {
+  animation: tip-key-hold var(--tip-loop, 5s) ease-in-out infinite;
+}
+
+.tip-anim-double {
+  animation: tip-key-double var(--tip-loop, 3s) ease-out infinite;
+}
+
+.tip-anim-tap {
+  animation: tip-key-tap var(--tip-loop, 4s) ease-out infinite;
+  animation-delay: var(--tip-delay, 0s);
+}
+
+/* Two rings for a double tap. */
+.tip-ripple {
+  position: absolute;
+  inset: -2px;
+  border-radius: 13px;
+  border: 2px solid rgba(255, 77, 41, 0.55);
+  opacity: 0;
+  pointer-events: none;
+  animation: tip-ripple var(--tip-loop, 3s) ease-out infinite;
+}
+
+.tip-ripple.is-second {
+  animation-name: tip-ripple-second;
+}
+
+@keyframes tip-ripple {
+  0%, 2% {
+    opacity: 0;
+    transform: scale(1);
+  }
+  4% {
+    opacity: 0.9;
+    transform: scale(1);
+  }
+  22%, 100% {
+    opacity: 0;
+    transform: scale(1.75);
+  }
+}
+
+@keyframes tip-ripple-second {
+  0%, 16% {
+    opacity: 0;
+    transform: scale(1);
+  }
+  18% {
+    opacity: 0.9;
+    transform: scale(1);
+  }
+  36%, 100% {
+    opacity: 0;
+    transform: scale(1.75);
+  }
+}
+
+.tip-times {
+  position: absolute;
+  top: -8px;
+  right: -10px;
+  padding: 1px 5px;
+  border-radius: 9999px;
+  background: #ff4d29;
+  color: #fff;
+  font-size: 9.5px;
+  font-weight: 700;
+  box-shadow: 0 2px 6px rgba(255, 77, 41, 0.45);
+}
+
+/* ── Dark capsules: the listening pill, the hands-free badge, the dock ── */
+
+.tip-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 32px;
+  padding: 0 13px 0 11px;
+  border-radius: 9999px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background:
+    radial-gradient(circle at 18% 50%, rgba(255, 77, 41, 0.3), transparent 50%),
+    #11151f;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.14),
+    0 8px 18px -8px rgba(10, 13, 22, 0.6);
+  color: #eef0f5;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.tip-dot {
+  width: 7px;
+  height: 7px;
+  flex: none;
+  border-radius: 9999px;
+  background: #ff4d29;
+  box-shadow: 0 0 8px rgba(255, 77, 41, 0.85);
+  animation: tip-dot 1.4s ease-in-out infinite;
+}
+
+@keyframes tip-dot {
+  50% {
+    opacity: 0.45;
+    transform: scale(0.8);
+  }
+}
+
+.tip-wave {
+  display: inline-flex;
+  align-items: center;
+  gap: 2.5px;
+  height: 18px;
+}
+
+.tip-wave > span {
+  width: 3px;
+  height: 100%;
+  border-radius: 9999px;
+  background: linear-gradient(180deg, #ff9a7a, #ff4d29);
+  transform: scaleY(0.45);
+  transform-origin: center;
+  animation: tip-bar 900ms ease-in-out infinite;
+}
+
+.tip-wave > span:nth-child(2) { animation-delay: -120ms; animation-duration: 760ms; }
+.tip-wave > span:nth-child(3) { animation-delay: -340ms; animation-duration: 1040ms; }
+.tip-wave > span:nth-child(4) { animation-delay: -560ms; animation-duration: 820ms; }
+.tip-wave > span:nth-child(5) { animation-delay: -220ms; animation-duration: 980ms; }
+.tip-wave > span:nth-child(6) { animation-delay: -480ms; animation-duration: 700ms; }
+.tip-wave > span:nth-child(7) { animation-delay: -60ms; animation-duration: 900ms; }
+
+@keyframes tip-bar {
+  0%, 100% { transform: scaleY(0.3); }
+  50% { transform: scaleY(1); }
+}
+
+/* ── Text fields ───────────────────────────────────────────────────────── */
+
+.tip-field {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 196px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: #ffffff;
+  box-shadow:
+    0 0 0 1px rgba(10, 13, 22, 0.1),
+    0 8px 18px -10px rgba(10, 13, 22, 0.35);
+  font-size: 11px;
+  line-height: 1.35;
+  color: #0a0d16;
+}
+
+.tip-field-line {
+  display: flex;
+  align-items: baseline;
+  gap: 5px;
+  white-space: nowrap;
+}
+
+.tip-prompt {
+  color: #ff4d29;
+  font-weight: 700;
+}
+
+.tip-typed {
+  display: inline-block;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: clip;
+  max-width: 100%;
+}
+
+.tip-file {
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-start;
+  gap: 5px;
+  padding: 3px 7px 3px 5px;
+  border-radius: 7px;
+  background: #fff1ec;
+  box-shadow: inset 0 0 0 1px rgba(255, 77, 41, 0.28);
+  color: #e63c1c;
+  font-size: 10.5px;
+  font-weight: 700;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+.tip-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 9px 0 7px;
+  border-radius: 9999px;
+  background: #0a0d16;
+  color: #fff;
+  font-size: 10.5px;
+  font-weight: 700;
+  box-shadow: 0 6px 14px -6px rgba(10, 13, 22, 0.55);
+  white-space: nowrap;
+}
+
+.tip-chip.is-flash {
+  background: linear-gradient(135deg, #ff4d29 0%, #ff2778 60%, #9b1eff 120%);
+}
+
+.tip-chip.is-soft {
+  background: #ffffff;
+  color: #0a0d16;
+  box-shadow:
+    0 0 0 1px rgba(10, 13, 22, 0.1),
+    0 6px 14px -8px rgba(10, 13, 22, 0.4);
+}
+
+/* ── talkIntro: hold, listen, paste (5 s) ─────────────────────────────── */
+
+.tip-intro {
+  --tip-loop: 5s;
+  gap: 10px;
+}
+
+/* A wide key ("Right Shift" on Windows) leaves less room: the pill and the
+ * field share whatever is left beside the key and the arrow. */
+.tip-intro .tip-swap {
+  flex: 1 1 auto;
+  min-width: 0;
+  width: auto;
+  max-width: 196px;
+}
+
+.tip-intro .tip-intro-field {
+  width: 100%;
+  box-sizing: border-box;
+  min-width: 0;
+}
+
+.tip-intro .tip-field-line {
+  min-width: 0;
+  overflow: hidden;
+}
+
+.tip-intro .tip-typed {
+  min-width: 0;
+  text-overflow: ellipsis;
+}
+
+.tip-swap {
+  position: relative;
+  display: grid;
+  width: 196px;
+  height: 78px;
+  align-items: center;
+  justify-items: center;
+}
+
+.tip-swap > * {
+  grid-area: 1 / 1;
+}
+
+.tip-intro-pill {
+  opacity: 0;
+  animation: tip-intro-pill var(--tip-loop) ease-in-out infinite;
+}
+
+@keyframes tip-intro-pill {
+  0%, 7% { opacity: 0; transform: translateY(6px) scale(0.94); }
+  12%, 60% { opacity: 1; transform: translateY(0) scale(1); }
+  65%, 100% { opacity: 0; transform: translateY(-6px) scale(0.96); }
+}
+
+.tip-intro-field {
+  animation: tip-intro-field var(--tip-loop) ease-out infinite;
+}
+
+@keyframes tip-intro-field {
+  0%, 64% { opacity: 0; transform: translateY(8px); }
+  70%, 95% { opacity: 1; transform: translateY(0); }
+  100% { opacity: 0; transform: translateY(0); }
+}
+
+.tip-intro-field .tip-file {
+  animation: tip-file-in var(--tip-loop) cubic-bezier(0.2, 0.9, 0.25, 1.2) infinite;
+}
+
+@keyframes tip-file-in {
+  0%, 72% { opacity: 0; transform: translateX(-10px); }
+  78%, 100% { opacity: 1; transform: translateX(0); }
+}
+
+/* The dashed "pick a key" picture. */
+.tip-pick {
+  animation: tip-pick 2.4s ease-in-out infinite;
+}
+
+@keyframes tip-pick {
+  50% {
+    box-shadow: 0 0 0 6px rgba(255, 77, 41, 0.12);
+  }
+}
+
+.tip-setting {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: #ffffff;
+  box-shadow:
+    0 0 0 1px rgba(10, 13, 22, 0.1),
+    0 8px 18px -10px rgba(10, 13, 22, 0.35);
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.tip-setting-field {
+  padding: 4px 9px;
+  border-radius: 7px;
+  border: 1.5px dashed rgba(255, 77, 41, 0.6);
+  color: #e63c1c;
+  font-size: 10.5px;
+  animation: tip-pick 2.4s ease-in-out infinite;
+}
+
+.tip-setting-tab {
+  color: #6b7180;
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+/* ── talkHandsFree (3.2 s) ────────────────────────────────────────────── */
+
+.tip-handsfree {
+  --tip-loop: 3.2s;
+}
+
+.tip-handsfree-badge {
+  animation: tip-badge-in var(--tip-loop) cubic-bezier(0.2, 0.9, 0.25, 1.2) infinite;
+}
+
+@keyframes tip-badge-in {
+  0%, 22% { opacity: 0.35; transform: scale(0.92); }
+  30%, 92% { opacity: 1; transform: scale(1); }
+  100% { opacity: 0.35; transform: scale(0.92); }
+}
+
+.tip-space-combo .tip-key {
+  animation: tip-combo var(--tip-loop) ease-in-out infinite;
+}
+
+.tip-space-combo .tip-key.is-space {
+  animation-name: tip-combo-space;
+}
+
+@keyframes tip-combo {
+  0%, 46%, 90%, 100% { transform: translateY(0); }
+  50%, 86% { transform: translateY(2px); box-shadow: 0 0 0 1px rgba(255, 77, 41, 0.6), 0 1px 0 0 #d9d3c9, 0 0 0 5px rgba(255, 77, 41, 0.14); }
+}
+
+@keyframes tip-combo-space {
+  0%, 58%, 72%, 100% { transform: translateY(0); }
+  62%, 68% { transform: translateY(2px); box-shadow: 0 0 0 1px rgba(255, 77, 41, 0.6), 0 1px 0 0 #d9d3c9, 0 0 0 5px rgba(255, 77, 41, 0.14); }
+}
+
+.tip-plus {
+  color: #9ca3b5;
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.tip-arrow {
+  color: #c3c8d4;
+  flex: none;
+}
+
+/* ── talkHandsFreeStop (4.4 s): Paste on the key, Discard on Esc ──────── */
+
+.tip-stop {
+  --tip-loop: 4.4s;
+}
+
+.tip-outcome {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.tip-outcome-label {
+  font-size: 10.5px;
+  font-weight: 700;
+  color: #6b7180;
+  animation: tip-outcome var(--tip-loop) ease-out infinite;
+  animation-delay: var(--tip-delay, 0s);
+}
+
+@keyframes tip-outcome {
+  0%, 3% { color: #6b7180; }
+  6%, 30% { color: #e63c1c; }
+  40%, 100% { color: #6b7180; }
+}
+
+.tip-timer {
+  font-variant-numeric: tabular-nums;
+  color: rgba(238, 240, 245, 0.75);
+}
+
+/* ── talkPoint (3.6 s): Control held, a glowing trail ─────────────────── */
+
+.tip-point {
+  --tip-loop: 3.6s;
+}
+
+.tip-screen {
+  position: relative;
+  width: 200px;
+  height: 92px;
+  border-radius: 10px;
+  background: #ffffff;
+  box-shadow:
+    0 0 0 1px rgba(10, 13, 22, 0.1),
+    0 10px 22px -12px rgba(10, 13, 22, 0.4);
+  overflow: hidden;
+}
+
+.tip-screen-bar {
+  display: flex;
+  gap: 3px;
+  padding: 5px 7px;
+  border-bottom: 1px solid rgba(10, 13, 22, 0.06);
+}
+
+.tip-screen-bar > span {
+  width: 5px;
+  height: 5px;
+  border-radius: 9999px;
+  background: #d9d3c9;
+}
+
+.tip-block {
+  position: absolute;
+  border-radius: 5px;
+  background: #eef0f5;
+}
+
+.tip-block.is-target {
+  background: #fff1ec;
+  box-shadow: inset 0 0 0 1px rgba(255, 77, 41, 0.35);
+  animation: tip-target var(--tip-loop) ease-out infinite;
+}
+
+@keyframes tip-target {
+  0%, 52% { box-shadow: inset 0 0 0 1px rgba(255, 77, 41, 0.35); }
+  58%, 80% { box-shadow: inset 0 0 0 1px rgba(255, 77, 41, 0.6), 0 0 0 4px rgba(255, 77, 41, 0.18); }
+  100% { box-shadow: inset 0 0 0 1px rgba(255, 77, 41, 0.35); }
+}
+
+.tip-trail {
+  position: absolute;
+  inset: 0;
+  overflow: visible;
+}
+
+.tip-trail-path {
+  stroke-dasharray: 1;
+  stroke-dashoffset: 0;
+  animation: tip-trail var(--tip-loop) ease-in-out infinite;
+}
+
+@keyframes tip-trail {
+  0%, 4% { stroke-dashoffset: 1; opacity: 1; }
+  55% { stroke-dashoffset: 0; opacity: 1; }
+  82% { stroke-dashoffset: 0; opacity: 1; }
+  96%, 100% { stroke-dashoffset: 0; opacity: 0; }
+}
+
+/* ── talkPasted (6 s): words type themselves, then the path chip ──────── */
+
+.tip-pasted {
+  --tip-loop: 6s;
+}
+
+.tip-type {
+  animation: tip-type var(--tip-loop) steps(34, end) infinite;
+}
+
+@keyframes tip-type {
+  0%, 4% { clip-path: inset(0 100% 0 0); }
+  46%, 100% { clip-path: inset(0 0 0 0); }
+}
+
+.tip-caret {
+  display: inline-block;
+  width: 1.5px;
+  height: 12px;
+  margin-left: 1px;
+  background: #ff4d29;
+  vertical-align: -2px;
+  animation: tip-caret 1s steps(1) infinite;
+}
+
+@keyframes tip-caret {
+  50% { opacity: 0; }
+}
+
+.tip-pasted .tip-file {
+  animation: tip-path-in var(--tip-loop) cubic-bezier(0.2, 0.9, 0.25, 1.25) infinite;
+}
+
+@keyframes tip-path-in {
+  0%, 52% { opacity: 0; transform: translateX(18px) scale(0.9); }
+  60%, 100% { opacity: 1; transform: translateX(0) scale(1); }
+}
+
+.tip-pasted .tip-agent-eye {
+  animation: tip-eye var(--tip-loop) ease-out infinite;
+}
+
+@keyframes tip-eye {
+  0%, 66% { opacity: 0; transform: translateY(4px); }
+  72%, 100% { opacity: 1; transform: translateY(0); }
+}
+
+/* ── dictateIntro (5 s): the dictation pill, then words ───────────────── */
+
+.tip-dictate {
+  --tip-loop: 5s;
+}
+
+.tip-dictate-pill {
+  animation: tip-dictate-pill var(--tip-loop) ease-in-out infinite;
+}
+
+@keyframes tip-dictate-pill {
+  0%, 7% { opacity: 0.25; transform: scale(0.94); }
+  12%, 58% { opacity: 1; transform: scale(1); }
+  66%, 100% { opacity: 0.25; transform: scale(0.94); }
+}
+
+.tip-dictate .tip-type {
+  animation: tip-type-late var(--tip-loop) steps(30, end) infinite;
+}
+
+@keyframes tip-type-late {
+  0%, 60% { clip-path: inset(0 100% 0 0); }
+  88%, 100% { clip-path: inset(0 0 0 0); }
+}
+
+/* ── dictateLearns (5 s): a word fixed once, then "Learned" ───────────── */
+
+.tip-learn {
+  --tip-loop: 5s;
+}
+
+.tip-learn-word {
+  position: relative;
+  display: inline-grid;
+  font-weight: 700;
+}
+
+.tip-learn-word > span {
+  grid-area: 1 / 1;
+  padding: 0 2px;
+  border-radius: 3px;
+}
+
+.tip-learn-before {
+  opacity: 0;
+  color: #0a0d16;
+  text-decoration: underline wavy rgba(255, 77, 41, 0.75);
+  text-underline-offset: 3px;
+  animation: tip-learn-before var(--tip-loop) ease-out infinite;
+}
+
+@keyframes tip-learn-before {
+  0%, 24% { opacity: 1; background: transparent; }
+  30%, 40% { opacity: 1; background: rgba(47, 95, 208, 0.22); }
+  44%, 100% { opacity: 0; background: rgba(47, 95, 208, 0.22); }
+}
+
+.tip-learn-after {
+  color: #e63c1c;
+  animation: tip-learn-after var(--tip-loop) ease-out infinite;
+}
+
+@keyframes tip-learn-after {
+  0%, 42% { opacity: 0; clip-path: inset(0 100% 0 0); }
+  54%, 100% { opacity: 1; clip-path: inset(0 0 0 0); }
+}
+
+.tip-learn-chip {
+  animation: tip-learn-chip var(--tip-loop) cubic-bezier(0.2, 0.9, 0.25, 1.3) infinite;
+}
+
+@keyframes tip-learn-chip {
+  0%, 58% { opacity: 0; transform: translateY(8px) scale(0.9); }
+  64%, 94% { opacity: 1; transform: translateY(0) scale(1); }
+  100% { opacity: 0; transform: translateY(0) scale(1); }
+}
+
+.tip-strike {
+  color: #9ca3b5;
+  text-decoration: line-through;
+  font-weight: 600;
+}
+
+/* ── clipboardHistory (4.8 s): a new take drops onto the stack ────────── */
+
+.tip-clip {
+  --tip-loop: 4.8s;
+}
+
+.tip-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  width: 172px;
+  padding: 5px;
+  border-radius: 11px;
+  background: rgba(255, 255, 255, 0.75);
+  box-shadow:
+    0 0 0 1px rgba(10, 13, 22, 0.08),
+    0 10px 22px -12px rgba(10, 13, 22, 0.4);
+}
+
+.tip-entry {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 21px;
+  padding: 0 7px;
+  border-radius: 7px;
+  background: #ffffff;
+  box-shadow: 0 0 0 1px rgba(10, 13, 22, 0.07);
+  font-size: 10px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.tip-entry > span:last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tip-entry.is-new {
+  background: #fff1ec;
+  box-shadow: inset 0 0 0 1px rgba(255, 77, 41, 0.35);
+  animation: tip-entry-new var(--tip-loop) cubic-bezier(0.2, 0.9, 0.25, 1.15) infinite;
+}
+
+@keyframes tip-entry-new {
+  0%, 30% { opacity: 0; transform: translateY(-10px) scale(0.96); max-height: 0; margin-bottom: -3px; }
+  40%, 100% { opacity: 1; transform: translateY(0) scale(1); max-height: 21px; margin-bottom: 0; }
+}
+
+.tip-entry-icon {
+  display: inline-flex;
+  flex: none;
+  width: 14px;
+  height: 14px;
+  align-items: center;
+  justify-content: center;
+  border-radius: 4px;
+  background: #eef0f5;
+  color: #5b6172;
+}
+
+.tip-entry.is-new .tip-entry-icon {
+  background: #ff4d29;
+  color: #fff;
+}
+
+.tip-clip .tip-caps .tip-key {
+  animation: tip-key-tap var(--tip-loop) ease-out infinite;
+  animation-delay: var(--tip-delay, 0s);
+}
+
+/* ── recordStart (4.4 s): the dock, Stop and Pause ────────────────────── */
+
+.tip-rec {
+  --tip-loop: 4.4s;
+}
+
+.tip-dock {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 34px;
+  padding: 0 5px 0 11px;
+  border-radius: 9999px;
+  background: #11151f;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.12),
+    0 10px 20px -10px rgba(10, 13, 22, 0.7);
+  color: #eef0f5;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.tip-rec-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 9999px;
+  background: #ff3b30;
+  box-shadow: 0 0 8px rgba(255, 59, 48, 0.9);
+  animation: tip-dot 1.2s ease-in-out infinite;
+}
+
+.tip-dock-btn {
+  display: inline-flex;
+  width: 26px;
+  height: 26px;
+  align-items: center;
+  justify-content: center;
+  border-radius: 9999px;
+  background: rgba(255, 255, 255, 0.08);
+  color: #eef0f5;
+  animation: tip-dock-btn var(--tip-loop) ease-out infinite;
+  animation-delay: var(--tip-delay, 0s);
+}
+
+.tip-dock-btn.is-stop {
+  color: #ff6a5c;
+}
+
+@keyframes tip-dock-btn {
+  0%, 3% { background: rgba(255, 255, 255, 0.08); }
+  6%, 16% { background: rgba(255, 77, 41, 0.45); }
+  26%, 100% { background: rgba(255, 255, 255, 0.08); }
+}
+
+.tip-rec .tip-caps .tip-key {
+  animation: tip-key-tap var(--tip-loop) ease-out infinite;
+  animation-delay: var(--tip-delay, 0s);
+}
+
+.tip-caps {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.tip-rec .tip-key.is-sm {
+  --tip-key-h: 24px;
+  padding: 0 6px;
+  border-radius: 6px;
+  font-size: 11.5px;
+}
+
+.tip-rec .tip-key.is-sm.is-wide {
+  font-size: 10px;
+}
+
+/* ── recordDone (6 s): into the Library, then to the AI agent ─────────── */
+
+.tip-done {
+  --tip-loop: 6s;
+}
+
+.tip-thumb {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 58px;
+  height: 38px;
+  border-radius: 7px;
+  background:
+    radial-gradient(circle at 30% 30%, rgba(255, 255, 255, 0.35), transparent 50%),
+    linear-gradient(135deg, #ff4d29 0%, #ff2778 60%, #9b1eff 120%);
+  box-shadow: 0 8px 16px -8px rgba(155, 30, 255, 0.6);
+  color: #fff;
+}
+
+.tip-thumb-time {
+  position: absolute;
+  right: 3px;
+  bottom: 2px;
+  font-size: 8px;
+  font-weight: 700;
+}
+
+.tip-fly {
+  position: absolute;
+  left: 12px;
+  top: 39px;
+  animation: tip-fly var(--tip-loop) cubic-bezier(0.5, 0, 0.2, 1) infinite;
+}
+
+/* Lands on the first tile of the Library (left 92, top 33 in the stage). */
+@keyframes tip-fly {
+  0%, 8% { opacity: 1; transform: translate(0, 0) scale(1) rotate(-4deg); }
+  30% { opacity: 1; transform: translate(80px, -6px) scale(0.52) rotate(0); }
+  34%, 100% { opacity: 0; transform: translate(80px, -6px) scale(0.52); }
+}
+
+.tip-library {
+  position: absolute;
+  left: 92px;
+  top: 22px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: 72px;
+  padding: 6px;
+  border-radius: 10px;
+  background: #ffffff;
+  box-shadow:
+    0 0 0 1px rgba(10, 13, 22, 0.08),
+    0 10px 20px -12px rgba(10, 13, 22, 0.4);
+}
+
+.tip-library-title {
+  font-size: 8.5px;
+  font-weight: 700;
+  color: #6b7180;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}
+
+.tip-tiles {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 3px;
+}
+
+.tip-tiles > span {
+  height: 19px;
+  border-radius: 4px;
+  background: #eef0f5;
+}
+
+.tip-tiles > span.is-new {
+  background: linear-gradient(135deg, #ff4d29 0%, #ff2778 60%, #9b1eff 120%);
+  animation: tip-tile-new var(--tip-loop) ease-out infinite;
+}
+
+@keyframes tip-tile-new {
+  0%, 30% { opacity: 0; transform: scale(0.6); }
+  36%, 100% { opacity: 1; transform: scale(1); }
+}
+
+.tip-chat {
+  position: absolute;
+  right: 12px;
+  top: 14px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 5px;
+  width: 128px;
+}
+
+.tip-bubble {
+  max-width: 128px;
+  padding: 5px 7px;
+  border-radius: 10px;
+  font-size: 9.5px;
+  line-height: 1.3;
+  font-weight: 600;
+}
+
+.tip-bubble.is-user {
+  border-bottom-right-radius: 3px;
+  background: #11151f;
+  color: #fff;
+  animation: tip-bubble-user var(--tip-loop) cubic-bezier(0.2, 0.9, 0.25, 1.2) infinite;
+}
+
+.tip-bubble.is-agent {
+  align-self: flex-start;
+  border-bottom-left-radius: 3px;
+  background: #ffffff;
+  color: #0a0d16;
+  box-shadow: 0 0 0 1px rgba(10, 13, 22, 0.08);
+  animation: tip-bubble-agent var(--tip-loop) cubic-bezier(0.2, 0.9, 0.25, 1.2) infinite;
+}
+
+.tip-bubble .tip-file {
+  padding: 2px 5px 2px 4px;
+  font-size: 9px;
+  background: rgba(255, 255, 255, 0.12);
+  color: #ffb39f;
+  box-shadow: inset 0 0 0 1px rgba(255, 179, 159, 0.4);
+}
+
+@keyframes tip-bubble-user {
+  0%, 40% { opacity: 0; transform: translateY(8px) scale(0.92); }
+  48%, 100% { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+@keyframes tip-bubble-agent {
+  0%, 60% { opacity: 0; transform: translateY(8px) scale(0.92); }
+  68%, 100% { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+.tip-agent-name {
+  display: block;
+  margin-bottom: 1px;
+  color: #e63c1c;
+  font-size: 8.5px;
+  font-weight: 700;
+}
+
+/* ── Reduced motion: the finished picture, standing still ─────────────── */
+
+@media (prefers-reduced-motion: reduce) {
+  .tip-root,
+  .tip-root * {
+    animation: none !important;
+  }
+  .tip-root .tip-intro-pill,
+  .tip-root .tip-fly,
+  .tip-root .tip-caret {
+    display: none;
+  }
+}

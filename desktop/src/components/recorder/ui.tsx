@@ -1,8 +1,10 @@
 import { createContext, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { useTranslations } from "use-intl";
 
 export type IconName =
   | "monitor"
+  | "cursor"
   | "cloudUpload"
   | "laptop"
   | "window"
@@ -65,6 +67,8 @@ export function Icon({ name, size = 20, className }: { name: IconName; size?: nu
   switch (name) {
     case "monitor":
       return <svg {...shared}><rect x="3" y="4" width="18" height="12" rx="2" /><path d="M8 20h8" /><path d="M12 16v4" /></svg>;
+    case "cursor":
+      return <svg {...shared}><path d="M5 4l5.6 15 2.3-6.1L19 10.6z" /><path d="m13.6 13.6 5 5" /></svg>;
     case "cloudUpload":
       return <svg {...shared}><path d="M7 18h10.5a4 4 0 0 0 .4-8A6 6 0 0 0 6.3 9.2 4.5 4.5 0 0 0 7 18z" /><path d="M12 15.5v-5" /><path d="m9.8 12.6 2.2-2.2 2.2 2.2" /></svg>;
     case "laptop":
@@ -158,40 +162,80 @@ export function Icon({ name, size = 20, className }: { name: IconName; size?: nu
   }
 }
 
-/** The "On" / "Off" chip that lives at the right end of a device row. */
-export function OnOffPill({
-  on,
-  onClick,
-  disabled,
+/**
+ * A camera or microphone row: pressing it anywhere turns the device on or
+ * off, and the arrow at its right end opens the list of devices. The icon
+ * tile, the label and `on` say which it is, so there is no separate chip.
+ */
+export function DeviceRow({
+  icon,
   label,
+  on,
+  onToggle,
+  toggleLabel,
+  toggleDisabled = false,
+  onChoose,
+  chooseLabel,
+  choosing,
+  children,
 }: {
-  on: boolean;
-  onClick: () => void;
-  disabled?: boolean;
+  icon: IconName;
   label: string;
+  on: boolean;
+  onToggle: () => void;
+  /** What pressing the row does ("Turn camera on"), or why it cannot. */
+  toggleLabel: string;
+  toggleDisabled?: boolean;
+  onChoose: () => void;
+  chooseLabel: string;
+  choosing: boolean;
+  children?: ReactNode;
 }) {
-  const t = useTranslations("desktop.ui");
+  const id = useId();
+  // Two buttons side by side in one card: buttons cannot nest, and the row's
+  // own button has to stay readable as a switch.
   return (
-    <button
-      type="button"
-      role="switch"
-      aria-checked={on}
-      aria-label={label}
-      disabled={disabled}
-      onClick={(e) => {
-        e.stopPropagation();
-        onClick();
-      }}
-      className={`shrink-0 rounded-lg px-3.5 py-1.5 text-sm font-semibold transition-colors ${
-        on ? "bg-emerald-700 text-white hover:bg-emerald-800" : "bg-stone-500 text-white hover:bg-ink-600"
-      } disabled:opacity-50`}
+    <div
+      className="relative flex w-full items-stretch overflow-hidden rounded-2xl border border-subtle bg-surface shadow-raise hover:border-strong"
+      style={{ minHeight: 52 }}
     >
-      {on ? t("on") : t("off")}
-    </button>
+      {children}
+      <button
+        type="button"
+        role="switch"
+        aria-checked={on}
+        aria-label={toggleLabel}
+        aria-describedby={id}
+        title={toggleLabel}
+        disabled={toggleDisabled}
+        onClick={onToggle}
+        className="clipy-press relative z-10 flex min-w-0 flex-1 items-center gap-2.5 rounded-l-2xl pl-2.5 text-left disabled:cursor-default"
+      >
+        <span
+          className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-[11px] transition-colors ${
+            on ? "bg-emerald-700 text-white" : "bg-row text-ink-secondary"
+          }`}
+        >
+          <Icon name={icon} size={20} />
+        </span>
+        <span id={id} className={`min-w-0 flex-1 truncate text-[15.5px] font-semibold ${on ? "text-ink-text" : "text-ink-secondary"}`}>{label}</span>
+      </button>
+      <button
+        type="button"
+        aria-haspopup="menu"
+        aria-expanded={choosing}
+        aria-label={chooseLabel}
+        title={chooseLabel}
+        onClick={onChoose}
+        className="clipy-press relative z-10 my-1.5 mr-1.5 flex w-10 shrink-0 items-center justify-center rounded-xl text-ink-secondary hover:bg-row hover:text-ink-text"
+      >
+        <Icon name="chevronDown" size={20} />
+      </button>
+    </div>
   );
 }
 
-/** Grey capsule row: icon, label, trailing control. */
+/** Card row: icon tile, label, trailing control. */
 export function Row({
   icon,
   label,
@@ -210,7 +254,7 @@ export function Row({
   className?: string;
 }) {
   // A div with button semantics rather than a <button>: the trailing slot
-  // holds its own button (the On/Off chip), and buttons cannot nest.
+  // can hold its own button, and buttons cannot nest.
   return (
     <div
       role={onClick ? "button" : undefined}
@@ -225,16 +269,16 @@ export function Row({
         }
       }}
       title={title}
-      className={`relative flex w-full items-center gap-3 overflow-hidden rounded-2xl bg-row px-4 text-left transition-colors ${
-        onClick ? "cursor-pointer hover:bg-row-hover" : ""
+      className={`relative flex w-full items-center gap-2.5 overflow-hidden rounded-2xl border border-subtle bg-surface px-2.5 text-left shadow-raise ${
+        onClick ? "clipy-press cursor-pointer hover:border-strong" : ""
       } ${className}`}
-      style={{ minHeight: 60 }}
+      style={{ minHeight: 52 }}
     >
       {children}
-      <span className="relative z-10 shrink-0 text-ink-text">
-        <Icon name={icon} size={24} />
+      <span className="relative z-10 flex h-9 w-9 shrink-0 items-center justify-center rounded-[11px] bg-row text-ink-text">
+        <Icon name={icon} size={20} />
       </span>
-      <span className="relative z-10 min-w-0 flex-1 truncate text-[17px] font-semibold text-ink-text">{label}</span>
+      <span className="relative z-10 min-w-0 flex-1 truncate text-[15.5px] font-semibold text-ink-text">{label}</span>
       {trailing && <span className="relative z-10 shrink-0">{trailing}</span>}
     </div>
   );
@@ -271,7 +315,7 @@ export function Switch({
       } disabled:opacity-50 aria-disabled:opacity-50`}
     >
       <span
-        className={`absolute top-0.5 h-5 w-5 rounded-full bg-white shadow transition-transform ${
+        className={`absolute top-0.5 h-5 w-5 rounded-full bg-white shadow transition-transform duration-200 ease-[cubic-bezier(0.34,1.56,0.64,1)] motion-reduce:transition-none ${
           checked ? "translate-x-[22px]" : "translate-x-0.5"
         }`}
       />
@@ -279,11 +323,143 @@ export function Switch({
   );
 }
 
-/** Settings row: optional icon tile, title + subtitle, trailing control, optional body. */
+/** Keeps the gap between the icon and its text crossable by the pointer. */
+const TIP_CLOSE_DELAY_MS = 120;
+const TIP_WIDTH = 280;
+const TIP_EDGE = 8;
+
+/**
+ * The longer explanation of a setting, behind a small info icon beside its
+ * name. Opens on hover, on keyboard focus and on a click (which keeps it
+ * open), and closes with Escape. Drawn over the whole window in fixed
+ * position, so the scrolling pane it sits in cannot cut it off.
+ */
+export function InfoTip({ text, labelledBy }: { text: string | string[]; labelledBy?: string }) {
+  const t = useTranslations("desktop.ui");
+  const id = useId();
+  const button = useRef<HTMLButtonElement | null>(null);
+  const tip = useRef<HTMLDivElement | null>(null);
+  const timer = useRef<number | undefined>(undefined);
+  const pinned = useRef(false);
+  const [open, setOpen] = useState(false);
+  const [at, setAt] = useState<{ left: number; top: number } | null>(null);
+
+  const show = () => {
+    window.clearTimeout(timer.current);
+    setOpen(true);
+  };
+  const hide = () => {
+    window.clearTimeout(timer.current);
+    pinned.current = false;
+    setOpen(false);
+  };
+  const hideSoon = () => {
+    if (pinned.current) return;
+    window.clearTimeout(timer.current);
+    timer.current = window.setTimeout(() => {
+      if (document.activeElement !== button.current) hide();
+    }, TIP_CLOSE_DELAY_MS);
+  };
+  useEffect(() => () => window.clearTimeout(timer.current), []);
+
+  const place = () => {
+    const anchor = button.current?.getBoundingClientRect();
+    const box = tip.current?.getBoundingClientRect();
+    if (!anchor || !box) return;
+    const below = anchor.bottom + 6;
+    const fitsBelow = below + box.height <= window.innerHeight - TIP_EDGE;
+    setAt({
+      left: Math.max(TIP_EDGE, Math.min(anchor.left - 12, window.innerWidth - TIP_WIDTH - TIP_EDGE)),
+      top: fitsBelow ? below : Math.max(TIP_EDGE, anchor.top - box.height - 6),
+    });
+  };
+  useLayoutEffect(() => {
+    if (open) place();
+    else setAt(null);
+  }, [open]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      // Escape closes the text, not the window or sheet behind it.
+      event.stopPropagation();
+      hide();
+    };
+    const onPress = (event: MouseEvent) => {
+      const target = event.target as Node;
+      if (!button.current?.contains(target) && !tip.current?.contains(target)) hide();
+    };
+    // Moving to the icon with Tab can scroll the pane, so the text follows.
+    const onScroll = (event: Event) => {
+      if (!tip.current?.contains(event.target as Node)) place();
+    };
+    document.addEventListener("keydown", onKey, true);
+    document.addEventListener("mousedown", onPress);
+    window.addEventListener("scroll", onScroll, true);
+    window.addEventListener("resize", hide);
+    return () => {
+      document.removeEventListener("keydown", onKey, true);
+      document.removeEventListener("mousedown", onPress);
+      window.removeEventListener("scroll", onScroll, true);
+      window.removeEventListener("resize", hide);
+    };
+  }, [open]);
+
+  const paragraphs = (Array.isArray(text) ? text : [text]).filter(Boolean);
+  if (paragraphs.length === 0) return null;
+  return (
+    <>
+      <button
+        ref={button}
+        id={`${id}-button`}
+        type="button"
+        aria-label={t("moreInfo")}
+        aria-labelledby={labelledBy ? `${id}-button ${labelledBy}` : undefined}
+        aria-describedby={open ? `${id}-tip` : undefined}
+        onMouseEnter={show}
+        onMouseLeave={hideSoon}
+        onFocus={show}
+        onBlur={hide}
+        onClick={() => {
+          pinned.current = true;
+          show();
+        }}
+        className="-my-1 inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-ink-muted hover:bg-row hover:text-ink-text"
+      >
+        <Icon name="info" size={15} />
+      </button>
+      {open &&
+        createPortal(
+          <div
+            ref={tip}
+            id={`${id}-tip`}
+            role="tooltip"
+            onMouseEnter={show}
+            onMouseLeave={hideSoon}
+            style={{ width: TIP_WIDTH, left: at?.left ?? 0, top: at?.top ?? 0, visibility: at ? "visible" : "hidden" }}
+            className="fixed z-[100] max-h-[60vh] space-y-1.5 overflow-y-auto rounded-xl border border-subtle bg-surface px-3.5 py-3 text-[12.5px] font-normal leading-snug text-ink-text shadow-pop"
+          >
+            {paragraphs.map((paragraph) => (
+              <p key={paragraph}>{paragraph}</p>
+            ))}
+          </div>,
+          document.body,
+        )}
+    </>
+  );
+}
+
+/**
+ * Settings row: optional icon tile, title + subtitle, trailing control,
+ * optional body. Keep `subtitle` to one short line; what else there is to say
+ * goes in `more`, behind the info icon.
+ */
 export function SettingRow({
   icon,
   title,
   subtitle,
+  more,
   trailing,
   children,
   disabled,
@@ -291,6 +467,7 @@ export function SettingRow({
   icon?: IconName;
   title: ReactNode;
   subtitle?: string;
+  more?: string | string[];
   trailing?: ReactNode;
   children?: ReactNode;
   disabled?: boolean;
@@ -306,7 +483,10 @@ export function SettingRow({
           </span>
         )}
         <div className="min-w-0 flex-1">
-          <div id={id} className="text-[17px] font-semibold leading-tight text-ink-text">{title}</div>
+          <div className="flex items-center gap-1">
+            <div id={id} className="min-w-0 text-[17px] font-semibold leading-tight text-ink-text">{title}</div>
+            {more && <InfoTip text={more} labelledBy={id} />}
+          </div>
           {subtitle && <div id={description} className="mt-0.5 text-[13px] leading-snug text-ink-secondary">{subtitle}</div>}
         </div>
         {trailing && (
@@ -320,8 +500,19 @@ export function SettingRow({
   );
 }
 
-export function SectionTitle({ children }: { children: ReactNode }) {
-  return <h2 className="px-5 pb-2 pt-5 text-[19px] font-bold text-ink-text">{children}</h2>;
+/** A small label beside a name: "Beta", "Recommended". */
+export function Badge({ children }: { children: ReactNode }) {
+  return <span className="shrink-0 rounded-full bg-spark-50 px-2 py-0.5 text-[11px] font-bold text-[#9A6400]">{children}</span>;
+}
+
+export function SectionTitle({ children, more }: { children: ReactNode; more?: string | string[] }) {
+  const id = useId();
+  return (
+    <div className="flex items-center gap-1 px-5 pb-2 pt-5">
+      <h2 id={id} className="min-w-0 text-[19px] font-bold text-ink-text">{children}</h2>
+      {more && <InfoTip text={more} labelledBy={id} />}
+    </div>
+  );
 }
 
 /** Back arrow + title, shared by every sub-screen. */
@@ -333,7 +524,7 @@ export function ScreenHeader({ title, onBack, trailing }: { title: string; onBac
         type="button"
         onClick={onBack}
         aria-label={t("back")}
-        className="flex h-9 w-9 items-center justify-center rounded-full text-ink-text hover:bg-row"
+        className="clipy-press flex h-9 w-9 items-center justify-center rounded-full text-ink-text hover:bg-row"
       >
         <Icon name="chevronLeft" size={22} />
       </button>
@@ -355,7 +546,7 @@ export function tabKeyTarget(key: string, i: number, count: number, orientation:
   }
 }
 
-/** Underlined tabs with a sliding indicator (the Effects / Settings tabs). */
+/** The Effects / Settings tabs: a segmented control whose raised half slides. */
 export function Tabs<T extends string>({
   tabs,
   panelId,
@@ -372,7 +563,7 @@ export function Tabs<T extends string>({
   const index = Math.max(0, tabs.findIndex((t) => t.value === value));
   // Up to three tabs share the width equally. Four (Settings) are too wide
   // for equal shares at 340px, so each takes its label's width plus a gap,
-  // and the indicator is placed under the measured tab.
+  // and the raised half is placed behind the measured tab.
   const compact = tabs.length > 3;
   const buttons = useRef<Array<HTMLButtonElement | null>>([]);
   const [bar, setBar] = useState<{ left: number; width: number } | null>(null);
@@ -409,19 +600,27 @@ export function Tabs<T extends string>({
     return () => window.removeEventListener("resize", readOverflow);
   }, [compact, index]);
   const fade = `linear-gradient(to right, ${overflow.left ? "transparent, black 28px" : "black"}, ${overflow.right ? "black calc(100% - 28px), transparent" : "black"})`;
-  const width = 100 / tabs.length;
   return (
     <div
       ref={row}
       onScroll={compact ? readOverflow : undefined}
       style={compact && (overflow.left || overflow.right) ? { maskImage: fade, WebkitMaskImage: fade } : undefined}
-      className={`mx-5 shrink-0 border-b border-subtle ${compact ? "clipy-tab-scroll overflow-x-auto" : "relative"}`}
+      className={`mx-4 mb-1 shrink-0 rounded-[14px] bg-row p-[3px] ${compact ? "clipy-tab-scroll overflow-x-auto" : ""}`}
     >
       <div
-        className={compact ? "relative flex w-max min-w-full justify-between gap-4" : "flex"}
+        className={compact ? "relative flex w-max min-w-full" : "relative flex"}
         role="tablist"
         aria-label={label}
       >
+        <span
+          aria-hidden="true"
+          className="clipy-thumb inset-y-0 left-0 rounded-[11px]"
+          style={
+            compact
+              ? { width: bar?.width ?? 0, transform: `translateX(${bar?.left ?? 0}px)` }
+              : { width: `${100 / tabs.length}%`, transform: `translateX(${index * 100}%)` }
+          }
+        />
         {tabs.map((tab, i) => (
           <button
             key={tab.value}
@@ -442,28 +641,14 @@ export function Tabs<T extends string>({
             }}
             aria-selected={tab.value === value}
             onClick={() => onChange(tab.value)}
-            className={`${compact ? "flex-none text-[13px]" : "flex-1 text-[15px]"} whitespace-nowrap pb-3 pt-2 font-semibold transition-colors ${
+            className={`relative rounded-[11px] py-2 font-semibold transition-colors ${compact ? "flex-auto px-2.5 text-[13px]" : "min-w-0 flex-1 px-1 text-[14px]"} whitespace-nowrap ${
               tab.value === value ? "text-ink-text" : "text-ink-secondary hover:text-ink-text"
             }`}
           >
             {tab.label}
           </button>
         ))}
-        {compact && (
-          <span
-            aria-hidden="true"
-            className="absolute bottom-0 left-0 h-[3px] rounded-full bg-flash-500 transition-transform duration-200 ease-out"
-            style={{ width: bar?.width ?? 0, transform: `translateX(${bar?.left ?? 0}px)` }}
-          />
-        )}
       </div>
-      {!compact && (
-        <span
-          aria-hidden="true"
-          className="absolute bottom-[-1px] left-0 h-[3px] rounded-full bg-flash-500 transition-transform duration-200 ease-out"
-          style={{ width: `${width}%`, transform: `translateX(${index * 100}%)` }}
-        />
-      )}
     </div>
   );
 }
@@ -484,7 +669,8 @@ export interface MenuItem<T extends string> {
 
 /**
  * Floating menu anchored under a row. Owns its own outside-click/Escape
- * dismissal so callers only track `open`.
+ * dismissal so callers only track `open`. With a list as its `value` it is
+ * for picking several, and stays open.
  */
 export function Menu<T extends string>({
   open,
@@ -498,7 +684,7 @@ export function Menu<T extends string>({
   open: boolean;
   onClose: () => void;
   items: MenuItem<T>[];
-  value: T;
+  value: T | readonly T[];
   onSelect: (v: T) => void;
   onAction?: (v: T) => void;
   ariaLabel: string;
@@ -525,16 +711,17 @@ export function Menu<T extends string>({
     };
   }, [open, onClose]);
   if (!open) return null;
+  const several = Array.isArray(value);
   const primary = items.filter((i) => !i.more);
   const more = items.filter((i) => i.more);
   const renderItem = (item: MenuItem<T>) => {
-    const selected = item.value === value;
+    const selected = several ? value.includes(item.value) : item.value === value;
     const disabled = item.disabled === true;
     const action = item.action && onAction ? item.action : null;
     const pick = () => {
       if (disabled) return;
       onSelect(item.value);
-      onClose();
+      if (!several) onClose();
     };
     const act = () => {
       if (disabled) return;
@@ -546,7 +733,7 @@ export function Menu<T extends string>({
     return (
       <div
         key={item.value}
-        role="menuitemradio"
+        role={several ? "menuitemcheckbox" : "menuitemradio"}
         aria-checked={selected}
         aria-disabled={disabled || undefined}
         tabIndex={disabled ? -1 : 0}
@@ -604,7 +791,7 @@ export function Menu<T extends string>({
       ref={ref}
       role="menu"
       aria-label={ariaLabel}
-      className="absolute left-0 right-0 top-0 z-40 max-h-[420px] overflow-y-auto rounded-2xl bg-surface py-1 shadow-pop animate-pop-in"
+      className="absolute left-0 right-0 top-0 z-40 max-h-[420px] border border-subtle overflow-y-auto rounded-2xl bg-surface py-1 shadow-pop animate-pop-in"
     >
       {primary.map(renderItem)}
       {more.length > 0 && (
@@ -666,15 +853,18 @@ export function PrimaryButton({
   onClick,
   disabled,
   tone = "brand",
+  start = false,
 }: {
   children: ReactNode;
   onClick: () => void;
   disabled?: boolean;
   tone?: "brand" | "neutral" | "danger";
+  /** The recorder's Start button: a record ring, and Tip hops as it is about to be pressed. */
+  start?: boolean;
 }) {
   const toneClass =
     tone === "brand"
-      ? "bg-flash-500 text-white hover:bg-flash-600"
+      ? "bg-flash-500 text-white shadow-action hover:bg-flash-600"
       : tone === "danger"
         ? "bg-status-error-soft text-status-error hover:bg-status-error-line/40"
         : "bg-row text-ink-text hover:bg-row-hover";
@@ -683,8 +873,9 @@ export function PrimaryButton({
       type="button"
       onClick={onClick}
       disabled={disabled}
-      className={`w-full rounded-2xl py-3.5 text-[17px] font-bold transition-colors disabled:opacity-60 ${toneClass}`}
+      className={`clipy-press flex w-full items-center justify-center gap-2 rounded-2xl px-3 py-3.5 text-[17px] font-bold disabled:opacity-60 ${start ? "clipy-start" : ""} ${toneClass}`}
     >
+      {start && <span className="clipy-rec shrink-0" aria-hidden="true" />}
       {children}
     </button>
   );

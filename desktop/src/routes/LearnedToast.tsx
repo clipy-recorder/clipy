@@ -12,8 +12,8 @@ import { useDesktopT } from "../lib/messages";
 /**
  * The corner pop-up shown when "Learn from my edits" adds words to the
  * dictionary (`learned_toast.rs`): which words, and Undo. It never takes
- * focus, and Rust hides it 10 s after it appears unless the pointer is over
- * it.
+ * focus, and Rust hides it 10 s after it appears unless the pointer is
+ * moving over it.
  */
 export default function LearnedToast() {
   const t = useDesktopT();

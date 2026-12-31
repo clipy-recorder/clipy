@@ -1,7 +1,7 @@
 import { listen } from "@tauri-apps/api/event";
 import { invoke } from "@tauri-apps/api/core";
 import { ANNOTATION_COLORS, ANNOTATION_WIDTH_MAX, ANNOTATION_WIDTH_MIN, clearAnnotations, getAnnotationColor, getAnnotationWidth, setAnnotationColor, setAnnotationWidth, type AnnotationColor } from "../lib/annotation";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from "react";
 import { ask } from "@tauri-apps/plugin-dialog";
 import { useTranslations } from "use-intl";
 import { LazyStore } from "@tauri-apps/plugin-store";
@@ -33,8 +33,30 @@ import {
 } from "../lib/bridge";
 import { formatHotkey } from "../lib/hotkey";
 
-function isPrimaryPointer(event: ReactPointerEvent<HTMLButtonElement> | ReactKeyboardEvent<HTMLButtonElement>): boolean {
-  return "key" in event ? isActivationKey(event) && !event.repeat : event.button === 0;
+/** What can press a dock button: the pointer, a key, or assistive tech's click. */
+type DockPress =
+  | ReactPointerEvent<HTMLButtonElement>
+  | ReactKeyboardEvent<HTMLButtonElement>
+  | ReactMouseEvent<HTMLButtonElement>;
+
+/**
+ * VoiceOver, Voice Control and Switch Control press a button with a click of
+ * its own: no pointer or key event comes first, and `detail` is 0. A mouse
+ * click counts from 1 and was already handled on pointerdown.
+ */
+function assistivePress(press: (event: ReactMouseEvent<HTMLButtonElement>) => void) {
+  return (event: ReactMouseEvent<HTMLButtonElement>) => {
+    if (event.detail === 0) press(event);
+  };
+}
+
+function isPrimaryPointer(event: DockPress): boolean {
+  if (!("key" in event)) return event.button === 0;
+  if (!isActivationKey(event)) return false;
+  // Repeats too: an unprevented one makes the browser click the button, which
+  // `assistivePress` would take for a press of its own.
+  event.preventDefault();
+  return !event.repeat;
 }
 
 function isActivationKey(event: ReactKeyboardEvent<HTMLButtonElement>): boolean {
@@ -301,6 +323,10 @@ export default function StopControls() {
     return () => { disposed = true; };
   }, [phase]);
 
+  // One subscription for the life of the window, not one per phase. Tauri
+  // registers a listener in the page a moment after `listen` resolves, and
+  // dropping it before that throws "undefined ... handlerId". Phases
+  // can change that fast when a take starts.
   useEffect(() => {
     let disposed = false;
     const off: (() => void)[] = [];
@@ -308,11 +334,16 @@ export default function StopControls() {
     keep(listen<boolean>("annotation-mode", ({ payload }) => { if (!disposed) setFlareOn(payload); }));
     keep(listen<AnnotationColor>("annotation-color", ({ payload }) => { if (!disposed) setColor(payload); }));
     keep(listen<string>("recorder-action-error", ({ payload }) => { if (!disposed) setActionError(payload); }));
+    return () => { disposed = true; off.forEach((fn) => fn()); };
+  }, []);
+
+  useEffect(() => {
+    let disposed = false;
     void getAnnotationColor().then((color) => { if (!disposed) setColor(color); }).catch(() => {});
     void getAnnotationWidth().then((width) => { if (!disposed) setPenWidth(width); }).catch(() => {});
     void invoke<{ action: string; hotkey: string; registered: boolean }[]>("get_recorder_shortcuts")
       .then((items) => { if (!disposed) setActionShortcuts(Object.fromEntries(items.filter((item) => item.registered).map((item) => [item.action, formatHotkey(item.hotkey)]))); }).catch(() => {});
-    return () => { disposed = true; off.forEach((fn) => fn()); };
+    return () => { disposed = true; };
   }, [phase]);
 
   // This window is sized to the dock, so the document never has anything to
@@ -468,7 +499,7 @@ export default function StopControls() {
     }
   };
 
-  const handleStopPointerDown = (event: ReactPointerEvent<HTMLButtonElement>) => {
+  const handleStopPointerDown = (event: DockPress) => {
     if (!isPrimaryPointer(event)) return;
     event.preventDefault();
     void handleStopRequest();
@@ -500,7 +531,7 @@ export default function StopControls() {
     }
   };
 
-  const handleDiscardPointerDown = (event: ReactPointerEvent<HTMLButtonElement>) => {
+  const handleDiscardPointerDown = (event: DockPress) => {
     if (!isPrimaryPointer(event)) return;
     event.preventDefault();
     void discardCurrentRecording();
@@ -512,7 +543,7 @@ export default function StopControls() {
     void discardCurrentRecording();
   };
 
-  const handleCameraPointerDown = async (event: ReactPointerEvent<HTMLButtonElement> | ReactKeyboardEvent<HTMLButtonElement>) => {
+  const handleCameraPointerDown = async (event: DockPress) => {
     if (!isPrimaryPointer(event)) return;
     event.preventDefault();
     if (!cameraRecordable) return;
@@ -524,7 +555,7 @@ export default function StopControls() {
     }
   };
 
-  const handleFlarePointerDown = async (event: ReactPointerEvent<HTMLButtonElement> | ReactKeyboardEvent<HTMLButtonElement>) => {
+  const handleFlarePointerDown = async (event: DockPress) => {
     if (!isPrimaryPointer(event)) return;
     event.preventDefault();
     dismissCoach(true);
@@ -536,7 +567,7 @@ export default function StopControls() {
     }
   };
 
-  const handlePause = async (e: ReactPointerEvent<HTMLButtonElement> | ReactKeyboardEvent<HTMLButtonElement>) => {
+  const handlePause = async (e: DockPress) => {
               if (!isPrimaryPointer(e)) return;
               e.preventDefault();
               try {
@@ -550,7 +581,7 @@ export default function StopControls() {
               }
             };
 
-  const handleMic = async (e: ReactPointerEvent<HTMLButtonElement> | ReactKeyboardEvent<HTMLButtonElement>) => {
+  const handleMic = async (e: DockPress) => {
                 if (!isPrimaryPointer(e)) return;
                 e.preventDefault();
                 if (!micActive) return;
@@ -563,7 +594,13 @@ export default function StopControls() {
                 }
               };
 
-  const handleCollapse = (next: boolean) => (event: ReactPointerEvent<HTMLButtonElement> | ReactKeyboardEvent<HTMLButtonElement>) => {
+  const handleNotes = (event: DockPress) => {
+    if (!isPrimaryPointer(event)) return;
+    event.preventDefault();
+    void toggleNotesWindow().then(setNotesOpen).catch(() => {});
+  };
+
+  const handleCollapse = (next: boolean) => (event: DockPress) => {
     if (!isPrimaryPointer(event)) return;
     event.preventDefault();
     if (next) {
@@ -615,6 +652,7 @@ export default function StopControls() {
             ref={peekRef}
             onPointerDown={handleCollapse(false)}
             onKeyDown={handleCollapse(false)}
+            onClick={assistivePress(handleCollapse(false))}
             aria-label={isPaused ? t("showControlsPaused") : t("showControls")}
             {...tipProps(isPaused ? t("showControlsPausedTip") : t("showControlsTip"))}
             className={`hud-peek hud-peek-${notchEdge} inline-flex h-full shrink-0 items-center justify-center text-white`}
@@ -635,6 +673,7 @@ export default function StopControls() {
           type="button"
           onPointerDown={handleStopPointerDown}
           onKeyDown={handleStopKeyDown}
+          onClick={assistivePress(handleStopPointerDown)}
           disabled={busy}
           aria-label={isCountdown ? t("cancelRecording") : t("stopRecording")}
           {...tipProps(
@@ -656,6 +695,7 @@ export default function StopControls() {
             type="button"
             onPointerDown={handlePause}
             onKeyDown={handlePause}
+            onClick={assistivePress(handlePause)}
             aria-label={isPaused ? t("resume") : t("pause")}
             {...tipProps(shortcutHint("pause", isPaused ? t("resume") : t("pause")))}
             aria-pressed={isPaused}
@@ -678,6 +718,7 @@ export default function StopControls() {
           type="button"
           onPointerDown={handleDiscardPointerDown}
           onKeyDown={handleDiscardKeyDown}
+          onClick={assistivePress(handleDiscardPointerDown)}
           disabled={busy}
           aria-label={isCountdown ? t("cancelRecording") : t("discardRecording")}
           {...tipProps(isCountdown ? t("cancelNothingSaved") : t("discardNothingSaved"))}
@@ -693,7 +734,9 @@ export default function StopControls() {
         {!isCountdown && (
           <button
             type="button"
-            onPointerDown={(e) => { if (!isPrimaryPointer(e)) return; e.preventDefault(); void toggleNotesWindow().then(setNotesOpen).catch(() => {}); }}
+            onPointerDown={handleNotes}
+            onKeyDown={handleNotes}
+            onClick={assistivePress(handleNotes)}
             aria-label={notesOpen ? t("hideNotes") : t("showNotes")}
             aria-pressed={notesOpen}
             {...tipProps(notesOpen ? t("hideNotesTip") : t("showNotesTip"))}
@@ -711,6 +754,7 @@ export default function StopControls() {
             ref={flareButtonRef}
             onPointerDown={handleFlarePointerDown}
             onKeyDown={handleFlarePointerDown}
+            onClick={assistivePress(handleFlarePointerDown)}
             aria-label={flareOn ? t("stopAnnotating") : t("annotate")}
             {...tipProps(shortcutHint("annotation", flareOn ? t("stopAnnotatingTip") : t("annotateTip")))}
             aria-pressed={flareOn}
@@ -728,6 +772,7 @@ export default function StopControls() {
             type="button"
             onPointerDown={handleCameraPointerDown}
             onKeyDown={handleCameraPointerDown}
+            onClick={assistivePress(handleCameraPointerDown)}
             aria-label={
               !cameraRecordable
                 ? t("cameraNotRecorded")
@@ -762,6 +807,7 @@ export default function StopControls() {
               type="button"
               onPointerDown={handleMic}
               onKeyDown={handleMic}
+              onClick={assistivePress(handleMic)}
               aria-label={
                 !micActive
                   ? t("noMic")
@@ -805,6 +851,7 @@ export default function StopControls() {
             ref={collapseButtonRef}
             onPointerDown={handleCollapse(true)}
             onKeyDown={handleCollapse(true)}
+            onClick={assistivePress(handleCollapse(true))}
             aria-label={t("hideControls")}
             {...tipProps(t("hideControlsTip"))}
             className={dockButton()}
@@ -884,6 +931,7 @@ export default function StopControls() {
             type="button"
             onPointerDown={handleFlarePointerDown}
             onKeyDown={handleFlarePointerDown}
+            onClick={assistivePress(handleFlarePointerDown)}
             className="hud-done"
           >
             {t("done")}

@@ -19,6 +19,8 @@ fn main() {
             .flag("-mmacosx-version-min=12.3")
             .compile("clipy_clipboard");
         println!("cargo:rustc-link-lib=framework=AppKit");
+        // AX focus restore for Talk pastes (clipboard_mac.m).
+        println!("cargo:rustc-link-lib=framework=ApplicationServices");
         println!("cargo:rustc-link-lib=framework=Carbon");
         // Talk and dictation cues played in-process (sound_cue.rs).
         println!("cargo:rerun-if-changed=src/sound_cue_mac.m");
@@ -27,6 +29,14 @@ fn main() {
             .flag("-fobjc-arc")
             .flag("-mmacosx-version-min=12.3")
             .compile("clipy_sound_cue");
+        // Finding System Settings and dragging Clipy into its list
+        // (permission_guide.rs).
+        println!("cargo:rerun-if-changed=src/permission_guide_mac.m");
+        cc::Build::new()
+            .file("src/permission_guide_mac.m")
+            .flag("-fobjc-arc")
+            .flag("-mmacosx-version-min=12.3")
+            .compile("clipy_permission_guide");
         println!("cargo:rerun-if-changed=src/camera_effects.m");
         cc::Build::new()
             .file("src/camera_effects.m")
@@ -65,7 +75,14 @@ fn main() {
         println!("cargo:rustc-link-lib=framework=NaturalLanguage");
         // SpeechAnalyzer (macOS 26) is Swift-only, so its live engine is a
         // small Swift static library behind the same C surface.
-        build_speech_analyzer();
+        build_swift(
+            "src/local/speech_analyzer.swift",
+            "ClipySpeechAnalyzer",
+            "clipy_speech_analyzer",
+        );
+        // Apple's on-device model for Do is Swift-only too.
+        build_swift("src/act/on_device.swift", "ClipyOnDevice", "clipy_on_device");
+
         // Experiment: Parakeet on the Neural Engine, a separate dylib the app
         // opens at runtime. Off unless CLIPY_PARAKEET_ANE=1.
         build_parakeet();
@@ -102,18 +119,17 @@ fn main() {
     }
 }
 
-/// Compiles `src/local/speech_analyzer.swift` into a static library and adds
+/// Compiles a Swift file into a static library and adds
 /// the Swift runtime search paths its autolink entries need. The runtime ships
 /// in macOS (`/usr/lib/swift`, macOS 10.14.4+, Concurrency 12+), so nothing is
 /// bundled; the SDK's `.tbd` stubs satisfy the linker and the toolchain's
 /// `macosx` folder holds the small static back-deployment shims.
 #[cfg(target_os = "macos")]
-fn build_speech_analyzer() {
+fn build_swift(source: &str, module: &str, name: &str) {
     use std::path::PathBuf;
     use std::process::Command;
 
-    const SOURCE: &str = "src/local/speech_analyzer.swift";
-    println!("cargo:rerun-if-changed={SOURCE}");
+    println!("cargo:rerun-if-changed={source}");
 
     let xcrun = |args: &[&str]| -> String {
         let output = Command::new("xcrun")
@@ -134,7 +150,7 @@ fn build_speech_analyzer() {
         other => panic!("unsupported macOS target architecture for Swift: {other:?}"),
     };
     let out = PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR"));
-    let library = out.join("libclipy_speech_analyzer.a");
+    let library = out.join(format!("lib{name}.a"));
     let module_cache = out.join("swift-module-cache");
     let target = format!("{arch}-apple-macos12.3");
 
@@ -142,18 +158,18 @@ fn build_speech_analyzer() {
         .args(["--sdk", "macosx", "swiftc"])
         .args(["-parse-as-library", "-emit-library", "-static"])
         .args(["-swift-version", "5", "-O"])
-        .args(["-module-name", "ClipySpeechAnalyzer"])
+        .args(["-module-name", module])
         .args(["-target", &target])
         .arg("-module-cache-path")
         .arg(&module_cache)
         .arg("-o")
         .arg(&library)
-        .arg(SOURCE)
+        .arg(source)
         .output()
         .expect("xcrun swiftc could not run; install Xcode or the Command Line Tools");
     assert!(
         output.status.success(),
-        "swiftc failed for {SOURCE}:\n{}{}",
+        "swiftc failed for {source}:\n{}{}",
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
@@ -168,7 +184,13 @@ fn build_speech_analyzer() {
         .expect("swiftc is not inside a toolchain usr/bin folder");
 
     println!("cargo:rustc-link-search=native={}", out.display());
-    println!("cargo:rustc-link-lib=static=clipy_speech_analyzer");
+    println!("cargo:rustc-link-lib=static={name}");
+    // Weak: only macOS 26 has it. An older SDK does not know it at all.
+    if source.ends_with("on_device.swift")
+        && sdk.join("System/Library/Frameworks/FoundationModels.framework").exists()
+    {
+        println!("cargo:rustc-link-arg=-Wl,-weak_framework,FoundationModels");
+    }
     println!(
         "cargo:rustc-link-search=native={}",
         sdk.join("usr/lib/swift").display()

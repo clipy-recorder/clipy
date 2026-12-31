@@ -1,12 +1,8 @@
-import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { open } from "@tauri-apps/plugin-shell";
 import { useTranslations } from "use-intl";
 import {
-  getClipboardHistoryEnabled,
-  getClipboardKeyClash,
   getLoginItemStatus,
-  getRecorderShortcuts,
-  setClipboardHistoryEnabled,
   setLaunchAtLogin,
   setLocalRetentionDays,
   type AudioDeviceDto,
@@ -14,7 +10,6 @@ import {
   type CameraLookDto,
   type DesktopUser,
   type LoginItemStatus,
-  type RecorderShortcutDto,
   type VideoOptionsDto,
   type WebcamDeviceDto,
   type WebcamLayoutDto,
@@ -22,7 +17,6 @@ import {
   type WebcamSizeDto,
   type WindowCaptureModeDto,
 } from "../../lib/bridge";
-import { formatHotkey } from "../../lib/hotkey";
 import { showWhatsNewWindow } from "../../lib/whatsNew";
 import { deviceName, isLinux, isMacOS, isWindows, osName } from "../../lib/platform";
 import { LOCALES, LOCALE_INFO, useLanguageChoice, type LanguageChoice } from "../../lib/i18n";
@@ -32,14 +26,20 @@ import { LOCAL_EDITION } from "../../lib/edition";
 import { LocalPreferences } from "../../edition-local/LocalPreferences";
 import { CameraLookRows } from "./CameraLookRows";
 import { CameraViewRows } from "./CameraViewRows";
+import { Avatar } from "./AccountMenu";
 import { AdvancedTab } from "./AdvancedTab";
+import { ClipboardTab } from "./ClipboardTab";
+import { DoTab } from "./DoTab";
+import { ReportTab } from "./ReportTab";
 import { ShortcutsEditor } from "./ShortcutsEditor";
+import { ShowTab } from "./ShowTab";
 import { TranscriptionTab } from "./TranscriptionTab";
 import { WindowCaptureChoice } from "./WindowCaptureChoice";
+import { useClipboardHistorySetting } from "./useClipboardHistorySetting";
 import { RecordingsLocationRow } from "../RecordingsLocation";
-import { Icon, InlineSelect, PrimaryButton, SectionTitle, SettingRow, Switch, tabKeyTarget, type IconName } from "./ui";
+import { Badge, Icon, InlineSelect, PrimaryButton, SectionTitle, SettingRow, Switch, tabKeyTarget, type IconName } from "./ui";
 
-export type SettingsTab = "enhance" | "video" | "transcription" | "preferences" | "shortcuts" | "advanced";
+export type SettingsTab = "enhance" | "video" | "transcription" | "show" | "clipboard" | "preferences" | "do" | "shortcuts" | "advanced" | "report";
 
 /**
  * Transcription has its own tab in the official app, Mac and Windows (the
@@ -53,18 +53,27 @@ export const SETTINGS_TABS: SettingsTab[] = [
   "enhance",
   "video",
   ...(HAS_TRANSCRIPTION_TAB ? (["transcription"] as const) : []),
+  // Clipy Local on Windows has no talk keys (`talk.rs`, supported_here).
+  ...(LOCAL_EDITION && isWindows ? [] : (["show"] as const)),
+  "clipboard",
   "preferences",
+  "do",
   "shortcuts",
   "advanced",
+  "report",
 ];
 
 const TAB_ICONS: Record<SettingsTab, IconName> = {
   enhance: "sparkle",
   video: "video",
   transcription: "waveform",
+  show: "mic",
+  clipboard: "paste",
   preferences: "settings",
+  do: "cursor",
   shortcuts: "keyboard",
   advanced: "bug",
+  report: "mail",
 };
 
 /** The last "Check for updates" run from Settings, shown under that row. */
@@ -106,7 +115,7 @@ export interface SettingsSheetProps {
   /** The account's real plan; `isPro` above is the resolution gate, which
    *  local recordings also lift. */
   accountIsPro: boolean;
-  onUpgradePlan: () => void;
+  onUpgradePlan: (page?: string) => void;
   countdownSeconds: number;
   onCountdown: (seconds: number) => void;
   webcamMirrored: boolean;
@@ -135,6 +144,7 @@ export interface SettingsSheetProps {
   onShowRecordingControls: (enabled: boolean) => Promise<void>;
   hotkey: string;
   onHotkeyChange: (hotkey: string) => Promise<void>;
+  onResetShortcuts: () => Promise<void>;
   showInDock: boolean;
   onShowInDock: (enabled: boolean) => Promise<void>;
   openLocalArec: boolean;
@@ -155,8 +165,7 @@ export interface SettingsSheetProps {
 }
 
 /**
- * Settings in six tabs (five in Clipy Local): Enhance, Video & audio,
- * Transcription, Preferences, Shortcuts and Advanced, shown in the Settings window
+ * Settings in tabs (`SETTINGS_TABS`), shown in the Settings window
  * (`routes/SettingsWindow.tsx`) with the tabs as a sidebar. It is the only
  * place Settings appears: every Settings button in the popover opens that
  * window (the popover's compact sheet is gone).
@@ -174,8 +183,7 @@ export function SettingsSheet(p: SettingsSheetProps) {
   const [loginItem, setLoginItem] = useState<LoginItemStatus | null>(null);
   const [loginItemError, setLoginItemError] = useState<string | null>(null);
   const [saving, setSaving] = useState<string | null>(null);
-  const [clipboardHistory, setClipboardHistory] = useState<boolean | null>(null);
-  const [clipboardError, setClipboardError] = useState<string | null>(null);
+  const clipboard = useClipboardHistorySetting();
   // Rust owns the retention period: null until the first listing reports it.
   const [retentionDays, setRetentionDays] = useState<number | null>(null);
   const [retentionError, setRetentionError] = useState<string | null>(null);
@@ -190,54 +198,6 @@ export function SettingsSheet(p: SettingsSheetProps) {
       .then(action)
       .catch((err: unknown) => setActionError(errorText(err)));
   };
-
-  // The subtitle names the key that actually opens the picker right now.
-  const [clipboardKey, setClipboardKey] = useState<RecorderShortcutDto | null>(null);
-  const [clipboardClash, setClipboardClash] = useState<string | null>(null);
-  const onShortcutsChange = useCallback((rows: RecorderShortcutDto[]) => {
-    setClipboardKey(rows.find((row) => row.action === "clipboard_history") ?? null);
-    getClipboardKeyClash().then(setClipboardClash).catch(() => setClipboardClash(null));
-  }, []);
-  const refreshClipboardKey = useCallback(() => {
-    getRecorderShortcuts().then(onShortcutsChange).catch(() => {});
-  }, [onShortcutsChange]);
-
-  useEffect(() => {
-    const refresh = () => {
-      getClipboardHistoryEnabled().then(setClipboardHistory).catch((err) => setClipboardError(String(err)));
-      refreshClipboardKey();
-    };
-    refresh();
-    // The popover and the Settings window can both be open: read again on
-    // focus so a change made in one shows in the other.
-    window.addEventListener("focus", refresh);
-    return () => window.removeEventListener("focus", refresh);
-  }, [refreshClipboardKey]);
-
-  const toggleClipboardHistory = async (enabled: boolean) => {
-    setSaving("clipboard");
-    setClipboardError(null);
-    try {
-      await setClipboardHistoryEnabled(enabled);
-      setClipboardHistory(enabled);
-    } catch (err) {
-      setClipboardError(String(err));
-      // A partial failure (off, but the file could not be deleted) still
-      // changed the state, so show what it is now.
-      getClipboardHistoryEnabled().then(setClipboardHistory).catch(() => {});
-    } finally {
-      setSaving(null);
-      refreshClipboardKey();
-    }
-  };
-
-  const clipboardSubtitle = !clipboardHistory
-    ? t("clipboardSubtitle.off", { device: deviceName })
-    : clipboardKey?.registered
-      ? t("clipboardSubtitle.registered", { hotkey: formatHotkey(clipboardKey.hotkey), device: deviceName })
-      : clipboardKey?.hotkey
-        ? t("clipboardSubtitle.unavailable", { hotkey: formatHotkey(clipboardKey.hotkey) })
-        : t("clipboardSubtitle.noKey");
 
   useEffect(() => {
     if (isWindows) return;
@@ -284,9 +244,7 @@ export function SettingsSheet(p: SettingsSheetProps) {
     }
   };
 
-  const initials = (p.user?.name ?? p.user?.email ?? "").split(/[\s._-]+/).filter(Boolean).slice(0, 2).map((s) => s[0]?.toUpperCase() ?? "").join("") || "·";
-
-  const tabs = SETTINGS_TABS.map((value) => ({ value, label: t(`tabs.${value}`) }));
+  const tabs = SETTINGS_TABS.map((value) => ({ value, label: t(`tabs.${value}`), badge: value === "do" ? t("do.beta") : undefined }));
 
   const body = (
     <>
@@ -470,14 +428,33 @@ export function SettingsSheet(p: SettingsSheetProps) {
           </div>
         )}
 
+        {tab === "show" && (
+          <div key="show" className="clipy-fade-in pb-4">
+            <ShowTab onShortcuts={() => setTab("shortcuts")} />
+          </div>
+        )}
+
+        {tab === "clipboard" && (
+          <div key="clipboard" className="clipy-fade-in pb-4">
+            <ClipboardTab setting={clipboard} onShortcuts={() => setTab("shortcuts")} />
+          </div>
+        )}
+
+        {tab === "do" && (
+          <div key="do" className="clipy-fade-in pb-4">
+            <DoTab onShortcuts={() => setTab("shortcuts")} />
+          </div>
+        )}
+
         {tab === "shortcuts" && (
           <div key="shortcuts" className="clipy-fade-in pb-4">
             <p className="px-5 pb-1 pt-4 text-[12px] leading-snug text-ink-secondary">{t("shortcutsHint")}</p>
             <ShortcutsEditor
               stopHotkey={p.hotkey}
               onStopHotkeyChange={p.onHotkeyChange}
-              onChange={onShortcutsChange}
-              clipboardHistoryEnabled={clipboardHistory}
+              onReset={p.onResetShortcuts}
+              onChange={clipboard.onShortcutsChange}
+              clipboardHistoryEnabled={clipboard.enabled}
             />
           </div>
         )}
@@ -488,18 +465,19 @@ export function SettingsSheet(p: SettingsSheetProps) {
           </div>
         )}
 
+        {tab === "report" && (
+          <div key="report" className="clipy-fade-in pb-4">
+            <ReportTab />
+          </div>
+        )}
+
         {tab === "preferences" && (
           <div key="preferences" className="clipy-fade-in pb-4">
             {!LOCAL_EDITION && <div className="flex items-center gap-4 px-5 pt-5">
-              {/* Pro looks like the website's avatar: a brand-gradient ring and a
-                  crown dot (components/ProfileAvatar.tsx). */}
+              {/* The recorder header's avatar, with the website's crown dot
+                  for Pro (components/ProfileAvatar.tsx). */}
               <span className="relative inline-flex shrink-0" title={p.user && p.accountIsPro ? "Clipy Pro" : undefined /* product name */}>
-                {p.user && p.accountIsPro && <span aria-hidden className="absolute -inset-1 rounded-full bg-gradient-flash" />}
-                {p.user?.avatar_url ? (
-                  <img src={p.user.avatar_url} alt="" className={`h-[64px] w-[64px] shrink-0 rounded-full object-cover ${p.user && p.accountIsPro ? "relative ring-2 ring-sheet-bg" : ""}`} />
-                ) : (
-                  <span className={`flex h-[64px] w-[64px] shrink-0 items-center justify-center rounded-full bg-flash-500 text-[22px] font-bold text-white ${p.user && p.accountIsPro ? "relative ring-2 ring-sheet-bg" : ""}`}>{initials}</span>
-                )}
+                <Avatar user={p.user} isPro={Boolean(p.user && p.accountIsPro)} size={64} />
                 {p.user && p.accountIsPro && (
                   <span className="absolute -bottom-0.5 -right-0.5 flex h-6 w-6 items-center justify-center rounded-full bg-spark-500 text-ink-text ring-2 ring-sheet-bg">
                     <Icon name="crown" size={13} />
@@ -523,7 +501,7 @@ export function SettingsSheet(p: SettingsSheetProps) {
                 </button>
               )}
             </div>}
-            {!LOCAL_EDITION && p.user && !p.accountIsPro && <PlanRow onUpgrade={() => act(p.onUpgradePlan)} />}
+            {!LOCAL_EDITION && p.user && !p.accountIsPro && <PlanRow onUpgrade={(page) => act(() => p.onUpgradePlan(page))} />}
 
             <SectionTitle>{t("sections.language")}</SectionTitle>
             <SettingRow
@@ -581,6 +559,7 @@ export function SettingsSheet(p: SettingsSheetProps) {
             <SettingRow
               title={t("recordingControls.title")}
               subtitle={t("recordingControls.subtitle")}
+              more={t("recordingControls.more")}
               trailing={
                 <Switch
                   checked={p.showRecordingControls}
@@ -595,6 +574,7 @@ export function SettingsSheet(p: SettingsSheetProps) {
             <SettingRow
               title={t("annotate.title")}
               subtitle={t("annotate.subtitle")}
+              more={t("annotate.more")}
               trailing={
                 <Switch
                   checked={p.screenshotEditor}
@@ -605,40 +585,21 @@ export function SettingsSheet(p: SettingsSheetProps) {
               }
             />
 
-            <SectionTitle>{t("sections.clipboard")}</SectionTitle>
-            <SettingRow
-              title={t("clipboardHistory")}
-              subtitle={clipboardSubtitle}
-              trailing={
-                <Switch
-                  checked={clipboardHistory ?? false}
-                  disabled={clipboardHistory === null}
-                  busy={saving === "clipboard"}
-                  onChange={(v) => void toggleClipboardHistory(v)}
-                  label={t("clipboardHistory")}
-                />
+            <SectionTitle
+              more={
+                retentionDays === null
+                  ? undefined
+                  : retentionDays === 0
+                    ? t(LOCAL_EDITION ? "localEditionInfoNever" : "localInfoNever", { device: deviceName })
+                    : t(LOCAL_EDITION ? "localEditionInfo" : "localInfo", { device: deviceName, days: retentionDays })
               }
-            />
-            {clipboardHistory && clipboardKey?.hotkey && clipboardClash && (
-              <p className="px-5 pt-2 text-[12px] leading-snug text-flash-600">
-                {t("clipboardClash", { app: clipboardClash, hotkey: formatHotkey(clipboardKey.hotkey) })}
-              </p>
+            >
+              {t("sections.recordingsOnDevice", { device: deviceName })}
+            </SectionTitle>
+            {/* What leaves the computer stays in sight, not behind the icon. */}
+            {!LOCAL_EDITION && isWindows && (
+              <p className="-mt-1 px-5 pb-2 text-[12px] leading-snug text-ink-secondary">{t("localInfoWindows")}</p>
             )}
-            {clipboardError && <p role="alert" className="px-5 pt-2 text-[12px] text-flash-600">{clipboardError}</p>}
-
-
-            <SectionTitle>{t("sections.recordingsOnDevice", { device: deviceName })}</SectionTitle>
-            <div className="flex gap-3 px-5 pb-2">
-              <span className="mt-0.5 shrink-0 text-ink-secondary">
-                <Icon name="info" size={18} />
-              </span>
-              <p className="text-[12px] leading-snug text-ink-secondary">
-                {retentionDays !== null && (retentionDays === 0
-                  ? t(LOCAL_EDITION ? "localEditionInfoNever" : "localInfoNever", { device: deviceName })
-                  : t(LOCAL_EDITION ? "localEditionInfo" : "localInfo", { device: deviceName, days: retentionDays }))}
-                {!LOCAL_EDITION && isWindows && ` ${t("localInfoWindows")}`}
-              </p>
-            </div>
             {retentionDays !== null && (
               <SettingRow
                 title={t("retention.title")}
@@ -662,6 +623,7 @@ export function SettingsSheet(p: SettingsSheetProps) {
             <SettingRow
               title={t("openArec.title")}
               subtitle={t("openArec.subtitle")}
+              more={t("openArec.more")}
               trailing={
                 <Switch
                   checked={p.openLocalArec}
@@ -671,7 +633,8 @@ export function SettingsSheet(p: SettingsSheetProps) {
                 />
               }
             />
-            <div className="[&>section]:mx-5 [&>section]:mt-0">
+            {/* The row above ends in a divider, so the box needs its own gap. */}
+            <div className="[&>section]:mx-5 [&>section]:mt-4">
               <LocalModePanel signedIn={LOCAL_EDITION || Boolean(p.user)} onRetentionDays={setRetentionDays} />
             </div>
 
@@ -727,14 +690,14 @@ function SettingsWindowLayout({
   panelId,
 }: {
   title: string;
-  tabs: Array<{ value: SettingsTab; label: string }>;
+  tabs: Array<{ value: SettingsTab; label: string; badge?: string }>;
   tab: SettingsTab;
   onTab: (tab: SettingsTab) => void;
   body: ReactNode;
   panelId: string;
 }) {
   const buttons = useRef<Array<HTMLButtonElement | null>>([]);
-  const current = tabs.find((item) => item.value === tab)?.label ?? title;
+  const current = tabs.find((item) => item.value === tab);
   return (
     <main className="clipy-settings flex h-screen w-screen overflow-hidden bg-surface text-ink-text">
       <nav
@@ -776,6 +739,7 @@ function SettingsWindowLayout({
               >
                 <Icon name={TAB_ICONS[item.value]} size={17} className={active ? "text-flash-600" : undefined} />
                 <span className="min-w-0 flex-1 truncate">{item.label}</span>
+                {item.badge && <>{" "}<Badge>{item.badge}</Badge></>}
               </button>
             );
           })}
@@ -783,8 +747,9 @@ function SettingsWindowLayout({
       </nav>
       <section className="flex min-w-0 flex-1 flex-col">
         <header data-tauri-drag-region className={`shrink-0 select-none border-b border-subtle px-8 pb-3 ${isMacOS ? "pt-9" : "pt-6"}`}>
-          <h1 data-tauri-drag-region className="text-[22px] font-bold tracking-tight text-ink-text">
-            {current}
+          <h1 data-tauri-drag-region className="flex items-center gap-2 text-[22px] font-bold tracking-tight text-ink-text">
+            {current?.label ?? title}
+            {current?.badge && <>{" "}<Badge>{current.badge}</Badge></>}
           </h1>
         </header>
         <div id={panelId} role="tabpanel" aria-labelledby={`${panelId}-${tab}`} className="clipy-scroll">

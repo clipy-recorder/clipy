@@ -149,6 +149,10 @@ pub(crate) struct CaptureHealthReport {
     pub video_ts_corrections: Option<u64>,
     /// Video packets the muxer still refused and that were skipped.
     pub video_packets_dropped: Option<u64>,
+    /// How the encoder was chosen (self-tested, which were passed over) and
+    /// how its output went (`encoder_health`). Windows and Linux pump only;
+    /// the Mac pump leaves it out.
+    pub video_encoder_detail: Option<crate::encoder::VideoEncoderReport>,
 }
 
 impl CaptureHealthReport {
@@ -164,6 +168,14 @@ impl CaptureHealthReport {
         }
         if let Some(count) = self.video_packets_dropped {
             out.push(("video_packets_dropped", serde_json::json!(count)));
+        }
+        if let Some(detail) = &self.video_encoder_detail {
+            out.push((
+                "video_encoder_self_tested",
+                serde_json::json!(detail.self_tested),
+            ));
+            out.push(("video_bad_output", serde_json::json!(detail.bad_output)));
+            out.push(("video_encoder_retired", serde_json::json!(detail.retired)));
         }
         out
     }
@@ -244,6 +256,130 @@ pub(crate) fn apply_capture_health(diagnostics: &mut serde_json::Value, report: 
     }
     for (key, value) in report.encoder_measures() {
         health[key] = value;
+    }
+    if let Some(detail) = &report.video_encoder_detail {
+        if !detail.skipped.is_empty() {
+            health["video_encoders_skipped"] = serde_json::json!(detail.skipped);
+        }
+        if let Some(first) = detail.first_bad_output {
+            health["video_bad_output_first"] = serde_json::json!(first);
+        }
+    }
+}
+
+/// The computer's graphics adapters, for the recording diagnostics and the
+/// encoder-output event: which GPU a hardware encoder ran on. Product names
+/// only (DXGI's adapter description), no serials or driver paths.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct GpuAdapters {
+    /// Hardware adapters' names, first (primary) first, `; ` between them,
+    /// at most 160 characters.
+    pub renderer: String,
+    /// The primary adapter's maker: `nvidia`, `amd`, `intel`, `qualcomm`,
+    /// `microsoft` or `other`.
+    pub vendor: &'static str,
+}
+
+/// The maker for a PCI vendor id, with the slugs the web recorder's
+/// `gpu_vendor` uses.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub(crate) fn gpu_vendor_slug(vendor_id: u32) -> &'static str {
+    match vendor_id {
+        0x10de => "nvidia",
+        0x1002 | 0x1022 => "amd",
+        0x8086 => "intel",
+        0x5143 | 0x4d4f_4351 => "qualcomm",
+        0x1414 => "microsoft",
+        _ => "other",
+    }
+}
+
+/// `GpuAdapters` from (name, PCI vendor id) pairs, primary first.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub(crate) fn gpu_adapters_from(adapters: &[(String, u32)]) -> Option<GpuAdapters> {
+    let (_, primary) = adapters.first()?;
+    let mut renderer = String::new();
+    for (name, _) in adapters {
+        let name: String = name
+            .chars()
+            .filter(|c| !c.is_control())
+            .collect::<String>()
+            .trim()
+            .to_owned();
+        if name.is_empty() {
+            continue;
+        }
+        let next = if renderer.is_empty() {
+            name
+        } else {
+            format!("{renderer}; {name}")
+        };
+        if next.chars().count() > 160 {
+            break;
+        }
+        renderer = next;
+    }
+    (!renderer.is_empty()).then(|| GpuAdapters {
+        renderer,
+        vendor: gpu_vendor_slug(*primary),
+    })
+}
+
+/// Read once per run (DXGI on Windows); `None` elsewhere or on failure.
+pub(crate) fn gpu_adapters() -> Option<GpuAdapters> {
+    static ADAPTERS: std::sync::OnceLock<Option<GpuAdapters>> = std::sync::OnceLock::new();
+    ADAPTERS
+        .get_or_init(|| {
+            #[cfg(target_os = "windows")]
+            {
+                gpu_adapters_from(&windows_gpu::hardware_adapters())
+            }
+            #[cfg(not(target_os = "windows"))]
+            {
+                None
+            }
+        })
+        .clone()
+}
+
+#[cfg(target_os = "windows")]
+mod windows_gpu {
+    use windows::Win32::Graphics::Dxgi::{
+        CreateDXGIFactory1, IDXGIFactory1, DXGI_ADAPTER_DESC1, DXGI_ADAPTER_FLAG_SOFTWARE,
+    };
+
+    /// Hardware adapters in DXGI's order (the primary first), as
+    /// (description, PCI vendor id). The Basic Render Driver is left out.
+    pub(super) fn hardware_adapters() -> Vec<(String, u32)> {
+        let mut out = Vec::new();
+        // SAFETY: plain DXGI factory calls; every COM object is dropped
+        // (released) before returning.
+        let Ok(factory) = (unsafe { CreateDXGIFactory1::<IDXGIFactory1>() }) else {
+            return out;
+        };
+        for index in 0..8u32 {
+            let Ok(adapter) = (unsafe { factory.EnumAdapters1(index) }) else {
+                break;
+            };
+            let Ok(desc): windows::core::Result<DXGI_ADAPTER_DESC1> =
+                (unsafe { adapter.GetDesc1() })
+            else {
+                continue;
+            };
+            if desc.Flags & (DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32) != 0 {
+                continue;
+            }
+            let len = desc
+                .Description
+                .iter()
+                .position(|c| *c == 0)
+                .unwrap_or(desc.Description.len());
+            out.push((
+                String::from_utf16_lossy(&desc.Description[..len]),
+                desc.VendorId,
+            ));
+        }
+        out
     }
 }
 
@@ -326,6 +462,7 @@ mod tests {
             video_encoder: Some("h264_nvenc"),
             video_ts_corrections: Some(7),
             video_packets_dropped: Some(1),
+            video_encoder_detail: None,
         };
 
         apply_capture_health(&mut diagnostics, &report);
@@ -369,6 +506,76 @@ mod tests {
             diagnostics["health"]["screen_capture"]["screen_buffers"],
             10
         );
+    }
+
+    #[test]
+    fn the_encoder_detail_reaches_the_diagnostics_and_events() {
+        let mut diagnostics = serde_json::json!({ "health": {} });
+        let report = CaptureHealthReport {
+            video_encoder: Some("h264_mf"),
+            video_encoder_detail: Some(crate::encoder::VideoEncoderReport {
+                name: "h264_mf",
+                self_tested: true,
+                skipped: vec![
+                    "h264_nvenc:not_built".into(),
+                    "h264_amf:self_test_failed".into(),
+                ],
+                bad_output: 4,
+                first_bad_output: Some("unknown_pps"),
+                retired: true,
+            }),
+            ..Default::default()
+        };
+        apply_capture_health(&mut diagnostics, &report);
+        let health = &diagnostics["health"];
+        assert_eq!(health["video_encoder"], "h264_mf");
+        assert_eq!(health["video_encoder_self_tested"], true);
+        assert_eq!(health["video_bad_output"], 4);
+        assert_eq!(health["video_bad_output_first"], "unknown_pps");
+        assert_eq!(health["video_encoder_retired"], true);
+        assert_eq!(
+            health["video_encoders_skipped"],
+            serde_json::json!(["h264_nvenc:not_built", "h264_amf:self_test_failed"])
+        );
+        let keys: Vec<_> = report
+            .encoder_measures()
+            .into_iter()
+            .map(|(k, _)| k)
+            .collect();
+        assert_eq!(
+            keys,
+            [
+                "video_encoder",
+                "video_encoder_self_tested",
+                "video_bad_output",
+                "video_encoder_retired"
+            ]
+        );
+    }
+
+    #[test]
+    fn gpu_adapters_name_the_primary_maker_and_stay_short() {
+        assert_eq!(gpu_adapters_from(&[]), None);
+        let gpus = gpu_adapters_from(&[
+            ("Intel(R) UHD Graphics 770".into(), 0x8086),
+            ("NVIDIA GeForce RTX 4060 Laptop GPU\0".into(), 0x10de),
+        ])
+        .unwrap();
+        assert_eq!(gpus.vendor, "intel");
+        assert_eq!(
+            gpus.renderer,
+            "Intel(R) UHD Graphics 770; NVIDIA GeForce RTX 4060 Laptop GPU"
+        );
+        let long = "x".repeat(150);
+        let gpus = gpu_adapters_from(&[(long.clone(), 0x1002), (long, 0x10de)]).unwrap();
+        assert_eq!(gpus.vendor, "amd");
+        assert_eq!(
+            gpus.renderer.chars().count(),
+            150,
+            "the second name did not fit"
+        );
+        assert_eq!(gpu_vendor_slug(0x1414), "microsoft");
+        assert_eq!(gpu_vendor_slug(0x1234), "other");
     }
 
     #[test]

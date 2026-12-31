@@ -178,6 +178,53 @@ pub fn is_offline(err: &anyhow::Error) -> bool {
             .any(|cause| cause.downcast_ref::<reqwest::Error>().is_some_and(|e| e.is_connect()))
 }
 
+/// Whether the error chain holds a TLS failure: the connection reached
+/// something, but its certificate was refused. On a work network that
+/// inspects HTTPS (Zscaler, Netskope, a corporate VPN) this is a root the
+/// computer does not trust, or a proxy that refuses the handshake. Since
+/// 1.1.109 the app trusts the operating system's roots, so what is left is a
+/// network that still blocks Clipy.
+///
+/// Check this before [`is_offline`]: reqwest reports a failed handshake as a
+/// connect error too, so the offline check alone would tell these users to
+/// connect to the internet while their browser works fine.
+pub fn is_certificate_blocked(err: &anyhow::Error) -> bool {
+    refusal_of(err).is_none() && err.chain().any(cause_is_tls)
+}
+
+fn cause_is_tls(cause: &(dyn std::error::Error + 'static)) -> bool {
+    let mut next = Some(cause);
+    while let Some(current) = next {
+        if is_tls_error(current) {
+            return true;
+        }
+        next = current.source();
+    }
+    false
+}
+
+/// Whether this one error is a rustls failure, looking inside custom
+/// `io::Error`s, which hide their payload from `source()`. hyper nests two
+/// of them: `Custom { kind: Other, error: Custom { kind: InvalidData, error:
+/// InvalidCertificate(..) } }`, so one level is not enough.
+pub(crate) fn is_tls_error(cause: &(dyn std::error::Error + 'static)) -> bool {
+    let mut current = cause;
+    // Bounded: a custom io::Error can only nest so deep in practice.
+    for _ in 0..8 {
+        if current.downcast_ref::<rustls::Error>().is_some() {
+            return true;
+        }
+        match current
+            .downcast_ref::<std::io::Error>()
+            .and_then(|io| io.get_ref())
+        {
+            Some(inner) => current = inner,
+            None => return false,
+        }
+    }
+    false
+}
+
 /// The sentence to put in front of a user for any error. A structured refusal
 /// contributes only its own message — the `.context()` breadcrumbs above it
 /// ("start streaming upload: initiate raw streaming upload: …") are debugging
@@ -213,6 +260,120 @@ mod tests {
         assert!(!is_offline(&anyhow::anyhow!("error sending request: dns error")));
         let refused: anyhow::Error = ApiRefusal::parse(403, QUOTA_BODY, "initiate").into();
         assert!(!is_offline(&refused.context("start streaming upload")));
+    }
+
+    /// An HTTPS server on loopback whose certificate is signed by a root no
+    /// one installed on this computer, as a work network's HTTPS inspection
+    /// looks to an app that does not trust its root. Made in memory, so no
+    /// key is committed. Answers one handshake, then closes.
+    async fn untrusted_https_server() -> u16 {
+        use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
+        use std::sync::Arc;
+        let root_key = rcgen::KeyPair::generate().unwrap();
+        let mut root = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();
+        root.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+        root.distinguished_name
+            .push(rcgen::DnType::CommonName, "Clipy Test Inspection Root");
+        let root = root.self_signed(&root_key).unwrap();
+        let leaf_key = rcgen::KeyPair::generate().unwrap();
+        let leaf = rcgen::CertificateParams::new(vec!["localhost".to_string()])
+            .unwrap()
+            .signed_by(&leaf_key, &root, &root_key)
+            .unwrap();
+        let cert = leaf.der().clone();
+        let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(leaf_key.serialize_der()));
+        let config = rustls::ServerConfig::builder_with_provider(Arc::new(
+            rustls::crypto::ring::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(vec![cert], key)
+        .unwrap();
+        let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            if let Ok((stream, _)) = listener.accept().await {
+                // The client refuses the certificate, so this fails; that is
+                // the point.
+                let _ = acceptor.accept(stream).await;
+            }
+        });
+        port
+    }
+
+    #[tokio::test]
+    async fn an_untrusted_certificate_reads_as_blocked_not_offline() {
+        let port = untrusted_https_server().await;
+        // The app's own reqwest build: certificates checked by the operating
+        // system, which has never seen this root.
+        let err = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .unwrap()
+            .post(format!("https://localhost:{port}/api/videos/raw-upload/initiate"))
+            .send()
+            .await
+            .unwrap_err();
+        let wrapped = anyhow::Error::new(err)
+            .context("initiate request")
+            .context("initiate raw streaming upload");
+        // What an inspecting proxy's re-signed certificate gets.
+        assert!(format!("{wrapped:#}").contains("UnknownIssuer"), "{wrapped:#}");
+        assert!(is_certificate_blocked(&wrapped), "{wrapped:#}");
+        // reqwest calls a failed handshake a connect error, which is why the
+        // certificate check has to come first everywhere.
+        assert!(is_offline(&wrapped));
+
+        let failure = crate::capture::failure::initiate_failure(wrapped);
+        let failure = crate::capture::failure::of(&failure).expect("typed failure");
+        assert_eq!(failure.message(), crate::capture::failure::NETWORK_BLOCKED_START);
+        assert_eq!(failure.reason, "upload_initiate_failed");
+        assert_eq!(failure.error_name.as_deref(), Some("certificate"));
+    }
+
+    #[tokio::test]
+    async fn a_closed_port_is_offline_not_blocked() {
+        let err = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .unwrap()
+            .post("http://127.0.0.1:1/api/videos/raw-upload/initiate")
+            .send()
+            .await
+            .unwrap_err();
+        let wrapped = anyhow::Error::new(err).context("initiate request");
+        assert!(!is_certificate_blocked(&wrapped));
+        let failure = crate::capture::failure::initiate_failure(wrapped);
+        assert_eq!(
+            crate::capture::failure::of(&failure).unwrap().message(),
+            crate::capture::failure::OFFLINE_START
+        );
+    }
+
+    #[test]
+    fn a_rustls_error_inside_an_io_error_is_found() {
+        use std::io::{Error, ErrorKind};
+        let tls = anyhow::Error::new(Error::new(
+            ErrorKind::InvalidData,
+            rustls::Error::InvalidCertificate(rustls::CertificateError::UnknownIssuer),
+        ))
+        .context("chunk upload");
+        assert!(is_certificate_blocked(&tls));
+        assert!(!is_certificate_blocked(&anyhow::anyhow!("invalid peer certificate: UnknownIssuer")));
+        let refused: anyhow::Error = ApiRefusal::parse(403, QUOTA_BODY, "initiate").into();
+        assert!(!is_certificate_blocked(&refused));
+    }
+
+    #[test]
+    fn the_network_blocked_sentences_have_translations() {
+        use crate::capture::failure::{NETWORK_BLOCKED_RECOVER, NETWORK_BLOCKED_START};
+        assert!(crate::i18n::has_error_code(NETWORK_BLOCKED_START));
+        assert!(crate::i18n::has_error_code(NETWORK_BLOCKED_RECOVER));
+        for sentence in [NETWORK_BLOCKED_START, NETWORK_BLOCKED_RECOVER] {
+            assert!(!sentence.contains('\u{2014}'), "no em dashes in UI copy");
+        }
     }
 
     const QUOTA_BODY: &str = r#"{"error":"You've made 3 recordings and recorded 2h 0m — both free allowances are used up. Upgrade to Clipy Pro at https://clipy.online/pricing to keep recording.","code":"pro_required","level":"quota","quota":{"pro":false,"recordings":{"used":3,"limit":3,"remaining":0,"ratio":1},"minutes":{"used":120,"limit":120,"remaining":0,"ratio":1},"exceeded":true,"breach":"both"}}"#;

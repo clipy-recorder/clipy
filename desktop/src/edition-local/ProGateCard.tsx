@@ -8,10 +8,14 @@ export default function ProGateCard(_props: {
   quota?: RecordingQuota | null;
   offer?: RecordingOffer | null;
   fallbackMessage?: string | null;
-  onUpgrade: () => void;
+  onUpgrade: (page?: string) => void;
   onRecheck: () => void;
+  onRecordLocally?: () => void;
+  onOpenSource: () => void;
+  openSourceInPlace?: boolean;
   rechecking?: boolean;
   stillGated?: boolean;
+  onLayoutChange?: () => void;
 }) {
   return null;
 }

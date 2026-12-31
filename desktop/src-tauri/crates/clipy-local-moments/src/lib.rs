@@ -4,9 +4,10 @@
 //! - Rules (always, offline): hold-to-highlight flares, pen drawings, click
 //!   clusters with their accessibility labels, and pointer rests, from the
 //!   interaction sidecar. [`plan_rules`].
-//! - Spoken cues (optional): a model the user configured reads the transcript
-//!   for "this button", "it breaks here" and similar, and the cues are fused
-//!   with the same evidence. [`plan_with_provider`].
+//! - Spoken moments (optional): a model the user configured reads the
+//!   transcript, with the clicks and highlights under the sentence they happened
+//!   in, for requests, problems and steps, and they are fused with the same
+//!   evidence. [`plan_with_provider`].
 //!
 //! A Rust port of the rules-only and model paths of `planMoments` in
 //! `@clipy/moments`, held to its output by golden files (`tests/golden/`,
@@ -14,11 +15,13 @@
 
 mod evidence;
 mod fusion;
+mod index;
 mod input;
 mod js;
 mod plan;
 mod provider;
 
+pub use index::SYSTEM_PROMPT;
 pub use input::{
     CaptureGeometry, CaptureSample, ClickElement, Input, InputError, InteractionEvent,
     KeycodeDialect, TranscriptSegment,
@@ -30,5 +33,5 @@ pub use plan::{
 pub use provider::{
     complete_text, plan_with_provider, ConfigError, PlannerError, Preset, ProviderConfig, ATTEMPTS,
     ATTEMPT_TIMEOUT, DEFAULT_OPENROUTER_MODEL, MAX_COMPLETION_BYTES, MAX_TEXT_ANSWER_CHARS,
-    RETRY_DELAYS, SYSTEM_PROMPT,
+    RETRY_DELAYS,
 };

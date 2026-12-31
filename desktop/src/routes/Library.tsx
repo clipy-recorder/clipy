@@ -1,4 +1,5 @@
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
+import { TipMascot } from "../components/TipMascot";
 import { open } from "@tauri-apps/plugin-shell";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
@@ -6,11 +7,15 @@ import { useFormatter, useTranslations } from "use-intl";
 import { ClipyMark } from "../components/ClipyWordmark";
 import { LocalGenerate } from "../components/LocalGenerate";
 import { UploadToClipy } from "../components/UploadToClipy";
+import { RecordingTitle } from "../components/library/RecordingTitle";
+import { RetentionControl } from "../components/library/RetentionControl";
 import { Icon, type IconName } from "../components/recorder/ui";
 import {
+  actGuideRecording,
   exportLocalRecordingZip,
   listLocalLibrary,
   onLocalLibrarySelect,
+  onLocalRecordingRenamed,
   readLocalRecording,
   revealLocalRecordingFile,
   saveLocalRecordingVideo,
@@ -21,6 +26,7 @@ import {
 import { formatLocalRecordingBytes } from "../lib/byteSize";
 import { LOCAL_EDITION } from "../lib/edition";
 import { byPlatform, deviceName, isMacOS, isWindows } from "../lib/platform";
+import { canExportLocal, suggestedName } from "../lib/localExport";
 import { followSystemLook } from "../lib/recorderLook";
 import { groupTranscriptLines } from "../lib/transcriptLines";
 import { useRecordingVideoSrc } from "../lib/recordingVideo";
@@ -30,8 +36,8 @@ import { useRecordingVideoSrc } from "../lib/recordingVideo";
  * or PC, the desktop counterpart of the Chrome extension's Local library.
  * The list on the left, the selected recording on the right: player, key
  * moments, transcript, and the ways to get it out (Copy AREC path for an
- * agent, Save video… and Export as ZIP… for a person). Read-only otherwise;
- * nothing here uploads anything.
+ * agent, Save video… and Export as ZIP… for a person), and to rename, keep
+ * or delete it. Nothing here uploads anything.
  */
 
 const POLL_MS = 2500;
@@ -56,17 +62,7 @@ export function clock(ms: number): string {
   return h > 0 ? `${h}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}` : `${m}:${String(s).padStart(2, "0")}`;
 }
 
-/**
- * The name Save video and Export suggest: the agent's title when there is
- * one, then a sortable date, so three recordings sent together are three
- * different files. Rust makes it safe as a file name.
- */
-export function suggestedName(row: { title: string | null; updatedAtMs: number }): string {
-  const d = new Date(row.updatedAtMs);
-  const pad = (n: number) => String(n).padStart(2, "0");
-  const stamp = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}.${pad(d.getMinutes())}`;
-  return `${row.title?.trim() || "Clipy recording"} ${stamp}`;
-}
+export { suggestedName } from "../lib/localExport";
 
 /**
  * Lower case, curly quotes made straight, white space collapsed. Rust's
@@ -193,7 +189,15 @@ function useSelectedId(onExternal: () => void): [string | null, (id: string) => 
   return [id, setId];
 }
 
-export function useRows(): { rows: LocalLibraryRowDto[] | null; error: string | null; refresh: () => void } {
+type RowPatch = Partial<Pick<LocalLibraryRowDto, "title" | "kept">>;
+
+export function useRows(): {
+  rows: LocalLibraryRowDto[] | null;
+  error: string | null;
+  refresh: () => void;
+  /** Shows a change at once; the next listing confirms it. */
+  patch: (id: string, change: RowPatch) => void;
+} {
   const [rows, setRows] = useState<LocalLibraryRowDto[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const seq = useRef(0);
@@ -227,13 +231,32 @@ export function useRows(): { rows: LocalLibraryRowDto[] | null; error: string | 
       window.removeEventListener("focus", refresh);
     };
   }, [refresh]);
-  return { rows, error, refresh };
+  const patch = useCallback((id: string, change: RowPatch) => {
+    // Drop a listing still in flight: it may have been read before the change.
+    seq.current += 1;
+    scanning.current = false;
+    setRows((prev) => prev?.map((row) => (row.id === id ? { ...row, ...change } : row)) ?? prev);
+  }, []);
+  // A title Clipy wrote after processing, or a rename in another window.
+  useEffect(() => {
+    let active = true;
+    let off: (() => void) | undefined;
+    void onLocalRecordingRenamed(({ id, title }) => patch(id, { title })).then((fn) => {
+      if (active) off = fn;
+      else fn();
+    });
+    return () => {
+      active = false;
+      off?.();
+    };
+  }, [patch]);
+  return { rows, error, refresh, patch };
 }
 
 export default function Library() {
   const t = useTranslations("desktop.library");
   const format = useFormatter();
-  const { rows, error, refresh } = useRows();
+  const { rows, error, refresh, patch } = useRows();
   const [query, setQuery] = useState("");
   const [selectedId, setSelectedId] = useSelectedId(() => setQuery(""));
   const searchRef = useRef<HTMLInputElement | null>(null);
@@ -248,12 +271,28 @@ export default function Library() {
   const visible = useMemo(
     () =>
       (rows ?? []).filter((row) => {
-        const shown = `${shownTime(format, row.updatedAtMs)} ${dayLabel(t, format, row.updatedAtMs)}`;
+        const shown = `${shownTime(format, row.recordedAtMs)} ${dayLabel(t, format, row.recordedAtMs)}`;
         return matchesQuery(row, query, shown, search.hits?.get(row.id));
       }),
     [rows, query, search.hits, format, t],
   );
   const selected = visible.find((row) => row.id === selectedId) ?? visible[0] ?? null;
+  // Stay on the recording that is open: without this, a take that finishes
+  // while the window is up becomes the first row and replaces it.
+  const firstId = query ? null : (visible[0]?.id ?? null);
+  const gone = rows !== null && selectedId !== null && !rows.some((row) => row.id === selectedId);
+  const seen = useRef<string | null>(null);
+  useEffect(() => {
+    if (selectedId && !gone) seen.current = selectedId;
+    // One asked for before the list has it is waited for; one that was here
+    // and went (deleted, expired) gives way to the first.
+    const left = gone && seen.current === selectedId;
+    if ((selectedId === null || left) && firstId) {
+      // It is in the list now, even if the next listing lands first.
+      seen.current = firstId;
+      setSelectedId(firstId);
+    }
+  }, [selectedId, gone, firstId, setSelectedId]);
   const total = (rows ?? []).reduce((sum, row) => sum + row.bytes, 0);
 
   // ↑ ↓ walk the list, ⌘F / Ctrl+F searches, Esc clears the search.
@@ -309,6 +348,9 @@ export default function Library() {
           <input
             ref={searchRef}
             type="search"
+            autoCorrect="off"
+            autoCapitalize="off"
+            spellCheck={false}
             value={query}
             onChange={(event) => setQuery(event.target.value)}
             placeholder={t("search")}
@@ -329,6 +371,8 @@ export default function Library() {
         <div className="grid min-h-0 flex-1 grid-cols-[340px_minmax(0,1fr)]">
           <RecordingList
             rows={visible}
+            all={rows}
+            onChanged={refresh}
             query={query}
             searching={search.pending}
             selectedId={selected?.id ?? null}
@@ -337,7 +381,7 @@ export default function Library() {
           />
           <section className="min-w-0 overflow-y-auto">
             {selected ? (
-              <RecordingDetail key={selected.id} row={selected} onChanged={refresh} />
+              <RecordingDetail key={selected.id} row={selected} onChanged={refresh} onPatch={(change) => patch(selected.id, change)} />
             ) : search.pending ? null : (
               <p className="mt-24 text-center text-[14px] text-ink-secondary">{t("noMatch", { query })}</p>
             )}
@@ -372,6 +416,8 @@ export function dayLabel(t: ReturnType<typeof useTranslations<"desktop.library">
 
 function RecordingList({
   rows,
+  all,
+  onChanged,
   query,
   searching,
   selectedId,
@@ -379,6 +425,9 @@ function RecordingList({
   format,
 }: {
   rows: LocalLibraryRowDto[];
+  /** Every recording, whatever the search shows. */
+  all: LocalLibraryRowDto[];
+  onChanged: () => void;
   query: string;
   /** The whole-library search has not answered yet: no "no match" until it has. */
   searching: boolean;
@@ -394,7 +443,7 @@ function RecordingList({
 
   const groups: { label: string; rows: LocalLibraryRowDto[] }[] = [];
   for (const row of rows) {
-    const label = dayLabel(t, format, row.updatedAtMs);
+    const label = dayLabel(t, format, row.recordedAtMs);
     const last = groups[groups.length - 1];
     if (last && last.label === label) last.rows.push(row);
     else groups.push({ label, rows: [row] });
@@ -424,6 +473,7 @@ function RecordingList({
           </div>
         ))}
       </div>
+      <RetentionControl rows={all} onChanged={onChanged} />
       {!LOCAL_EDITION && <CloudLibraryLink />}
     </aside>
   );
@@ -471,7 +521,7 @@ function RecordingRow({
 }) {
   const t = useTranslations("desktop.library");
   const status = statusOf(row);
-  const time = shownTime(format, row.updatedAtMs);
+  const time = shownTime(format, row.recordedAtMs);
   return (
     <button
       ref={buttonRef}
@@ -509,9 +559,7 @@ function EmptyState() {
   return (
     <div className="flex flex-1 items-center justify-center p-10">
       <div className="max-w-[420px] text-center">
-        <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-row text-ink-secondary">
-          <Icon name="library" size={28} />
-        </div>
+        <TipMascot pose="sleep" size={168} className="mx-auto" />
         <h2 className="mt-5 text-[19px] font-semibold">{t("empty.title")}</h2>
         <p className="mt-2 text-[14px] leading-relaxed text-ink-secondary">{t("empty.body", { device: deviceName })}</p>
         {!LOCAL_EDITION && (
@@ -587,7 +635,15 @@ function useRecording(row: LocalLibraryRowDto): { recording: LocalRecordingDto |
 type Busy = null | "video" | "zip";
 type Toast = { name: string; path: string } | { error: string };
 
-function RecordingDetail({ row, onChanged }: { row: LocalLibraryRowDto; onChanged: () => void }) {
+function RecordingDetail({
+  row,
+  onChanged,
+  onPatch,
+}: {
+  row: LocalLibraryRowDto;
+  onChanged: () => void;
+  onPatch: (change: RowPatch) => void;
+}) {
   const t = useTranslations("desktop.library");
   const tLocal = useTranslations("desktop.local");
   const tc = useTranslations("desktop.cloudUpload");
@@ -620,7 +676,7 @@ function RecordingDetail({ row, onChanged }: { row: LocalLibraryRowDto; onChange
     if (position >= frame.timestampMs) activeMoment = index;
   });
 
-  const heading = row.title ?? t("untitled", { date: format.dateTime(new Date(row.updatedAtMs), { dateStyle: "medium", timeStyle: "short" }) });
+  const untitled = t("untitled", { date: format.dateTime(new Date(row.recordedAtMs), { dateStyle: "medium", timeStyle: "short" }) });
   const done = status === "ready" || status === "failed";
   const revealLabel = byPlatform({ mac: t("actions.showInFinder"), windows: t("actions.showInExplorer"), linux: t("actions.showInFolder") });
 
@@ -672,10 +728,10 @@ function RecordingDetail({ row, onChanged }: { row: LocalLibraryRowDto; onChange
   const act = async (command: string, args: Record<string, unknown>) => {
     try {
       await invoke(command, args);
-      onChanged();
     } catch (err) {
       setToast({ error: String(err) });
     }
+    onChanged();
   };
 
   const expiry = row.kept
@@ -691,8 +747,14 @@ function RecordingDetail({ row, onChanged }: { row: LocalLibraryRowDto; onChange
     <div className="mx-auto max-w-[1180px] px-7 pb-10 pt-6">
       {/* Title and facts */}
       <div className="flex items-start justify-between gap-4">
-        <div className="min-w-0">
-          <h2 className="truncate text-[22px] font-semibold leading-tight tracking-[-0.01em]">{heading}</h2>
+        <div className="min-w-0 flex-1">
+          <RecordingTitle
+            id={row.id}
+            title={row.title}
+            fallback={untitled}
+            canRename={done}
+            onRenamed={(title) => onPatch({ title })}
+          />
           <div className="mt-2 flex flex-wrap items-center gap-1.5 text-[12px] text-ink-secondary">
             <StatusPill status={status} />
             {row.durationMs > 0 && <Fact icon="video">{clock(row.durationMs)}</Fact>}
@@ -711,10 +773,19 @@ function RecordingDetail({ row, onChanged }: { row: LocalLibraryRowDto; onChange
             {copied === "path" ? t("actions.copied") : t("actions.copyArecPath")}
           </ActionButton>
         )}
-        <ActionButton icon="video" onClick={() => void save("video")} disabled={busy !== null || !row.videoPath || !row.sealed}>
+        {done && (lines.length > 0 || (recording?.clickCount ?? 0) > 0) && (
+          <ActionButton
+            icon="cursor"
+            title={t("actions.guideMeHint")}
+            onClick={() => void actGuideRecording(row.id).catch((err) => setToast({ error: String(err) }))}
+          >
+            {t("actions.guideMe")}
+          </ActionButton>
+        )}
+        <ActionButton icon="video" onClick={() => void save("video")} disabled={busy !== null || !canExportLocal("video", { stage: status, sealed: row.sealed, hasVideo: Boolean(row.videoPath) })}>
           {busy === "video" ? t("actions.saving") : t("actions.saveVideo")}
         </ActionButton>
-        <ActionButton icon="paste" onClick={() => void save("zip")} disabled={busy !== null || !done || !row.sealed}>
+        <ActionButton icon="paste" onClick={() => void save("zip")} disabled={busy !== null || !canExportLocal("zip", { stage: status, sealed: row.sealed })}>
           {busy === "zip" ? t("actions.exporting") : t("actions.exportZip")}
         </ActionButton>
         <ActionButton
@@ -732,7 +803,10 @@ function RecordingDetail({ row, onChanged }: { row: LocalLibraryRowDto; onChange
             icon={row.kept ? "starFilled" : "star"}
             label={`${row.kept ? t("actions.stopKeeping") : t("actions.keep")}. ${t("actions.keepHint")}`}
             active={row.kept}
-            onClick={() => void act("set_local_recording_kept", { id: row.id, kept: !row.kept })}
+            onClick={() => {
+              onPatch({ kept: !row.kept });
+              void act("set_local_recording_kept", { id: row.id, kept: !row.kept });
+            }}
           />
           {done && (
             <IconButton icon="trash" label={t("actions.delete")} onClick={() => setConfirmDelete(true)} />
@@ -761,7 +835,9 @@ function RecordingDetail({ row, onChanged }: { row: LocalLibraryRowDto; onChange
       )}
 
       {status === "processing" || status === "recording" ? (
-        <div className="mt-3 flex items-center gap-2.5 rounded-xl bg-row px-4 py-2.5 text-[13px] text-ink-secondary">
+        <div className="mt-3 flex items-center gap-2.5 rounded-2xl border border-subtle bg-surface px-4 py-2 text-[13px] text-ink-secondary shadow-raise">
+          {/* A take still recording can show this window: Tip waits for processing. */}
+          {status === "processing" && <TipMascot pose="watch" size={48} />}
           <span className="h-3.5 w-3.5 shrink-0 animate-spin rounded-full border-2 border-subtle border-t-flash-500" aria-hidden />
           {t("processing", { device: deviceName })}
         </div>
@@ -996,19 +1072,22 @@ function ActionButton({
   onClick,
   primary,
   disabled,
+  title,
 }: {
   children: ReactNode;
   icon: IconName;
   onClick: () => void;
   primary?: boolean;
   disabled?: boolean;
+  title?: string;
 }) {
   return (
     <button
       type="button"
       onClick={onClick}
+      title={title}
       disabled={disabled}
-      className={`inline-flex h-9 items-center gap-2 rounded-full px-4 text-[13px] font-semibold transition-colors disabled:cursor-default disabled:opacity-45 ${
+      className={`inline-flex h-9 items-center gap-2 rounded-full px-4 text-[13px] font-semibold clipy-press disabled:cursor-default disabled:opacity-45 ${
         primary
           ? "bg-flash-500 text-white shadow-[0_6px_16px_-6px_rgba(255,77,41,0.6)] hover:bg-flash-600"
           : "border border-subtle bg-surface text-ink-text hover:bg-row"

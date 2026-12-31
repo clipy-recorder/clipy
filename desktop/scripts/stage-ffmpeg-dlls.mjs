@@ -13,10 +13,13 @@
  * beforeBuildCommand run it before Rust compilation: tauri-build resolves
  * resources in build.rs, so beforeBundleCommand would run too late.
  *
+ * Without FFMPEG_DIR it takes the FFmpeg that `pnpm setup:native-deps` unpacks,
+ * which is also where `src-tauri/.cargo/config.toml` points the build.
+ *
  * No-op on non-Windows.
  */
 
-import { copyFileSync, mkdirSync, readdirSync, statSync, unlinkSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readdirSync, statSync, unlinkSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { env, exit, platform } from "node:process";
@@ -29,11 +32,12 @@ if (platform !== "win32") {
   exit(0);
 }
 
-const ffmpegDir = env.FFMPEG_DIR;
+const NATIVE_DEPS = path.join(HERE, "..", "src-tauri", "target", "native-deps");
+const ffmpegDir = env.FFMPEG_DIR || (existsSync(path.join(NATIVE_DEPS, "bin")) ? NATIVE_DEPS : undefined);
 if (!ffmpegDir) {
   console.error(
-    "[stage-ffmpeg-dlls] FFMPEG_DIR is not set.\n" +
-      "  It must point at the FFmpeg 7.x *shared* build used to compile, e.g. C:\\ffmpeg.\n" +
+    "[stage-ffmpeg-dlls] FFMPEG_DIR is not set and `pnpm setup:native-deps` has not run.\n" +
+      "  Run it, or set FFMPEG_DIR. It must point at the FFmpeg 7.x *shared* build used to compile, e.g. C:\\ffmpeg.\n" +
       "  Without it the installer ships without avutil-59.dll and the app will not start\n" +
       "  on any machine that lacks FFmpeg on PATH.",
   );

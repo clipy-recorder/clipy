@@ -11,7 +11,7 @@ export function LocalDestination() {
   const t = useTranslations("desktop.home.destination");
   return (
     <div
-      className="flex min-w-0 flex-1 items-center gap-2 rounded-[14px] bg-row px-3 py-2 text-ink-text"
+      className="flex min-w-0 flex-1 items-center gap-2 rounded-[14px] border border-subtle bg-surface px-3 py-2 shadow-raise text-ink-text"
       title={t("localEditionHint", { device: deviceName })}
     >
       <Icon name="laptop" size={17} className="shrink-0 text-flash-500" />

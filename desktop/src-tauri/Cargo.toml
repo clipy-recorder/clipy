@@ -1,6 +1,6 @@
 [package]
 name = "clipy-desktop"
-version = "1.1.103"
+version = "1.1.128"
 description = "Clipy screen recorder — cross-platform desktop app"
 authors = ["Clipy"]
 edition = "2021"
@@ -28,6 +28,9 @@ local = [
     "dep:clipy-local-moments",
     "dep:clipy-local-edition",
 ]
+# Do's windows on a computer with no driver and no model: a made-up run, for
+# UI work and tests. Never in a release build.
+act-fake = ["clipy-local-act/fake"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
@@ -36,6 +39,8 @@ tauri-build = { version = "2", features = [] }
 cc = "1"
 
 [dependencies]
+# The post-stop decode check (`encoder.rs`) and the Linux login item.
+tempfile = "3"
 tauri = { version = "2", features = ["tray-icon", "macos-private-api", "protocol-asset"] }
 tauri-plugin-shell = "2"
 tauri-plugin-deep-link = "2"
@@ -54,7 +59,15 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 # Phase 1 — auth
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "multipart"] }
+# 0.13 with `rustls`: certificates are checked by the operating system
+# (rustls-platform-verifier: Security.framework on macOS, the certificate
+# store on Windows, the system bundle on Linux), the way Chrome checks them.
+# On 0.12 with `rustls-tls` only the Mozilla roots built into the app were
+# trusted, so a Mac whose company inspects HTTPS (a root installed by IT)
+# could sign in in the browser but the app could not reach clipy.online
+# ("invalid peer certificate", 2026-12-15). The same build of the crate
+# Tauri, the updater and Sentry already use.
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls", "multipart"] }
 base64 = "0.22"
 sha2 = "0.10"
 rand = "0.8"
@@ -100,6 +113,9 @@ clipy-local-edition = { path = "crates/clipy-local-edition", optional = true }
 # call detector. Pure Rust, no network (the notes request goes through
 # clipy-local-moments' client).
 clipy-local-meetings = { path = "crates/clipy-local-meetings" }
+# Do: carries out a spoken or typed task in the user's apps, or shows where to
+# click (`act.rs`), with the user's own model.
+clipy-local-act = { path = "crates/clipy-local-act" }
 pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
 
 # Only the native audio capture backends open cpal streams. Linux uses its
@@ -107,7 +123,8 @@ pulldown-cmark = { version = "0.13", default-features = false, features = ["html
 [target.'cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))'.dependencies]
 cpal = "0.15"
 # Streamed Clipy cloud dictation (`cloud_stream.rs`) on every desktop, which
-# connects out over rustls with the same webpki roots reqwest uses; on the
+# connects out over rustls and checks the certificate with the operating
+# system (rustls-platform-verifier), as reqwest does; on the
 # Mac also the camera preview socket (`camera_preview_ws.rs`), the transport
 # Cap uses for its camera window.
 futures = "0.3"
@@ -116,13 +133,14 @@ tokio-tungstenite = { version = "0.30", default-features = false, features = ["h
 # the streamed dictation installs ring as the process default before it
 # connects; rustls cannot choose between two on its own.
 rustls = { version = "0.23", default-features = false, features = ["ring"] }
+# The verifier reqwest 0.13 uses, for the streamed dictation's WebSocket.
+rustls-platform-verifier = "0.6"
 
 # macOS reads the cursor through Core Graphics.
 [target.'cfg(not(target_os = "macos"))'.dependencies]
 device_query = "4.0.1"
 
 [target.'cfg(target_os = "linux")'.dependencies]
-tempfile = "3"
 # X11 displays (RandR), windows (EWMH), input and screen reads for Clipy Local
 # on Linux. Already in the graph through Tauri; MIT OR Apache-2.0.
 x11rb = { version = "0.13", features = ["randr", "xfixes", "xinput", "shm", "record", "xtest"] }
@@ -235,6 +253,9 @@ windows = { version = "0.58", features = [
     "Win32_Graphics_Dwm",
     "Win32_UI_HiDpi",
     "Win32_UI_WindowsAndMessaging",
+    # SetWindowSubclass: a hidden window's WebView2 stops rendering
+    # (`webview_visibility.rs`).
+    "Win32_UI_Shell",
     "Win32_System_Com",
     # PrintWindow + PRINT_WINDOW_FLAGS live under Storage::Xps in windows-rs,
     # not WindowsAndMessaging. Needed for window thumbnails.
@@ -263,11 +284,15 @@ windows = { version = "0.58", features = [
     # Clipboard history pastes into the previous window with SendInput; the
     # Dictate key is read with GetAsyncKeyState (`talk.rs`).
     "Win32_UI_Input_KeyboardAndMouse",
+    # FILTERKEYS: whether holding Right Shift turns on Filter Keys (`talk.rs`).
+    "Win32_UI_Accessibility",
     # GetModuleHandleW, for the low-level keyboard hook that takes Esc during
     # a Talk take or the window picker (`esc_swallow.rs`).
     "Win32_System_LibraryLoader",
     # The user's locale, for the recommended transcription model.
     "Win32_Globalization",
+    # The GPU adapters' names for recording diagnostics (`capture_health.rs`).
+    "Win32_Graphics_Dxgi",
 ] }
 # Expired local recordings go to the Recycle Bin, as macOS sends them to the
 # Trash: recoverable, never silently gone.
@@ -297,12 +322,17 @@ clipy-local-edition = { path = "crates/clipy-local-edition", optional = true, fe
 workspace-hack = { path = "patches/workspace-hack" }
 
 [dev-dependencies]
-tempfile = "3"
 # Tauri's mock runtime (`tauri::test`), for tests that drive Local processing
 # end to end through an app handle. A feature of the crate already here; it
 # adds no dependency.
 tauri = { version = "2", features = ["test"] }
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "fs", "io-util", "process", "time", "net"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "fs", "io-util", "process", "time", "net", "test-util"] }
+# A local HTTPS server with a certificate the computer does not trust, for
+# the test that a network intercepting HTTPS is told apart from offline.
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring"] }
+# Makes that server's root and certificate at test time, so no private key
+# is committed (the open-source export's secret scan refuses one).
+rcgen = { version = "0.13", default-features = false, features = ["ring"] }
 
 [profile.release]
 codegen-units = 1

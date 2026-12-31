@@ -286,9 +286,16 @@ export function TranscriptionSettings({ heading, cloud = false }: { heading?: st
 
   return (
     <>
-      <SectionTitle>{heading ?? t("title")}</SectionTitle>
+      <SectionTitle
+        more={[
+          ...(cloud && !pcLayout ? [] : [pcLayout ? t("moreWindows", { device: deviceName }) : t("more")]),
+          ...(slowPc ? [t("slowPcMore")] : []),
+        ]}
+      >
+        {heading ?? t("title")}
+      </SectionTitle>
       <p className="px-5 pb-1 text-[12px] leading-snug text-ink-secondary">
-        {cloud && !pcLayout ? t("introCloud") : pcLayout ? t("introWindows", { device: deviceName }) : t("intro")}
+        {cloud && !pcLayout ? t("introCloud") : pcLayout ? t("introWindows") : t("intro")}
       </p>
       {slowPc && (
         <p className="px-5 pb-1 text-[12px] font-medium leading-snug text-ink-text">{t("slowPc", { device: deviceName })}</p>

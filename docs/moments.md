@@ -50,7 +50,7 @@ Leaving the pointer still over something is a softer signal.
 
 - The pointer is resting while it stays within **28 px** (`HOVER_RADIUS_PX`) for at least **900 ms** (`HOVER_MIN_MS`). These rests help place spoken cues (see below).
 - A rest becomes a moment on its own only if it lasts at least **2000 ms** (`STANDALONE_HOVER_MIN_MS`). At most **6** are kept (`MAX_STANDALONE_HOVERS`), longest first.
-- The screenshot is taken at the end of the rest.
+- The screenshot is taken **2 s** into the rest (`POINTER_FRAME_LAG_MS`), once the pointer has settled, however long you leave it there.
 
 Caption: *Rests the pointer here for 2.4s, while saying: "…"*
 
@@ -60,19 +60,23 @@ A Flare, drawing or pointer rest that starts within **2000 ms** (`INTERACTION_DE
 
 ## What a model adds: spoken cues
 
-With a model provider set, Clipy sends it your transcript and a summary of the pointer, clicks and keys. It asks for the moments you point out while talking:
+With a model provider set, Clipy sends it your transcript as numbered lines. Under each line are the clicks, highlights, drawings and scrolls you made while saying it. It asks for the moments you point out while talking:
 
 - "**this** button", "right **here**", "over **there**";
 - problems being shown: "it fails **here**", "see this error";
 - demonstrations: "watch what happens when I click";
 - corrections: "scratch that, use the other one".
 
-The model only gives a time and a reason. Clipy then pins each spoken cue to what you were doing, preferring the strongest evidence:
+The model gives the line, a few words quoted from it and a caption. It never writes a time: Clipy finds the quoted words in the transcript and uses when you said them. When you take something back, the earlier moment is marked as superseded and points to the correction.
+
+A long recording is read about five minutes at a time, so the last part gets the same attention as the first. When you take back something from an earlier part, Clipy asks the model once more which of the earlier moments you meant.
+
+Clipy then pins each spoken cue to what you were doing, preferring the strongest evidence:
 
 1. **A click** from **3000 ms** before (`FUSE_BEFORE_MS`) to **5000 ms** after (`FUSE_AFTER_MS`) the words. A click just after the words wins over one just before ("this button" … *click*). The frame is taken at the click, and the caption adds *clicked 'Save'*. Each click is used for one cue only.
 2. **A Flare** in the same window: the frame and spot come from the highlight.
 3. **A drawing** in the same window: the frame and spot come from the drawing.
-4. **The pointer**: a rest in the same window, or else where the pointer was at that moment. That position is used only if a pointer sample is within **600 ms** (`FALLBACK_MAX_SAMPLE_GAP_MS`) and the pointer was moving no faster than **180 px/s** (`MID_FLIGHT_MAX_SPEED_PX_S`). A pointer in mid-flight is not pointing at anything.
+4. **The pointer**: a rest in the same window, or else where the pointer was at that moment. That position is used only if a pointer sample is within **600 ms** (`FALLBACK_MAX_SAMPLE_GAP_MS`) and the pointer was moving no faster than **180 px/s** (`MID_FLIGHT_MAX_SPEED_PX_S`). A pointer in mid-flight is not pointing at anything. On a rest, the screenshot is taken 2 s after the words, or when the rest ends if that is sooner.
 5. **Nothing**: the moment keeps the time of the words, with no spot.
 
 With no model, nothing above happens: the rules still run, and nothing leaves your computer. With a model, the transcript text, the labels of what you clicked and a bounded sample of pointer and key events go to that provider; video and screenshots never do. See [Where your data goes](../README.md#where-your-data-goes).

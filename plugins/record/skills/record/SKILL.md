@@ -31,16 +31,17 @@ message.
 ## 1. This works on a Mac or a Windows PC
 
 Recording runs through the Clipy desktop app on macOS and Windows. On Linux,
-tell the user `/record` needs the Mac or Windows app for now, that they can
-share a video file or a link with `/watch` instead, and stop.
+tell the user `/record` needs the Mac or Windows app for now, and stop.
 
 ## 2. Find the CLI
 
-Run `command -v clipy`. If it prints a path, run `clipy --version`. Use `clipy`
-in the commands below when the version is 0.20.0 or later. Otherwise, or when
-`command -v` prints nothing, use `npx -y @clipy/cli@0.24.0` in place of
-`clipy` (it needs Node.js 18.17 or later). Do not install anything globally
-without asking.
+Run `command -v clipy`, then `clipy --version`. Go on when the version is
+0.20.0 or later.
+
+If there is no `clipy` command, or it is older, tell the user `/record` needs
+the Clipy command line tool, that the install step is under "What you need" in
+this plugin's README and at https://clipy.online/docs/cli, and stop. Do not
+download, install or update it yourself.
 
 ## 3. Start the recording
 
@@ -57,10 +58,16 @@ take that app's largest window, find the display that holds its centre, and add
 not clear, leave `--display` out.
 
 - `--local` keeps the recording files on this computer: the video and
-  screenshots stay here. If a hosted transcription provider is configured,
-  audio goes to that provider; if a hosted model provider is configured,
-  transcript and interaction data go to that provider. Never drop `--local`,
-  and never upload the recording unless the user asks.
+  screenshots are not uploaded. With the Clipy app signed in, the audio goes
+  through Clipy to its speech provider for the transcript, and the transcript
+  and interaction data go through Clipy to its model provider to pick the key
+  moments. With Clipy Local they
+  go only to a provider the user configured. Never drop `--local`, and never
+  upload the recording unless the user asks.
+- If the user wants nothing to leave their computer ("keep this local", "don't
+  send the audio"), add `--on-device`: a speech model on their computer writes
+  the transcript. When the command does not know the flag, or says the app
+  cannot keep the recording there, tell the user and record nothing.
 - `--mic` records the user's voice. They asked to record and will talk you
   through it, so their microphone is part of what they asked for. System audio
   is on too.

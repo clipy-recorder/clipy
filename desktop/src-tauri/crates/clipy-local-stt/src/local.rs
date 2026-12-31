@@ -11,9 +11,9 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
-use std::sync::Arc;
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::audio::{detect_silences, duration_sec, slice_secs, SILENCE_MIN_SEC, SILENCE_NOISE_DB};
 use crate::chunking::{
@@ -132,6 +132,18 @@ pub fn set_idle_unload(after: Option<Duration>) {
 /// sit in memory next to the capture and encoder.
 pub fn unload_idle() -> bool {
     warm::unload_idle()
+}
+
+/// Frees every loaded decoder before the process exits, and waits up to
+/// `timeout` for it. Returns whether none is left. Nothing loads again
+/// afterwards, so this is only for quitting.
+///
+/// whisper.cpp needs this on a Mac: its Metal device is a C++ static, and its
+/// destructor aborts the process ("you haven't deallocated all Metal
+/// resources before exiting") when a model is still loaded at `exit()`. A
+/// model kept warm for dictation made every quit a crash.
+pub fn shutdown(timeout: Duration) -> bool {
+    WORKERS.close(timeout, warm::release_idle)
 }
 
 fn engine_for(
@@ -282,6 +294,14 @@ mod warm {
             return true;
         }
         false
+    }
+
+    /// Lets go of the kept decoder even while a transcription holds the slot
+    /// (that one has its own worker). For quitting only.
+    pub(super) fn release_idle() {
+        if let Some(slot) = slot().as_mut() {
+            slot.idle = None;
+        }
     }
 
     pub(super) fn prewarm(key: Key, factory: Factory) {
@@ -524,6 +544,91 @@ struct Job {
     samples: Vec<f32>,
 }
 
+/// The worker threads that hold a decoder, or are loading one.
+static WORKERS: Workers = Workers::new();
+
+struct Workers {
+    state: Mutex<WorkersState>,
+    ended: Condvar,
+}
+
+struct WorkersState {
+    /// The process is quitting: no worker starts any more.
+    closed: bool,
+    /// Each running worker's stop flag.
+    running: Vec<Arc<AtomicBool>>,
+}
+
+/// Held by a worker's thread until its decoder is gone.
+struct Running {
+    workers: &'static Workers,
+    stop: Arc<AtomicBool>,
+}
+
+impl Workers {
+    const fn new() -> Self {
+        Self {
+            state: Mutex::new(WorkersState {
+                closed: false,
+                running: Vec::new(),
+            }),
+            ended: Condvar::new(),
+        }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, WorkersState> {
+        self.state.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// `None` once closed.
+    fn enter(&'static self, stop: Arc<AtomicBool>) -> Option<Running> {
+        let mut state = self.lock();
+        if state.closed {
+            return None;
+        }
+        state.running.push(stop.clone());
+        Some(Running {
+            workers: self,
+            stop,
+        })
+    }
+
+    /// Refuses new workers, stops the running ones and waits for them to
+    /// drop their decoders. `release_idle` lets go of the worker nobody is
+    /// using, whose thread ends when its job channel closes; it is called
+    /// again on every pass, since a transcription that ends meanwhile hands
+    /// its worker back.
+    fn close(&self, timeout: Duration, release_idle: impl Fn()) -> bool {
+        let deadline = Instant::now() + timeout;
+        self.lock().closed = true;
+        loop {
+            release_idle();
+            let state = self.lock();
+            for stop in &state.running {
+                stop.store(true, Ordering::SeqCst);
+            }
+            if state.running.is_empty() {
+                return true;
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return false;
+            }
+            drop(self.ended.wait_timeout(state, left.min(POLL)));
+        }
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.workers
+            .lock()
+            .running
+            .retain(|stop| !Arc::ptr_eq(stop, &self.stop));
+        self.workers.ended.notify_all();
+    }
+}
+
 struct Worker {
     jobs: mpsc::Sender<Job>,
     results: mpsc::Receiver<Msg>,
@@ -532,13 +637,22 @@ struct Worker {
 
 impl Worker {
     fn spawn(factory: Factory) -> Result<Self> {
+        Self::spawn_in(&WORKERS, factory)
+    }
+
+    fn spawn_in(workers: &'static Workers, factory: Factory) -> Result<Self> {
         let (job_tx, job_rx) = mpsc::channel::<Job>();
         let (msg_tx, msg_rx) = mpsc::channel::<Msg>();
         let stop = Arc::new(AtomicBool::new(false));
         let stop_w = stop.clone();
+        let running = workers.enter(stop.clone()).ok_or_else(|| {
+            SttError::Io(std::io::Error::other("the speech engine is shutting down"))
+        })?;
         thread::Builder::new()
             .name("clipy-local-stt".into())
             .spawn(move || {
+                // Declared before the decoder, so it is dropped after it.
+                let _running = running;
                 let made = catch_unwind(AssertUnwindSafe(|| factory()));
                 let mut decoder = match made {
                     Ok(Ok(mut d)) => {
@@ -825,6 +939,92 @@ mod tests {
     use super::*;
     use crate::audio::SAMPLE_RATE;
     use std::sync::atomic::AtomicUsize;
+
+    /// A decoder that records being dropped, and works until it is stopped.
+    struct Held {
+        freed: Arc<AtomicBool>,
+        stop: Arc<AtomicBool>,
+    }
+
+    impl Decoder for Held {
+        fn decode(&mut self, _: &[f32]) -> std::result::Result<PieceAnswer, String> {
+            while !self.stop.load(Ordering::SeqCst) {
+                thread::sleep(Duration::from_millis(1));
+            }
+            Err("stopped".into())
+        }
+        fn set_stop(&mut self, stop: Arc<AtomicBool>) {
+            self.stop = stop;
+        }
+    }
+
+    impl Drop for Held {
+        fn drop(&mut self) {
+            // Slow on purpose: closing must wait for this, not only ask.
+            thread::sleep(Duration::from_millis(30));
+            self.freed.store(true, Ordering::SeqCst);
+        }
+    }
+
+    fn held(freed: &Arc<AtomicBool>, load: Duration) -> Factory {
+        let freed = freed.clone();
+        Arc::new(move || {
+            thread::sleep(load);
+            Ok(Box::new(Held {
+                freed: freed.clone(),
+                stop: Arc::default(),
+            }))
+        })
+    }
+
+    fn registry() -> &'static Workers {
+        Box::leak(Box::new(Workers::new()))
+    }
+
+    #[test]
+    fn closing_waits_until_the_kept_decoder_is_freed() {
+        let workers = registry();
+        let freed = Arc::new(AtomicBool::new(false));
+        let kept = Mutex::new(Some(
+            Worker::spawn_in(workers, held(&freed, Duration::ZERO)).unwrap(),
+        ));
+        assert!(workers.close(Duration::from_secs(5), || *kept.lock().unwrap() = None));
+        assert!(freed.load(Ordering::SeqCst), "freed before close returns");
+        assert!(
+            Worker::spawn_in(workers, held(&freed, Duration::ZERO)).is_err(),
+            "nothing loads again"
+        );
+    }
+
+    #[test]
+    fn closing_stops_a_decode_under_way() {
+        let workers = registry();
+        let freed = Arc::new(AtomicBool::new(false));
+        let worker = Worker::spawn_in(workers, held(&freed, Duration::ZERO)).unwrap();
+        for index in 0..2 {
+            let samples = vec![0.0; 16];
+            worker.jobs.send(Job { index, samples }).unwrap();
+        }
+        assert!(workers.close(Duration::from_secs(5), || ()));
+        assert!(freed.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn closing_gives_up_on_a_model_that_is_still_loading() {
+        let workers = registry();
+        let freed = Arc::new(AtomicBool::new(false));
+        let worker = Worker::spawn_in(workers, held(&freed, Duration::from_millis(600))).unwrap();
+        let started = Instant::now();
+        assert!(!workers.close(Duration::from_millis(80), || ()));
+        assert!(started.elapsed() < Duration::from_millis(500));
+        drop(worker);
+        assert!(workers.close(Duration::from_secs(5), || ()));
+    }
+
+    #[test]
+    fn closing_with_nothing_loaded_returns_at_once() {
+        assert!(registry().close(Duration::ZERO, || ()));
+    }
 
     #[test]
     fn parakeet_en_pieces_never_pass_30_seconds() {

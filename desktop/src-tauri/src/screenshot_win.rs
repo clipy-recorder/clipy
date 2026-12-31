@@ -272,7 +272,8 @@ mod tests {
 
 /// Copies `bytes` into a movable global, the form `SetClipboardData` takes.
 unsafe fn global_copy(bytes: &[u8]) -> Result<HGLOBAL, String> {
-    let global = GlobalAlloc(GMEM_MOVEABLE, bytes.len())
+    // Zero bytes would give a discarded block, which cannot be locked.
+    let global = GlobalAlloc(GMEM_MOVEABLE, bytes.len().max(1))
         .map_err(|e| format!("clipboard memory: {e}"))?;
     let target = GlobalLock(global);
     if target.is_null() {
@@ -289,7 +290,7 @@ unsafe fn global_copy(bytes: &[u8]) -> Result<HGLOBAL, String> {
 /// Replaces the clipboard with these formats, in this order (apps take the
 /// first one they understand). Each global belongs to the clipboard once its
 /// `SetClipboardData` succeeds; every other one is freed here.
-unsafe fn set_clipboard(formats: &[(u32, &[u8])]) -> Result<(), String> {
+pub(crate) unsafe fn set_clipboard(formats: &[(u32, &[u8])]) -> Result<(), String> {
     let mut globals = Vec::with_capacity(formats.len());
     for (format, bytes) in formats {
         match global_copy(bytes) {

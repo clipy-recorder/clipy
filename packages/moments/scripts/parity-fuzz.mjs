@@ -22,7 +22,9 @@
  *
  * --model checks the model path as well: a local stub (127.0.0.1 only)
  * stands in for the OpenAI-compatible provider and gives both planners the
- * same generated spoken cues, and the script compares the request each
+ * same generated answer for every window of the recording, now and then cut
+ * off for the first few requests (a question about late retractions gets its own
+ * answer, made from the numbers in it), and the script compares every request each
  * planner sent (byte for byte, as tests/golden.rs does) and the fused plan.
  *
  * --chaos adds what a real sidecar can hold and the base generator does not:
@@ -89,11 +91,18 @@ execFileSync(process.execPath, [join(oss, "scripts", "sync-from-monorepo.mjs")],
 const tsc = createRequire(join(pkg, "package.json")).resolve("typescript/bin/tsc");
 execFileSync(process.execPath, [tsc, "-p", join(pkg, "tsconfig.json")], { stdio: "inherit" });
 const { planMoments, MAX_PLANNER_INTERACTIONS } = await import(pathToFileURL(join(pkg, "dist", "index.js")).href);
+const { buildIndexLines } = await import(pathToFileURL(join(pkg, "dist", "generated", "momentIndex.js")).href);
+const { localPlannerRetry } = await import(pathToFileURL(join(pkg, "dist", "generated", "localMomentPlan.js")).href);
+// The example waits no time between attempts either.
+localPlannerRetry.delaysMs = [0, 0];
+// Cut-off answers are part of the test; the retry warnings would bury the result.
+console.warn = () => {};
 
 // The Rust planner, kept running: one input line in, one answer line out.
 const EXAMPLE = args.model ? "plan_with_model" : "plan_rules";
 execFileSync("cargo", ["build", "--quiet", "--locked", "--release", "--example", EXAMPLE], { cwd: crate, stdio: "inherit" });
-const exe = join(crate, "target", "release", "examples", process.platform === "win32" ? `${EXAMPLE}.exe` : EXAMPLE);
+const targetDir = process.env.CARGO_TARGET_DIR ? resolve(crate, process.env.CARGO_TARGET_DIR) : join(crate, "target");
+const exe = join(targetDir, "release", "examples", process.platform === "win32" ? `${EXAMPLE}.exe` : EXAMPLE);
 const rust = spawn(exe, [], { stdio: ["pipe", "pipe", "inherit"] });
 // One answer per question, in order. An answer that never comes would hang
 // CI until the job's timeout, so each question gets a deadline.
@@ -138,8 +147,28 @@ function askRust(question) {
 class HarnessError extends Error {}
 
 // --model: one stub provider for both planners. It answers every request
-// with the current case's cues and keeps the bodies it was sent.
-const stub = { reply: "", bodies: [] };
+// with the current case's answer, the first `cutOff` of them cut short, and
+// keeps the bodies it was sent.
+const stub = { reply: "", cutOff: 0, cutLinks: false, bodies: [] };
+
+/**
+ * The answer to the question about retractions from a later window, made from
+ * the numbers in it, or null for any other request. Some of what it names is
+ * not an earlier moment, and some retractions get no answer.
+ */
+function linkReply(raw) {
+  const [notes, asked] = JSON.parse(raw).messages[1].content.split("\n\nRETRACTIONS\n");
+  if (asked === undefined) return null;
+  const numbers = (text) => [...text.matchAll(/^\[([0-9]+)\]/gm)].map((m) => Number(m[1]));
+  const earlier = numbers(notes);
+  const moments = numbers(asked).filter((n) => n % 5 !== 0).map((n) => ({
+    line: n,
+    type: "retraction",
+    caption: "the same thing",
+    retracts: [earlier[n % earlier.length], earlier[(n * 7) % earlier.length], n, n + 1, 9999].slice(0, 1 + (n % 5)),
+  }));
+  return JSON.stringify({ moments });
+}
 let baseUrl = "";
 const server = args.model
   ? createServer(async (req, res) => {
@@ -147,7 +176,9 @@ const server = args.model
       for await (const chunk of req) raw += chunk;
       stub.bodies.push({ path: req.url, authorization: req.headers.authorization ?? null, body: raw });
       res.setHeader("Content-Type", "application/json");
-      res.end(JSON.stringify({ choices: [{ message: { content: stub.reply } }] }));
+      const cut = stub.bodies.length <= stub.cutOff || (stub.cutLinks && raw.includes("RETRACTIONS\\n"));
+      const content = cut ? '{"kind":"other","moments":[{"line":1,"quote":"th' : linkReply(raw) ?? stub.reply;
+      res.end(JSON.stringify({ choices: [{ message: { content } }] }));
     })
   : null;
 if (server) {
@@ -257,8 +288,10 @@ const WRAPS = [
 const LINE_FENCED = [1, 2, 3, 5, 6, 7, 8, 9, 10];
 
 /** Model path: same stub reply to both, then the requests and the plans. */
-async function compareModel({ input, cues, wrap }) {
-  stub.reply = WRAPS[wrap](JSON.stringify({ moments: cues }));
+async function compareModel({ input, head, cues, cutOff, cutLinks, wrap }) {
+  stub.reply = WRAPS[wrap](JSON.stringify({ ...head, moments: cues }));
+  stub.cutOff = cutOff;
+  stub.cutLinks = cutLinks;
   stub.bodies = [];
   let ts;
   try {
@@ -355,7 +388,9 @@ function makeCase(rand, chaos, withModel) {
     return s;
   };
 
-  const durationMs = int(1500, 90_000);
+  // Now and then a recording long enough to be read in several windows.
+  const long = withModel && chance(0.15);
+  const durationMs = long ? int(400_000, 1_300_000) : int(1500, 90_000);
   const [width, height] = pick([
     [1440, 900],
     [1920, 1080],
@@ -392,7 +427,9 @@ function makeCase(rand, chaos, withModel) {
   };
   const key = (kind, key_code) => events.push({ kind, time_ms: t, key_code });
 
+  // A long recording is mostly pauses, so the event cap is not reached early.
   while (t < durationMs - 50) {
+    if (long) t += int(0, 8000);
     const r = rand();
     if (r < 0.3) {
       // Wander.
@@ -508,6 +545,9 @@ function makeCase(rand, chaos, withModel) {
     "x".repeat(int(50, 300)),
     "Delete account",
     "OK",
+    // Controls named like a recorder's are ordinary clicks.
+    "Stop recording",
+    "Annotate",
   ];
   if (chaos) labels.push(oddText(), oddText(), "x".repeat(int(70, 90)) + "\u{1f600}" + "y".repeat(10));
   const clickElements = [];
@@ -521,14 +561,16 @@ function makeCase(rand, chaos, withModel) {
     });
   }
 
-  const words = ["this", "button", "here", "click", "save", "it", "breaks", "now", "look", "at", "that", "error."];
+  const words = ["this", "button", "here", "click", "save", "it", "breaks", "now", "look", "at", "that", "error.", "No,", "wait."];
+  // Whole sentences, silence written as punctuation, and scripts without spaces.
+  if (withModel) words.push("Move this up. It looks odd here.", "...", "यह बटन काम नहीं करता।", "这个按钮坏了。", "Can you check it?");
   if (chaos) words.push(oddText());
   const transcript = [];
   let start = int(0, 2000);
-  while (chance(0.6) && start < durationMs - 200 && transcript.length < 200) {
-    const end = Math.min(durationMs, start + int(100, 900));
+  while (chance(long ? 0.99 : 0.6) && start < durationMs - 200 && transcript.length < 200) {
+    const end = Math.min(durationMs, start + int(100, long ? 6000 : 900));
     transcript.push({ startMs: start, endMs: end, text: pick(words) });
-    start = end + int(0, 1500);
+    start = end + int(0, long ? 9000 : 1500);
   }
 
   // The model is asked only when there is a transcript.
@@ -545,37 +587,56 @@ function makeCase(rand, chaos, withModel) {
   };
   if (!withModel) return { input };
 
-  // Spoken cues the stub model answers with: valid ones only, so neither
-  // planner retries. Some land on gestures, some between them.
-  const reasons = [
-    "The speaker points at this button.",
-    "It breaks here.",
-    "Watch what happens when they click.",
-    "This error.",
-    "They type ```npm i``` here.",
+  // The stub model's answer. Most moments quote the line they name; some name
+  // the wrong line, a line that is not there, or words nobody said, take back
+  // earlier ones, or come in a shape both planners have to refuse.
+  const lines = buildIndexLines(transcript, null);
+  const captions = [
+    "Save button: does nothing",
+    "Error under the form",
+    "Total shows 40, expected 45",
+    "Install command: ```npm i```",
+    "  Title   wraps to a second line  ",
+    "x".repeat(int(150, 200)),
   ];
-  if (chaos) reasons.push(`Cue ${oddText()}`, `${"\u{1F680}".repeat(int(1, 40))} rocket`);
-  const anchors = [...clicks, ...interactions.filter((e) => e.kind === "key_down").map((e) => e.time_ms)];
+  if (chaos) captions.push(`Caption ${oddText()}`, `${"\u{1F680}".repeat(int(1, 100))} rocket`);
   const cues = [];
-  for (let n = int(0, 8); n > 0; n--) {
-    const near = anchors.length > 0 && chance(0.6) ? pick(anchors) + int(-3000, 3000) : int(0, durationMs - 1);
-    const timestamp_ms = Math.max(0, Math.min(durationMs - 1, Math.round(near)));
-    cues.push({ timestamp_ms, reason: pick(reasons) });
+  for (let n = int(0, long ? 40 : 8); n > 0; n--) {
+    const index = int(0, Math.max(0, lines.length - 1));
+    const said = (lines[index]?.text ?? "").split(" ");
+    const from = int(0, said.length - 1);
+    let quote = said.slice(from, from + int(1, 6)).join(" ");
+    if (chance(0.1)) quote = pick(["never said", "", "...", "THIS", quote.toUpperCase()]);
+    if (chaos && chance(0.1)) quote = oddText();
+    let line = index + 1;
+    if (chance(0.1)) line += int(-3, 3);
+    const moment = { line: chance(0.05) ? pick([`${line}`, `[${line}]`, 0, 9999, 1.5, null]) : line, quote, caption: pick(captions) };
+    if (chance(0.8)) moment.type = pick(["request", "problem", "step", "state", "retraction", "retraction"]);
+    if (moment.type === "retraction" || chance(0.05)) moment.retracts = Array.from({ length: int(0, 3) }, () => Math.max(1, line - int(0, 6)));
+    if (chance(0.1)) moment.move_to_line = int(1, lines.length + 2);
+    if (chance(0.1)) moment.unclear = true;
+    cues.push(moment);
   }
+  if (chance(0.03)) cues.push({ timestamp_ms: 1000, reason: "The old answer format" });
+  const head = chance(0.9) ? { kind: pick(["bug_report", "product_demo", "walkthrough_tutorial", "other", "nonsense"]), kind_confidence: pick([0, 0.4, 0.9, 1, 3, "0.8", null]) } : {};
+  // Three cut-off answers in a row make a window be asked about in two halves.
+  const cutOff = chance(0.1) ? int(1, 7) : 0;
+  // And now and then only the answer about late retractions is cut off.
+  const cutLinks = chance(0.1);
   // A fence opened mid-line ends at the next ``` (tests/code-fences.json), so
-  // a reason holding backticks only goes in the line-delimited wrappings.
-  const backticks = cues.some((q) => q.reason.includes("```"));
+  // a caption holding backticks only goes in the line-delimited wrappings.
+  const backticks = cues.some((q) => q.caption?.includes("```"));
   const wrap = chance(0.5) ? 0 : backticks ? pick(LINE_FENCED) : int(1, WRAPS.length - 1);
-  return { input, cues, wrap };
+  return { input, head, cues, cutOff, cutLinks, wrap };
 }
 
 // ---------------------------------------------------------------------------
 // Shrinking: drop what the difference does not need
 // ---------------------------------------------------------------------------
 
-/** A case with `input` changed; cues past the (new) end are dropped so the reply stays valid. */
+/** A case with `input` changed. The answer stays: a line that is gone is one both planners drop. */
 function withInput(c, input) {
-  return c.cues ? { ...c, input, cues: c.cues.filter((q) => q.timestamp_ms < input.durationMs) } : { ...c, input };
+  return { ...c, input };
 }
 
 /** Remove chunks of `input[field]` while the planners still differ (ddmin-style). */
@@ -599,7 +660,7 @@ async function shrinkList(c, field) {
   return current;
 }
 
-/** Drop cues one at a time while the planners still differ. */
+/** Drop moments of the answer one at a time while the planners still differ. */
 async function shrinkCues(c) {
   let current = c;
   for (let i = 0; i < current.cues.length;) {
@@ -628,7 +689,6 @@ async function shrink(c) {
       ...input.interactions.map((e) => e.time_ms),
       ...input.clickElements.map((x) => x.time_ms),
       ...input.transcript.map((x) => x.endMs),
-      ...(current.cues ?? []).map((q) => q.timestamp_ms),
     );
     const durationMs = Math.max(1, Math.ceil(last) + 1);
     if (durationMs < input.durationMs) {
@@ -673,7 +733,8 @@ async function main() {
       input: small.input,
     };
     if (args.model) {
-      golden.model = { reply: WRAPS[small.wrap](JSON.stringify({ moments: small.cues })), planner: now.want.planner, moments: now.want.moments };
+      golden.answer = { reply: WRAPS[small.wrap](JSON.stringify({ ...small.head, moments: small.cues })), cutOff: small.cutOff, cutLinks: small.cutLinks };
+      golden.model = { planner: now.want.planner, moments: now.want.moments };
     } else {
       golden.rules = { planner: "rules", moments: now.want };
     }
@@ -682,7 +743,7 @@ async function main() {
     process.stdout.write(
       `[parity] case ${index}: ${found.diff}\n` +
         `         shrunk to ${small.input.interactions.length} events, ${small.input.clickElements.length} click labels, ` +
-        `${small.input.transcript.length} transcript segments${small.cues ? `, ${small.cues.length} spoken cues` : ""}: ${file}\n`,
+        `${small.input.transcript.length} transcript segments${small.cues ? `, ${small.cues.length} moments in the answer` : ""}: ${file}\n`,
     );
     // Small enough to read in a CI log, where the file is out of reach.
     const shown = JSON.stringify({ input: small.input, ...(small.cues ? { cues: small.cues } : {}) });

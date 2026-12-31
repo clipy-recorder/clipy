@@ -267,6 +267,28 @@ pub(crate) fn download_in_progress() -> bool {
 
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 pub(crate) use imp::{chosen_model, prewarm, set_idle_unload, transcribe, unload_idle, ChosenModel};
+#[cfg(target_os = "macos")]
+pub(crate) use imp::{more_languages, release_for_exit, use_more_languages};
+
+/// The model for several languages, for somebody who probably speaks one that
+/// the model in use turns into nonsense.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct MoreLanguages {
+    /// Its primary subtag: "hi".
+    pub language: String,
+    pub size_mb: u64,
+}
+
+/// Only a Mac runs such a model.
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn more_languages(_app: &AppHandle) -> Option<MoreLanguages> {
+    None
+}
+
+#[cfg(not(target_os = "macos"))]
+pub(crate) async fn use_more_languages(_app: AppHandle) -> Result<(), String> {
+    Ok(())
+}
 /// Read by the official app's Clipy transcription default only.
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 #[allow(unused_imports)]
@@ -576,6 +598,32 @@ mod imp {
         choice::multilingual_pick(engines()).and_then(ChosenModel::parse)
     }
 
+    /// The model for several languages, when somebody probably speaks one that
+    /// the model in use does not know (`transcription_choice::missing_language`).
+    #[cfg(target_os = "macos")]
+    pub(crate) fn more_languages<R: Runtime>(app: &AppHandle<R>) -> Option<super::MoreLanguages> {
+        let in_use = chosen_model(app)?;
+        let model = multilingual_model()
+            .filter(|model| *model != in_use && !crate::model_catalog::hidden(model.as_str()))?;
+        let (preferred, region) = crate::local::system_languages();
+        let dictation = crate::dictation_language::current();
+        let language =
+            choice::missing_language(in_use.as_str(), &dictation, &preferred, region.as_deref())?;
+        Some(super::MoreLanguages { language, size_mb: model.download_bytes() / 1_000_000 })
+    }
+
+    /// Uses it, and downloads it first when it is not here.
+    #[cfg(target_os = "macos")]
+    pub(crate) async fn use_more_languages(app: AppHandle) -> Result<(), String> {
+        let Some(model) = multilingual_model() else {
+            return Ok(());
+        };
+        if model.installed() {
+            return set_engine(&app, model.as_str());
+        }
+        download(app, model.as_str().to_string()).await
+    }
+
     /// Windows and Linux run neither Nemotron nor Whisper turbo.
     #[cfg(any(target_os = "windows", target_os = "linux"))]
     fn multilingual_model() -> Option<ChosenModel> {
@@ -658,15 +706,26 @@ mod imp {
 
     /// Whether the user picked an engine on this computer themselves, Apple
     /// Speech included (a stored engine the automatic download did not
-    /// select).
+    /// select). A picked model whose files are gone (removed, never
+    /// finished, or left behind by an update) is no engine any more and
+    /// does not count, so Clipy cloud takes over until a model is back.
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub(crate) fn engine_picked_by_user<R: Runtime>(app: &AppHandle<R>) -> bool {
         let stored = app
             .store(SETTINGS_STORE)
             .ok()
-            .and_then(|store| store.get(ENGINE_STORE))
-            .is_some();
-        stored && !load_record(app).auto_selected
+            .and_then(|store| store.get(ENGINE_STORE));
+        let Some(stored) = stored else {
+            return false;
+        };
+        let usable = match stored.as_str().and_then(parse_engine) {
+            // Apple Speech is always there.
+            Some(None) => true,
+            Some(Some(model)) => model.installed(),
+            // A value this version does not know.
+            None => false,
+        };
+        usable && !load_record(app).auto_selected
     }
 
     pub(super) fn settings(app: &AppHandle) -> TranscriptionSettingsDto {
@@ -750,6 +809,13 @@ mod imp {
     #[cfg_attr(target_os = "macos", allow(dead_code))]
     pub(crate) fn unload_idle() -> bool {
         stt::unload_idle()
+    }
+
+    /// Frees the loaded CPU or Metal model for good, before the app quits,
+    /// waiting up to `timeout`. Returns whether none is left.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn release_for_exit(timeout: Duration) -> bool {
+        stt::shutdown(timeout)
     }
 
     /// Boosting terms for Parakeet on the Neural Engine: the saved
@@ -1380,8 +1446,13 @@ mod imp {
                 }),
             ),
             Phase::Retrying => ("waiting", Some("retry")),
+            // "Now uses …" only once the model really transcribes: while
+            // Clipy cloud still does (the model not yet warmed up and
+            // checked, or too slow here) it is only the fallback.
             Phase::Idle
-                if record.notice.is_some() && record.notice.as_deref() == Some(engine.as_str()) =>
+                if record.notice.is_some()
+                    && record.notice.as_deref() == Some(engine.as_str())
+                    && model_transcribes(app) =>
             {
                 ("finished", None)
             }
@@ -1408,6 +1479,13 @@ mod imp {
             engine,
             hidden: NOTICE_HIDDEN.load(Ordering::SeqCst),
         }
+    }
+
+    /// Whether the model on the computer, not Clipy cloud, transcribes
+    /// Dictate and Show now.
+
+    fn model_transcribes<R: Runtime>(_app: &AppHandle<R>) -> bool {
+        true
     }
 
     pub(super) fn start_auto(_app: &AppHandle) {
@@ -1590,6 +1668,8 @@ mod imp {
             },
         }
     }
+
+    // ─── Ready: loaded, warmed up and fast enough ───────────────────────
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]

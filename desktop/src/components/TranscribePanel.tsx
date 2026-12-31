@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { TipMascot } from "./TipMascot";
 import {
   clearDictationHistory,
   copyDictation,
@@ -10,12 +11,13 @@ import {
   type TalkKey,
 } from "../lib/bridge";
 import { useDesktopT, type DesktopT } from "../lib/messages";
+import { formatHotkey, isCombination } from "../lib/hotkey";
 import { deviceName, isMacOS } from "../lib/platform";
 import { Icon } from "./recorder/ui";
 
 /** Taller items fold to this many lines until "Show more". */
 const FOLDED_LINES = 4;
-const NAMED_KEYS = ["option", "right_option", "control", "right_control", "fn", "right_shift"];
+const NAMED_KEYS = ["option", "right_option", "control", "right_control", "fn", "right_shift", "right_command"];
 /** Keys Windows names in words (`shortcuts.talk.keysWindows`). */
 const WINDOWS_KEYS = ["control", "right_control", "right_shift"];
 
@@ -32,7 +34,7 @@ function ago(ms: number, now: number): Elapsed {
 function keyName(key: TalkKey, t: DesktopT): string {
   // Windows and Linux keyboards say "Ctrl"; only the Mac draws ⌃.
   if (!isMacOS && WINDOWS_KEYS.includes(key)) return t(`shortcuts.talk.keysWindows.${key}`);
-  return NAMED_KEYS.includes(key) ? t(`shortcuts.talk.keys.${key}`) : key.toUpperCase();
+  return NAMED_KEYS.includes(key) ? t(`shortcuts.talk.keys.${key}`) : isCombination(key) ? formatHotkey(key) : key.toUpperCase();
 }
 
 /**
@@ -42,7 +44,7 @@ function keyName(key: TalkKey, t: DesktopT): string {
 export function TranscribePanel({ onLayoutChange }: { onLayoutChange?: () => void }) {
   const t = useDesktopT();
   const [items, setItems] = useState<DictationDto[] | null>(null);
-  const [dictateKey, setDictateKey] = useState<TalkKey>(isMacOS ? "control" : "right_control");
+  const [dictateKey, setDictateKey] = useState<TalkKey>(isMacOS ? "fn" : "right_control");
   const [copiedId, setCopiedId] = useState<number | null>(null);
   const [expanded, setExpanded] = useState<Set<number>>(() => new Set());
   const [confirmClear, setConfirmClear] = useState(false);
@@ -150,10 +152,8 @@ export function TranscribePanel({ onLayoutChange }: { onLayoutChange?: () => voi
       {error && <p className="px-1 text-[11px] text-status-error [overflow-wrap:anywhere]">{error}</p>}
 
       {items && items.length === 0 && (
-        <div className="flex flex-col items-center gap-2 rounded-2xl bg-row px-4 py-6 text-center">
-          <span className="flex h-10 w-10 items-center justify-center rounded-full bg-flash-50 text-flash-500">
-            <Icon name="mic" size={22} />
-          </span>
+        <div className="flex flex-col items-center gap-3 rounded-2xl border border-subtle bg-surface px-4 py-6 text-center shadow-raise">
+          <TipMascot pose="sleep" size={128} />
           <p className="text-[12.5px] leading-snug text-ink-secondary">
             {dictateKey === "off"
               ? t("transcribe.emptyOff")
@@ -169,7 +169,7 @@ export function TranscribePanel({ onLayoutChange }: { onLayoutChange?: () => voi
             const long = item.text.split("\n").length > FOLDED_LINES || item.text.length > 220;
             const copied = copiedId === item.id;
             return (
-              <li key={item.id} className="group rounded-2xl bg-row px-3 py-2.5">
+              <li key={item.id} className="group rounded-2xl border border-subtle bg-surface px-3 py-2.5 shadow-raise">
                 <p
                   className="whitespace-pre-wrap text-[13px] leading-snug text-ink-text [overflow-wrap:anywhere]"
                   style={
@@ -183,7 +183,7 @@ export function TranscribePanel({ onLayoutChange }: { onLayoutChange?: () => voi
                 <div className="mt-1.5 flex items-center gap-1.5">
                   <span
                     className={`rounded-md px-1.5 py-px text-[10.5px] font-semibold ${
-                      item.kind === "show" ? "bg-flash-50 text-flash-600" : "bg-surface text-ink-secondary"
+                      item.kind === "show" ? "bg-flash-50 text-flash-600" : "bg-row text-ink-secondary"
                     }`}
                   >
                     {t(`transcribe.kinds.${item.kind}`)}

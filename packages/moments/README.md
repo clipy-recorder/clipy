@@ -6,7 +6,7 @@ It is the same planner Clipy's hosted service runs, packaged to run on your mach
 
 ## Rules alone, and what a model adds
 
-**Rules** always run, offline, with no key. They read only the interactions:
+**Rules** always run, offline, with no key. They read only the interactions. Up to 40 clicks get a screenshot, spread evenly over the recording when there are more (8 when a model has added spoken moments, which use the rest of the room):
 
 | `source` | What the rule finds |
 |---|---|
@@ -97,7 +97,9 @@ interface ModelProvider {
 
 `DEFAULT_OPENROUTER_MODEL` (`google/gemini-3.1-flash-lite`) is the model the hosted planner uses, so results match when the key is an OpenRouter key. The defaults for the other presets, the key rules and the OpenRouter headers are in `@clipy/local-config` (`packages/config`), which turns a saved setting into a `ModelProvider`.
 
-The planner sends `POST {baseUrl}/chat/completions` with `temperature: 0`, `max_tokens: 4096` and `response_format: { type: "json_object" }`, and does not follow redirects. Two kinds of `400` answer are retried at once in the form they ask for:
+The planner reads the speech in numbered lines, with the clicks, highlights, drawings and scrolls made during each line listed under it. The model answers with a line number, a short quote and a caption, and code works out the time. A recording of up to seven and a half minutes is one request. A longer one is read in windows of about five minutes, one request each, so the end gets the same attention as the start. When something is taken back in a later window than the one it was said in, one more request lists the earlier moments and asks which of them it cancels.
+
+Each request is `POST {baseUrl}/chat/completions` with `temperature: 0`, `max_tokens: 4096` and `response_format: { type: "json_object" }`, and does not follow redirects. Two kinds of `400` answer are retried at once in the form they ask for:
 
 - one that names `max_tokens` or `temperature` (OpenAI's reasoning models): the request is sent again with `max_completion_tokens` and the default temperature;
 - one that asks for `json_schema` instead of `json_object` (LM Studio).
@@ -139,13 +141,13 @@ Events keep their original order, and a list within the limit comes back unchang
 |---|---|
 | No `provider` (rules only) | Nothing. No network request is made. |
 | A `provider` on your machine (Ollama, LM Studio) | Nothing leaves the machine: the request goes to the local server. |
-| A hosted `provider` | One request per attempt to `{baseUrl}/chat/completions`, carrying the transcript text, the labels of what you clicked, and a bounded sample of pointer and key events (the cursor context). It also carries `apiKey` and any `headers` you set. Video and screenshots are never sent. |
+| A hosted `provider` | One request per window (about five minutes of a long recording), at times one more to match a correction to what it cancels, and attempt to `{baseUrl}/chat/completions`, carrying the transcript text (and, in that extra request, the captions written so far), the labels of what you clicked, and a bounded sample of pointer and key events (when you clicked, highlighted, drew and scrolled). Each request also carries `apiKey` and any `headers` you set. Video and screenshots are never sent. |
 
 This matches the root README's [Where your data goes](../../README.md#where-your-data-goes) table.
 
 ## `src/generated/` is synced from elsewhere
 
-The files in `src/generated/` (the planner, the cursor-context and fusion rules, pen strokes and their types) are copies of Clipy's hosted service code, so this package picks moments the same way the service does. `scripts/sync-from-monorepo.mjs` generates them: it strips comments, rewrites their `@/` imports (the hosted model client becomes `../llm.js`), adds the `SPDX` and `GENERATED` header lines, and refuses to write a file that holds a term that must not be published.
+The files in `src/generated/` (the planner, the moment index that writes the prompt and reads the answers, the cursor-context and fusion rules, pen strokes and their types) are copies of Clipy's hosted service code, so this package picks moments the same way the service does. `scripts/sync-from-monorepo.mjs` generates them: it strips comments, rewrites their `@/` imports (the hosted model client becomes `../llm.js`), adds the `SPDX` and `GENERATED` header lines, and refuses to write a file that holds a term that must not be published.
 
 Do not edit them here. A change made here is overwritten by the next sync. Make it at the source named on each file's `GENERATED` line, or open an issue that describes it. The script runs before `build`, `test` and `typecheck`, and does nothing outside the monorepo, so in this repository the committed copies are what you build and test.
 

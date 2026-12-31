@@ -196,9 +196,14 @@ pub fn init<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
                 }
             }
             "whats_new" => crate::whats_new::open_from_menu(app),
-            "settings" => crate::settings_window::open_from_menu(app),
+            "settings" => crate::settings_window::open_from_menu(app, None),
+            "report_problem" => crate::settings_window::open_from_menu(app, Some("report")),
             "local_library" => crate::local::library::open_from_menu(app),
+            "clipboard_history" => {
+                let _ = app.emit(crate::clipboard_history::EVENT_OPEN_REQUESTED, ());
+            }
             "pointer" => crate::pointer::toggle_pointer_mode(app),
+            "do_task" => crate::act::open_box_from_menu(app),
             "quit" => app.exit(0),
             other => tracing::warn!("unhandled tray menu id: {}", other),
         })
@@ -301,22 +306,25 @@ pub fn init<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
         }
     });
 
-    let tray_for_auth = tray.clone();
-    let app_for_auth = app.clone();
-    let current_state_for_auth = current_state.clone();
-    app.listen_any(crate::auth::AUTH_STATE_EVENT, move |_| {
-        let signed_in = crate::edition::can_start_recording(&app_for_auth);
-        let state = current_state_for_auth.lock().clone();
-        let offer_upgrade = should_offer_upgrade(&app_for_auth);
-        match build_menu(&app_for_auth, &state, signed_in, offer_upgrade) {
-            Ok(menu) => {
-                if let Err(err) = tray_for_auth.lock().set_menu(Some(menu)) {
-                    tracing::warn!("failed to apply auth-aware tray menu: {err:#}");
+    // What the idle menu offers changed: an account, or Do turned on or off.
+    for event in [crate::auth::AUTH_STATE_EVENT, crate::act::EVENT_SETTINGS] {
+        let tray_for_auth = tray.clone();
+        let app_for_auth = app.clone();
+        let current_state_for_auth = current_state.clone();
+        app.listen_any(event, move |_| {
+            let signed_in = crate::edition::can_start_recording(&app_for_auth);
+            let state = current_state_for_auth.lock().clone();
+            let offer_upgrade = should_offer_upgrade(&app_for_auth);
+            match build_menu(&app_for_auth, &state, signed_in, offer_upgrade) {
+                Ok(menu) => {
+                    if let Err(err) = tray_for_auth.lock().set_menu(Some(menu)) {
+                        tracing::warn!("failed to apply auth-aware tray menu: {err:#}");
+                    }
                 }
+                Err(err) => tracing::warn!("failed to rebuild tray menu after auth change: {err:#}"),
             }
-            Err(err) => tracing::warn!("failed to rebuild tray menu after auth change: {err:#}"),
-        }
-    });
+        });
+    }
 
     // The upgrade item depends on the plan, which is only known after the
     // first entitlement fetch.
@@ -447,9 +455,14 @@ fn build_menu<R: Runtime>(
     let whats_new = MenuItem::with_id(app, "whats_new", t("tray.whatsNew"), true, None::<&str>)?;
     // Idle menu only, like What's New: the window never opens over a take.
     let settings = MenuItem::with_id(app, "settings", t("tray.settings"), true, None::<&str>)?;
+    // Idle menu only: it is a tab of Settings.
+    let report_problem =
+        MenuItem::with_id(app, "report_problem", t("tray.reportProblem"), true, None::<&str>)?;
     // Idle menu only: every local recording on this machine, in one window.
     let local_library =
         MenuItem::with_id(app, "local_library", t("tray.localLibrary"), true, None::<&str>)?;
+    let clipboard_history =
+        MenuItem::with_id(app, "clipboard_history", t("tray.clipboardHistory"), true, None::<&str>)?;
     // Idle menu only too: during a recording the recording's own Flare has
     // the overlay. The shortcut is shown, not bound: the pointer thread reads
     // the keys itself (`pointer.rs`).
@@ -502,16 +515,26 @@ fn build_menu<R: Runtime>(
             if let Some(restart_update) = &restart_update {
                 items.push(restart_update);
             }
-            items.extend([&pointer as &dyn tauri::menu::IsMenuItem<R>, &separator]);
+            items.push(&pointer);
+            // Only once Do is turned on in Settings.
+            let do_task = crate::act::settings::enabled(app)
+                .then(|| MenuItem::with_id(app, "do_task", t("tray.doTask"), true, None::<&str>))
+                .transpose()?;
+            if let Some(do_task) = &do_task {
+                items.push(do_task);
+            }
+            items.push(&separator);
             if placement == OpenItemPlacement::WithWindows {
                 items.push(&open_window);
             }
             items.extend([
                 &local_library as &dyn tauri::menu::IsMenuItem<R>,
+                &clipboard_history,
                 &open_recordings_folder,
                 &settings,
                 &whats_new,
             ]);
+            items.push(&report_problem);
             items.extend([&separator as &dyn tauri::menu::IsMenuItem<R>, &quit]);
             Menu::with_items(app, &items)
         }
@@ -835,10 +858,6 @@ fn spawn_cancel_recording<R: Runtime>(app: AppHandle<R>) {
         }
     });
 }
-
-/// Clears the session; the auth-state event rebuilds this menu and sends the
-/// window back to the sign-in screen. The item only exists while idle, but a
-/// recording can start between opening the menu and clicking, so check again.
 
 #[allow(dead_code)]
 fn _typecheck_tray_param(_t: &TrayIcon) {}

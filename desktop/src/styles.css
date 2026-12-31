@@ -71,15 +71,6 @@ body,
   animation: countdown-pop 1s ease-out forwards;
 }
 
-@keyframes grid-slide {
-  from {
-    transform: translateY(0);
-  }
-  to {
-    transform: translateY(28px);
-  }
-}
-
 @keyframes stage-enter {
   from {
     opacity: 0;
@@ -302,7 +293,7 @@ body,
 }
 .share-ready-shell {
   position: relative;
-  background: #ffffff;
+  background: rgb(var(--rc-sheet));
   width: 380px;
   zoom: 0.9;
 }
@@ -312,31 +303,6 @@ body,
 /* [data-os="windows"] .share-ready-shell {
   width: calc(340px / 0.9);
 } */
-
-.app-grid {
-  position: absolute;
-  inset: 0;
-  opacity: 0.16;
-  background-image:
-    linear-gradient(rgba(255, 255, 255, 0.055) 1px, transparent 1px),
-    linear-gradient(90deg, rgba(255, 255, 255, 0.055) 1px, transparent 1px);
-  background-size: 28px 28px;
-  mask-image: linear-gradient(to bottom, transparent, black 18%, black 78%, transparent);
-  animation: grid-slide 18s linear infinite;
-}
-
-.app-sweep {
-  position: absolute;
-  inset: -20% 0;
-  width: 42%;
-  background: linear-gradient(
-    90deg,
-    transparent,
-    rgba(255, 255, 255, 0.055),
-    transparent
-  );
-  animation: sweep 8s ease-in-out infinite;
-}
 
 .home-stage {
   animation: stage-enter 420ms cubic-bezier(0.2, 0.9, 0.18, 1) both;
@@ -356,7 +322,7 @@ body,
  * opaque: a see-through window over an unblurred desktop is unreadable.
  * ------------------------------------------------------------------------ */
 :root {
-  --rc-sheet: 255 255 255;
+  --rc-sheet: 251 248 243;
   --rc-sheet-a: 1;
   --rc-overlay-a: 1;
   --rc-shell-ring: rgba(10, 13, 22, 0.08);
@@ -365,11 +331,13 @@ body,
   --rc-raised: 243 237 227;
   --rc-subtle: 230 226 218;
   --rc-strong: 208 202 190;
-  --rc-row: 242 242 244;
-  --rc-row-hover: 233 233 236;
+  --rc-row: 243 237 228;
+  --rc-row-hover: 235 228 217;
+  /* Clipy's coral, for the microphone level. */
+  --rc-water: 255 122 82;
   --rc-ink-text: 10 13 22;
   --rc-ink-secondary: 91 97 114;
-  --rc-ink-muted: 107 113 128;
+  --rc-ink-muted: 98 103 118;
   --rc-link: 47 95 208;
   --rc-link-soft: 233 239 252;
   --rc-note: 255 245 184;
@@ -431,8 +399,8 @@ body,
   --rc-overlay-a: 0.94;
   /* A little darker than the solid sheet's greys: a dark desktop behind the
      glass pulls the white tint down. */
-  --rc-ink-secondary: 80 86 102;
-  --rc-ink-muted: 88 94 110;
+  --rc-ink-secondary: 76 82 98;
+  --rc-ink-muted: 84 90 106;
   --rc-row: 10 13 22;
   --rc-row-a: 0.055;
   --rc-row-hover: 10 13 22;
@@ -531,30 +499,34 @@ body,
   to { opacity: 1; transform: translateY(0); }
 }
 /* Mic level "water": a translucent fill that rises from the bottom of the
-   row. Height is driven inline from the analyser; the wave rides on top. */
+   row with the voice (`--mic` on the shell); the wave rides on top. */
 .clipy-water {
   position: absolute;
   left: 0;
   right: 0;
   bottom: 0;
-  background: linear-gradient(180deg, rgba(102, 143, 235, 0.42), rgba(102, 143, 235, 0.62));
-  transition: height 90ms linear;
+  top: 0;
+  background: rgb(var(--rc-water) / 0.24);
+  transform: translateY(calc((0.9 - var(--mic, 0) * 0.86) * 100%));
+  transition: transform 90ms linear;
   pointer-events: none;
 }
 .clipy-water::before {
   content: "";
   position: absolute;
-  left: -20%;
-  right: -20%;
-  top: -6px;
-  height: 12px;
-  background: radial-gradient(12px 6px at 12px 6px, rgba(102, 143, 235, 0.55) 60%, transparent 62%) repeat-x;
-  background-size: 24px 12px;
-  animation: clipy-wave 1.6s linear infinite;
+  left: 0;
+  right: -48px;
+  bottom: 100%;
+  height: 7px;
+  background: rgb(var(--rc-water) / 0.24);
+  --wave: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='48' height='7' viewBox='0 0 48 7'%3E%3Cpath d='M0 3.5C8 -1 16 -1 24 3.5S40 8 48 3.5V7H0z'/%3E%3C/svg%3E");
+  -webkit-mask: var(--wave) repeat-x;
+  mask: var(--wave) repeat-x;
+  animation: clipy-wave 2.4s linear infinite;
 }
 @keyframes clipy-wave {
   from { transform: translateX(0); }
-  to { transform: translateX(24px); }
+  to { transform: translateX(-48px); }
 }
 .clipy-note-paper {
   background:
@@ -587,6 +559,7 @@ body,
   to { opacity: 1; transform: translateX(0); }
 }
 @media (prefers-reduced-motion: reduce) {
+  .animate-slide-in, .animate-slide-back, .animate-pop-in, .animate-fade-up { animation: none; }
   .clipy-sheet, .clipy-fade-in, .clipy-water, .clipy-water::before { animation: none; transition: none; }
 }
 
@@ -674,10 +647,9 @@ body,
   outline: none;
 }
 
+/* Nothing moves while a take runs: this screen can be in the picture. */
 .recording-live {
-  animation:
-    stage-enter 420ms cubic-bezier(0.2, 0.9, 0.18, 1) both,
-    live-shadow 1.8s ease-in-out infinite;
+  animation: none;
 }
 
 .clipy-mark-motion {
@@ -873,6 +845,262 @@ body,
 
 .debug-overlay-warnings li[data-severe] {
   color: #ff6b4d;
+}
+
+/* Do and Guide (act.rs): the companion, the card, the typed box and the
+   marks over the screen. Dark on every desktop, like the dictation pill, so
+   they read the same over any app. Transparent windows: no outer shadow and
+   no backdrop-filter. */
+.act-panel {
+  border-radius: 18px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(14, 17, 26, 0.96);
+  color: #fff;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.1);
+}
+
+.act-companion {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  height: 60px;
+  padding: 0 14px 0 18px;
+  animation: dictation-pill-in 160ms ease-out both;
+}
+
+.act-dot {
+  width: 9px;
+  height: 9px;
+  flex: none;
+  border-radius: 9999px;
+  background: #ff4d29;
+  transition: transform 80ms linear;
+}
+
+.act-companion[data-phase="hearing"] .act-dot,
+.act-companion[data-phase="thinking"] .act-dot,
+.act-companion[data-phase="working"] .act-dot {
+  animation: dictation-pill-dot 1.2s ease-in-out infinite;
+}
+
+.act-companion[data-phase="done"] .act-dot {
+  background: #34c77b;
+}
+
+.act-companion[data-phase="paused"] .act-dot,
+.act-companion[data-phase="stopped"] .act-dot,
+.act-companion[data-phase="failed"] .act-dot {
+  background: rgba(255, 255, 255, 0.55);
+}
+
+.act-key-hint {
+  flex: none;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.1);
+  padding: 4px 8px;
+  font-size: 11px;
+  line-height: 15px;
+  color: rgba(255, 255, 255, 0.78);
+}
+
+.act-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  overflow: hidden;
+  padding: 14px 16px;
+}
+
+/* What is about to happen: quoted from the screen, so set apart. */
+.act-what {
+  max-height: 84px;
+  overflow: auto;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.08);
+  padding: 8px 10px;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 19px;
+  overflow-wrap: anywhere;
+}
+
+.act-summary {
+  max-height: 120px;
+  overflow: auto;
+  font-size: 13px;
+  line-height: 18px;
+  color: rgba(255, 255, 255, 0.85);
+  overflow-wrap: anywhere;
+}
+
+.act-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 150px;
+  overflow: auto;
+  font-size: 12px;
+  line-height: 17px;
+}
+
+.act-steps > li {
+  display: flex;
+  gap: 10px;
+}
+
+.act-button {
+  flex: none;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.14);
+  padding: 7px 14px;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 18px;
+  color: #fff;
+}
+
+.act-button:hover {
+  background: rgba(255, 255, 255, 0.22);
+}
+
+.act-button[data-strong] {
+  background: #d93a18;
+}
+
+.act-button[data-strong]:hover {
+  background: #c23212;
+}
+
+.act-button:focus-visible {
+  outline: 2px solid #fff;
+  outline-offset: 2px;
+}
+
+.act-button:disabled {
+  opacity: 0.6;
+}
+
+.act-countdown {
+  position: absolute;
+  inset: auto 0 0;
+  height: 3px;
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.act-countdown > span {
+  display: block;
+  height: 100%;
+  background: #ff4d29;
+  transform-origin: left;
+  transition: transform 250ms linear;
+}
+
+.act-input {
+  width: 100%;
+  border: 0;
+  background: transparent;
+  font-size: 20px;
+  font-weight: 500;
+  line-height: 28px;
+  color: #fff;
+  outline: none;
+}
+
+.act-input::placeholder {
+  color: rgba(255, 255, 255, 0.5);
+}
+
+.act-field {
+  width: 100%;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.08);
+  padding: 7px 10px;
+  font-size: 14px;
+  line-height: 20px;
+  color: #fff;
+}
+
+.act-field:focus-visible {
+  outline: 2px solid #fff;
+  outline-offset: -1px;
+}
+
+.act-field:disabled,
+.act-field::placeholder {
+  color: rgba(255, 255, 255, 0.5);
+}
+
+/* Every mark has a light edge as well, so it shows on any colour. */
+.act-target,
+.act-box,
+.act-ring,
+.act-line {
+  fill: none;
+  stroke: #ff4d29;
+  stroke-width: 3;
+  filter: drop-shadow(0 0 1px #fff) drop-shadow(0 0 1px #fff);
+}
+
+.act-target {
+  fill: rgba(255, 77, 41, 0.08);
+  stroke-dasharray: 7 5;
+}
+
+.act-box {
+  fill: rgba(255, 77, 41, 0.1);
+}
+
+.act-line {
+  stroke-width: 4;
+  stroke-linecap: round;
+}
+
+.act-core {
+  fill: #ff4d29;
+}
+
+.act-ping {
+  fill: rgba(255, 77, 41, 0.2);
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: act-ping 1.6s ease-out infinite;
+}
+
+.act-label {
+  position: absolute;
+  max-width: 260px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  background: rgba(14, 17, 26, 0.96);
+  padding: 6px 10px;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 17px;
+  color: #fff;
+  overflow-wrap: anywhere;
+}
+
+@keyframes act-ping {
+  from {
+    opacity: 1;
+    transform: scale(0.5);
+  }
+  to {
+    opacity: 0;
+    transform: scale(1.4);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .act-companion,
+  .act-dot,
+  .act-ping,
+  .act-companion .act-dot {
+    animation: none !important;
+  }
 }
 
 /* Dictation pill (Dictate key): a dark capsule in the countdown's colours
@@ -1474,7 +1702,6 @@ a.cursor-target-zone {
   height: 12px;
   border-radius: 9999px;
   background: linear-gradient(90deg, #ff4d29, #ffb8a6);
-  box-shadow: 0 6px 16px rgba(255, 77, 41, 0.18);
 }
 
 .processing-stack span:nth-child(2) {
@@ -7495,6 +7722,43 @@ a.cursor-target-zone {
 
 .clip-foot {
   background: var(--clip-foot);
+}
+
+/* Settings → Clipboard and Show and Tell. The stage keeps its warm paper in
+   the night look too: the pictures on it are drawn for a light ground. */
+.settings-stage {
+  background:
+    radial-gradient(circle at 12% 0%, rgba(255, 77, 41, 0.16), transparent 50%),
+    radial-gradient(circle at 95% 100%, rgba(155, 30, 255, 0.13), transparent 52%),
+    linear-gradient(180deg, #fffaf6, #fff1e9);
+}
+.clip-tab-still[data-active="true"] {
+  background: #e63c1c;
+  color: #ffffff;
+}
+.clip-still-row {
+  animation: clip-still-in 420ms cubic-bezier(0.2, 0.9, 0.25, 1) both;
+}
+@keyframes clip-still-in {
+  from { opacity: 0; transform: translateY(-8px); }
+}
+.show-stage .tip-art {
+  height: 190px;
+  border-radius: 0;
+  box-shadow: none;
+}
+.show-stage .tip-stage {
+  transform: scale(1.4);
+}
+.show-step-fill {
+  animation: show-step-fill linear both;
+}
+@keyframes show-step-fill {
+  from { width: 0; }
+  to { width: 100%; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .clip-still-row { animation: none; }
 }
 
 /* First-launch update screen: a sliding bar while the download length is

@@ -75,7 +75,9 @@ export function commentBody(login, firstPull, { backfill = false } = {}) {
     "",
     `**[Add the certificate to LinkedIn](${linkedInUrl(login, firstPull)})** · [Share it on X](${shareOnXUrl(login)}) · [View your certificate](${SITE}/${login})`,
     "",
-    `LinkedIn adds it under Licenses & certifications on your profile, issued by Clipy. Your certificate page lists every pull request of yours we merge${timing}.`,
+    `LinkedIn adds it under Licenses & certifications on your profile, issued by Clipy. Your certificate page counts every pull request of yours we merge${timing}.`,
+    "",
+    `As a thank you, sign in to Clipy on your certificate page to claim a free year of Clipy Pro and your own Clipy affiliate link.`,
     "",
     `Everyone who has shipped code to Clipy: ${SITE}`,
   ].join("\n");

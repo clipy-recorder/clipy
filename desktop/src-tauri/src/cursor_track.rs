@@ -891,6 +891,10 @@ fn poll_loop(
         .map(|capture| WindowEvidenceScope::new(capture.window_id));
     let mut recorded_buttons: [bool; 5] = [false; 5];
     let mut recorded_keys: [bool; KEY_STATES] = [false; KEY_STATES];
+    // Browsers name what is inside a page only once asked. Ask the app being
+    // recorded, ahead of the clicks; dropped with this thread, which undoes it.
+    #[cfg(target_os = "macos")]
+    let mut page_labels = crate::web_accessibility::macos::PageLabels::start();
     #[cfg(target_os = "macos")]
     let mut capture_sampler = capture.map(|capture| {
         let previous = capture.initial;
@@ -1225,6 +1229,14 @@ fn poll_loop(
             };
             let pos = (sample.x, sample.y);
 
+            #[cfg(target_os = "macos")]
+            if evidence_scope
+                .as_mut()
+                .is_none_or(|scope| scope.admits_press(pos.0, pos.1))
+            {
+                page_labels.over(foreign_window_owner_at(pos.0 as f64, pos.1 as f64));
+            }
+
             if last_pos != Some(pos) {
                 events.lock().push(CursorEvent::Move {
                     time_ms: now_ms,
@@ -1243,7 +1255,14 @@ fn poll_loop(
                         #[cfg(target_os = "macos")]
                         let admitted = evidence_scope
                             .as_mut()
-                            .is_none_or(|scope| scope.admits_press(pos.0, pos.1));
+                            .is_none_or(|scope| scope.admits_press(pos.0, pos.1))
+                            && !press_lands_on_controls(
+                                &listed_windows_front_to_back(),
+                                CONTROLS_WINDOW.load(std::sync::atomic::Ordering::SeqCst),
+                                i64::from(std::process::id()),
+                                f64::from(pos.0),
+                                f64::from(pos.1),
+                            );
                         #[cfg(target_os = "linux")]
                         let admitted = linux_scope
                             .as_mut()
@@ -1974,6 +1993,34 @@ pub(crate) fn set_ignore_cursor_events<R: tauri::Runtime>(
     }
 }
 
+/// Where an overlay takes the mouse on Linux. Kept on the GTK window itself, so
+/// it lives and dies with it, and only touched on the GTK main thread.
+#[cfg(target_os = "linux")]
+#[derive(Default)]
+struct LinuxInput {
+    /// Every click falls through to the window below.
+    click_through: std::cell::Cell<bool>,
+    /// What `linux_pass_controls_through` last left out of the input shape,
+    /// after the overlay's size. `None` when the shape is not one of its own.
+    passed: std::cell::RefCell<Option<((i32, i32), Vec<InputHole>)>>,
+}
+
+#[cfg(target_os = "linux")]
+const LINUX_INPUT: &str = "clipy-linux-input";
+
+/// GTK main thread. `None` until `linux_set_click_through` has run for it.
+#[cfg(target_os = "linux")]
+fn linux_input(window: &gtk::ApplicationWindow) -> Option<std::rc::Rc<LinuxInput>> {
+    use gtk::prelude::*;
+    // SAFETY: only this module reads or writes `LINUX_INPUT`, always as an
+    // `Rc<LinuxInput>`, and only on the GTK main thread.
+    unsafe {
+        window
+            .data::<std::rc::Rc<LinuxInput>>(LINUX_INPUT)
+            .map(|input| input.as_ref().clone())
+    }
+}
+
 /// Click-through on Linux: an empty X input shape lets every click fall
 /// through to the window below; no shape takes clicks again. Runs on the GTK
 /// main thread, queued behind any show/hide sent before it, and realizes the
@@ -1987,18 +2034,125 @@ fn linux_set_click_through<R: tauri::Runtime>(
     let target = window.clone();
     window.run_on_main_thread(move || {
         use gtk::prelude::*;
+        use linux_apply_click_through as apply;
+        use std::rc::Rc;
         let Ok(gtk_window) = target.gtk_window() else {
             return;
         };
+        match linux_input(&gtk_window) {
+            Some(input) => {
+                input.click_through.set(ignore);
+                input.passed.replace(None);
+            }
+            None => {
+                let input = Rc::new(LinuxInput::default());
+                input.click_through.set(ignore);
+                // SAFETY: as in `linux_input`.
+                unsafe { gtk_window.set_data(LINUX_INPUT, input.clone()) };
+                // A window manager that puts its own frame around the window
+                // (Xfce) only learns a shape set while the window is shown,
+                // and otherwise keeps a frame that takes every click.
+                gtk_window.connect_map_event(move |window, _| {
+                    if input.click_through.get() {
+                        apply(window, true);
+                    }
+                    gtk::glib::Propagation::Proceed
+                });
+            }
+        }
         if ignore {
             gtk_window.realize();
-            if let Some(gdk_window) = gtk_window.window() {
-                gdk_window.input_shape_combine_region(&gtk::cairo::Region::create(), 0, 0);
-            }
-        } else {
-            gtk_window.input_shape_combine_region(None);
         }
+        apply(&gtk_window, ignore);
     })
+}
+
+/// GTK main thread.
+#[cfg(target_os = "linux")]
+fn linux_apply_click_through(window: &gtk::ApplicationWindow, ignore: bool) {
+    use gtk::prelude::*;
+    if ignore {
+        if let Some(gdk_window) = window.window() {
+            gdk_window.input_shape_combine_region(&gtk::cairo::Region::create(), 0, 0);
+        }
+    } else {
+        window.input_shape_combine_region(None);
+    }
+}
+
+/// Lets clicks on Clipy's own `controls` through `overlay` while it takes the
+/// mouse, by leaving their frames out of its input shape.
+///
+/// Both are always on top, and a click brings the overlay in front of the
+/// controls on KDE, Xfce and most other desktops, so after one pen stroke
+/// every click on the dock drew instead. Raising the controls again, as
+/// Windows does, depends on the window manager: Openbox keeps a window as
+/// large as the display above them whatever is raised. The input shape does
+/// not depend on which window is in front.
+///
+/// Call it repeatedly: the dock moves and grows when its palette opens. The
+/// shape is only sent when something changed. GTK main thread.
+#[cfg(target_os = "linux")]
+pub(crate) fn linux_pass_controls_through<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    overlay: &str,
+    controls: &[&str],
+) {
+    use gtk::cairo::{RectangleInt, Region};
+    use gtk::prelude::*;
+    use tauri::Manager;
+
+    // Both in GDK units, so a scaled display needs no conversion.
+    let frame = |label: &str| -> Option<(gtk::ApplicationWindow, gtk::gdk::Window, InputHole)> {
+        let window = app.get_webview_window(label)?.gtk_window().ok()?;
+        let gdk_window = window.window().filter(|w| w.is_visible())?;
+        let (_, x, y) = gdk_window.origin();
+        let hole = (x, y, gdk_window.width(), gdk_window.height());
+        Some((window, gdk_window, hole))
+    };
+    let Some((window, gdk_window, area)) = frame(overlay) else {
+        return;
+    };
+    // Wayland does not say where a window is, so there is nothing to leave out.
+    if !gdk_window.display().backend().is_x11() {
+        return;
+    }
+    let Some(input) = linux_input(&window).filter(|input| !input.click_through.get()) else {
+        return;
+    };
+    let frames: Vec<InputHole> = controls
+        .iter()
+        .filter_map(|label| frame(label).map(|(_, _, hole)| hole))
+        .collect();
+    let next = ((area.2, area.3), input_holes(area, &frames));
+    if input.passed.borrow().as_ref() == Some(&next) {
+        return;
+    }
+    let region = Region::create_rectangle(&RectangleInt::new(0, 0, area.2, area.3));
+    for &(x, y, width, height) in &next.1 {
+        let _ = region.subtract_rectangle(&RectangleInt::new(x, y, width, height));
+    }
+    gdk_window.input_shape_combine_region(&region, 0, 0);
+    input.passed.replace(Some(next));
+}
+
+/// A rectangle as x, y, width, height.
+#[cfg(any(target_os = "linux", test))]
+type InputHole = (i32, i32, i32, i32);
+
+/// The parts of `controls` that lie over `overlay`, from the overlay's own
+/// corner.
+#[cfg(any(target_os = "linux", test))]
+fn input_holes(overlay: InputHole, controls: &[InputHole]) -> Vec<InputHole> {
+    let (left, top, width, height) = overlay;
+    controls
+        .iter()
+        .filter_map(|&(x, y, w, h)| {
+            let (x1, y1) = ((x - left).max(0), (y - top).max(0));
+            let (x2, y2) = ((x + w - left).min(width), (y + h - top).min(height));
+            (x2 > x1 && y2 > y1).then_some((x1, y1, x2 - x1, y2 - y1))
+        })
+        .collect()
 }
 
 /// The accessibility element under (x, y), resolved inside the app that owns
@@ -2115,14 +2269,11 @@ fn topmost_foreign_owner(
 ) -> Option<i64> {
     let window = windows
         .iter()
-        .filter(|window| window.alpha > 0.0)
+        .filter(|window| window.alpha > 0.0 && window.layer != CURSOR_WINDOW_LEVEL)
         .filter(|window| {
             !(window.owner_pid == own_pid && own_click_through.contains(&window.number))
         })
-        .find(|window| {
-            let (left, top, width, height) = window.bounds;
-            x >= left && x < left + width && y >= top && y < top + height
-        })?;
+        .find(|window| window.contains(x, y))?;
     (window.owner_pid != own_pid).then_some(window.owner_pid)
 }
 
@@ -2265,172 +2416,11 @@ fn accessibility_element_info_at_unguarded(
     x: i32,
     y: i32,
 ) -> Option<(Option<String>, Option<String>)> {
-    use std::ffi::c_void;
-    use std::os::raw::c_char;
+    use crate::web_accessibility::{label_for, macos::Owned};
 
-    const K_CFSTRING_ENCODING_UTF8: u32 = 0x0800_0100;
-    const K_AX_ERROR_SUCCESS: i32 = 0;
-    const LABEL_MAX_CHARS: usize = 200;
-
-    #[link(name = "ApplicationServices", kind = "framework")]
-    extern "C" {
-        fn AXUIElementCopyAttributeValue(
-            element: *mut c_void,
-            attribute: *const c_void,
-            value: *mut *mut c_void,
-        ) -> i32;
-    }
-
-    #[link(name = "CoreFoundation", kind = "framework")]
-    extern "C" {
-        fn CFStringCreateWithCString(
-            alloc: *const c_void,
-            c_str: *const u8,
-            encoding: u32,
-        ) -> *const c_void;
-        fn CFStringGetCString(
-            the_string: *const c_void,
-            buffer: *mut c_char,
-            buffer_size: isize,
-            encoding: u32,
-        ) -> u8;
-        fn CFGetTypeID(cf: *const c_void) -> usize;
-        fn CFStringGetTypeID() -> usize;
-        fn CFRelease(cf: *const c_void);
-    }
-
-    unsafe fn make_cf_string(bytes: &[u8]) -> *const c_void {
-        CFStringCreateWithCString(std::ptr::null(), bytes.as_ptr(), K_CFSTRING_ENCODING_UTF8)
-    }
-
-    unsafe fn copy_attribute(
-        element: *mut c_void,
-        attribute: *const c_void,
-    ) -> Option<*mut c_void> {
-        if element.is_null() || attribute.is_null() {
-            return None;
-        }
-        let mut value = std::ptr::null_mut();
-        if AXUIElementCopyAttributeValue(element, attribute, &mut value) == K_AX_ERROR_SUCCESS
-            && !value.is_null()
-        {
-            Some(value)
-        } else {
-            None
-        }
-    }
-
-    /// Extract a CF value into a trimmed, capped Rust string — only when it
-    /// actually IS a CFString (AXValue can be CFNumber/CFBoolean).
-    unsafe fn cf_value_to_string(value: *const c_void) -> Option<String> {
-        if value.is_null() || CFGetTypeID(value) != CFStringGetTypeID() {
-            return None;
-        }
-        let mut buf = [0i8 as c_char; 1024];
-        if CFStringGetCString(
-            value,
-            buf.as_mut_ptr(),
-            buf.len() as isize,
-            K_CFSTRING_ENCODING_UTF8,
-        ) == 0
-        {
-            return None;
-        }
-        let raw = std::ffi::CStr::from_ptr(buf.as_ptr()).to_string_lossy();
-        let cleaned: String = raw
-            .replace(['\r', '\n', '\t'], " ")
-            .trim()
-            .chars()
-            .take(LABEL_MAX_CHARS)
-            .collect();
-        if cleaned.is_empty() {
-            None
-        } else {
-            Some(cleaned)
-        }
-    }
-
-    unsafe {
-        let role_attr = make_cf_string(b"AXRole\0");
-        let parent_attr = make_cf_string(b"AXParent\0");
-        let title_attr = make_cf_string(b"AXTitle\0");
-        let description_attr = make_cf_string(b"AXDescription\0");
-        let value_attr = make_cf_string(b"AXValue\0");
-        let release_attrs = |attrs: [*const c_void; 5]| {
-            for attr in attrs {
-                if !attr.is_null() {
-                    CFRelease(attr);
-                }
-            }
-        };
-        let attrs = [
-            role_attr,
-            parent_attr,
-            title_attr,
-            description_attr,
-            value_attr,
-        ];
-        if attrs.iter().any(|attr| attr.is_null()) {
-            release_attrs(attrs);
-            return None;
-        }
-
-        let Some(element) = foreign_element_at(x, y) else {
-            release_attrs(attrs);
-            return None;
-        };
-
-        // Walk up a few ancestors: icons/labels inside buttons often carry
-        // no title themselves while the wrapping AXButton does. The role
-        // reported is the role of whichever node supplied the label.
-        let mut leaf_role: Option<String> = None;
-        let mut found: Option<(Option<String>, Option<String>)> = None;
-        let mut current = element;
-        for depth in 0..4 {
-            let role = copy_attribute(current, role_attr).and_then(|value| {
-                let s = cf_value_to_string(value as *const c_void);
-                CFRelease(value as *const c_void);
-                s
-            });
-            if depth == 0 {
-                leaf_role = role.clone();
-            }
-            let mut label: Option<String> = None;
-            for attr in [title_attr, description_attr] {
-                if label.is_some() {
-                    break;
-                }
-                if let Some(value) = copy_attribute(current, attr) {
-                    label = cf_value_to_string(value as *const c_void);
-                    CFRelease(value as *const c_void);
-                }
-            }
-            // AXValue is on-screen text for static text nodes; for inputs
-            // it is the user's typed content — deliberately not captured.
-            if label.is_none() && role.as_deref() == Some("AXStaticText") {
-                if let Some(value) = copy_attribute(current, value_attr) {
-                    label = cf_value_to_string(value as *const c_void);
-                    CFRelease(value as *const c_void);
-                }
-            }
-            if let Some(label) = label {
-                found = Some((role, Some(label)));
-                break;
-            }
-            let Some(parent) = copy_attribute(current, parent_attr) else {
-                break;
-            };
-            CFRelease(current as *const c_void);
-            current = parent;
-        }
-        CFRelease(current as *const c_void);
-        release_attrs(attrs);
-
-        match found {
-            Some(info) => Some(info),
-            None => leaf_role.map(|role| (Some(role), None)),
-        }
-    }
+    // SAFETY: `foreign_element_at` hands over a +1 reference.
+    let element = unsafe { Owned::new(foreign_element_at(x, y)?) }?;
+    label_for(element)
 }
 
 #[cfg(target_os = "macos")]
@@ -3069,12 +3059,75 @@ struct ListedWindow {
     bounds: (f64, f64, f64, f64),
 }
 
+impl ListedWindow {
+    fn contains(&self, x: f64, y: f64) -> bool {
+        let (left, top, width, height) = self.bounds;
+        x >= left && x < left + width && y >= top && y < top + height
+    }
+}
+
+/// `kCGCursorWindowLevel`. While one window is being captured, macOS 27 lists
+/// the pointer itself as a Window Server window at this level. It sits under
+/// every press and takes none of them.
+const CURSOR_WINDOW_LEVEL: i64 = 2_147_483_630;
+
+/// The recording controls' window number (0: not known), so a press on Stop
+/// or Pause is not kept as something the person did in the recording.
+#[cfg(target_os = "macos")]
+static CONTROLS_WINDOW: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// Learns the controls' window number. AppKit gives a window its number when
+/// it is first shown, so this runs once the controls are on screen.
+#[cfg(target_os = "macos")]
+pub(crate) fn note_controls_window<R: tauri::Runtime>(window: &tauri::WebviewWindow<R>) {
+    use std::sync::atomic::Ordering;
+    if CONTROLS_WINDOW.load(Ordering::SeqCst) != 0 {
+        return;
+    }
+    let controls = window.clone();
+    let _ = window.run_on_main_thread(move || {
+        let Ok(ns_window) = controls.ns_window() else {
+            return;
+        };
+        // SAFETY: a live NSWindow, read on the main thread.
+        let number: isize = unsafe {
+            objc2::msg_send![ns_window.cast::<objc2::runtime::AnyObject>(), windowNumber]
+        };
+        if let Ok(number @ 1..) = u32::try_from(number) {
+            CONTROLS_WINDOW.store(number, Ordering::SeqCst);
+        }
+    });
+}
+
+/// Whether a press at `(x, y)` lands on the recording controls. Clipy's other
+/// windows are looked through: the pen's overlay may be listed above the
+/// controls, and a stroke drawn on it has to stay in the recording.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn press_lands_on_controls(
+    windows: &[ListedWindow],
+    controls: u32,
+    own_pid: i64,
+    x: f64,
+    y: f64,
+) -> bool {
+    controls != 0
+        && windows
+            .iter()
+            .filter(|window| {
+                window.alpha > 0.0
+                    && window.layer != CURSOR_WINDOW_LEVEL
+                    && (window.owner_pid != own_pid || window.number == controls)
+            })
+            .find(|window| window.contains(x, y))
+            .is_some_and(|window| window.number == controls)
+}
+
 /// Whether a press at `(x, y)` lands on the recorded window itself. Windows
 /// are front to back, and the first one under the point takes the press,
 /// whatever its layer: another app's window, and any menu or popover (the
 /// recorded app's own included), is a separate window the video does not
 /// show. Only Clipy's own windows (`own_pid`: the camera bubble, the cursor
-/// trail, the HUD) and fully transparent ones are looked through.
+/// trail, the HUD), fully transparent ones and the pointer are looked through.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn press_lands_on_window(
     windows: &[ListedWindow],
@@ -3085,11 +3138,12 @@ fn press_lands_on_window(
 ) -> bool {
     windows
         .iter()
-        .filter(|window| window.owner_pid != own_pid && window.alpha > 0.0)
-        .find(|window| {
-            let (left, top, width, height) = window.bounds;
-            x >= left && x < left + width && y >= top && y < top + height
+        .filter(|window| {
+            window.owner_pid != own_pid
+                && window.alpha > 0.0
+                && window.layer != CURSOR_WINDOW_LEVEL
         })
+        .find(|window| window.contains(x, y))
         .is_some_and(|window| window.number == window_id)
 }
 
@@ -3296,6 +3350,20 @@ fn current_coord_space() -> CoordSpace {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_pen_overlay_leaves_out_the_controls_it_covers() {
+        let dock = (40, 300, 180, 460);
+        assert_eq!(input_holes((0, 0, 1920, 1080), &[dock]), vec![dock]);
+        // A second display, or a Custom size area.
+        assert_eq!(
+            input_holes((1920, 100, 800, 600), &[(1960, 300, 180, 460)]),
+            vec![(40, 200, 180, 400)]
+        );
+        // Beside the overlay, or only touching its edge.
+        assert!(input_holes((200, 0, 800, 600), &[(0, 300, 200, 460), (1000, 0, 64, 64)]).is_empty());
+        assert!(input_holes((0, 0, 1920, 1080), &[]).is_empty());
+    }
 
     #[test]
     fn device_query_buttons_start_at_the_left_button() {
@@ -3665,6 +3733,41 @@ mod tests {
             !press_lands_on_window(&[], 7, CLIPY, 50.0, 50.0),
             "no window list keeps the press out"
         );
+    }
+
+    #[test]
+    fn the_pointer_macos_lists_as_a_window_takes_no_press() {
+        const CLIPY: i64 = 1;
+        let windows = [
+            listed(99, 88, CURSOR_WINDOW_LEVEL, (40.0, 40.0, 30.0, 30.0)),
+            listed(12, 2, 0, (100.0, 100.0, 200.0, 200.0)),
+            listed(7, 3, 0, (0.0, 0.0, 800.0, 600.0)),
+        ];
+        assert!(press_lands_on_window(&windows, 7, CLIPY, 50.0, 50.0));
+        assert_eq!(topmost_foreign_owner(&windows, CLIPY, &[], 50.0, 50.0), Some(3));
+        assert!(
+            !press_lands_on_window(&windows, 7, CLIPY, 150.0, 150.0),
+            "a window over the recorded one still takes the press"
+        );
+    }
+
+    #[test]
+    fn a_press_on_the_recording_controls_is_told_apart() {
+        const CLIPY: i64 = 1;
+        const CONTROLS: u32 = 91;
+        let windows = [
+            listed(99, 88, CURSOR_WINDOW_LEVEL, (0.0, 0.0, 2000.0, 2000.0)),
+            listed(13, 2, 101, (0.0, 0.0, 20.0, 20.0)),
+            // The pen's overlay, over the whole display.
+            listed(90, CLIPY, 25, (0.0, 0.0, 2000.0, 2000.0)),
+            listed(CONTROLS, CLIPY, 25, (0.0, 0.0, 60.0, 400.0)),
+            listed(7, 3, 0, (0.0, 0.0, 800.0, 600.0)),
+        ];
+        let on_controls = |x, y| press_lands_on_controls(&windows, CONTROLS, CLIPY, x, y);
+        assert!(on_controls(30.0, 200.0));
+        assert!(!on_controls(10.0, 10.0), "another app's menu over them");
+        assert!(!on_controls(500.0, 200.0), "a pen stroke elsewhere stays");
+        assert!(!press_lands_on_controls(&windows, 0, CLIPY, 30.0, 200.0));
     }
 
     #[test]

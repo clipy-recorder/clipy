@@ -49,7 +49,9 @@
         "desktopTemplate": "linux/clipy-local.desktop",
         "files": {
           "/usr/share/mime/packages/clipy-local.xml": "linux/clipy-local-mime.xml",
-          "/usr/share/icons/hicolor/scalable/apps/clipy-local.svg": "app-icon.svg"
+          "/usr/share/icons/hicolor/scalable/apps/clipy-local.svg": "app-icon.svg",
+          "/usr/share/mime/packages/clipy.xml": null,
+          "/usr/share/icons/hicolor/scalable/apps/clipy.svg": null
         }
       },
       "rpm": {
@@ -71,14 +73,18 @@
         "desktopTemplate": "linux/clipy-local.desktop",
         "files": {
           "/usr/share/mime/packages/clipy-local.xml": "linux/clipy-local-mime.xml",
-          "/usr/share/icons/hicolor/scalable/apps/clipy-local.svg": "app-icon.svg"
+          "/usr/share/icons/hicolor/scalable/apps/clipy-local.svg": "app-icon.svg",
+          "/usr/share/mime/packages/clipy.xml": null,
+          "/usr/share/icons/hicolor/scalable/apps/clipy.svg": null
         }
       },
       "appimage": {
         "bundleMediaFramework": true,
         "files": {
           "/usr/share/mime/packages/clipy-local.xml": "linux/clipy-local-mime.xml",
-          "/usr/share/icons/hicolor/scalable/apps/clipy-local.svg": "app-icon.svg"
+          "/usr/share/icons/hicolor/scalable/apps/clipy-local.svg": "app-icon.svg",
+          "/usr/share/mime/packages/clipy.xml": null,
+          "/usr/share/icons/hicolor/scalable/apps/clipy.svg": null
         }
       }
     }

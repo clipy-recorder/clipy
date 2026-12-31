@@ -383,7 +383,8 @@ mod desktop_permission_tests {
 }
 
 /// Opens System Settings deep-linked to the relevant Privacy pane.
-/// `pane` is one of "screen", "accessibility", "microphone", "camera". Defaults to
+/// `pane` is one of "screen", "accessibility", "microphone", "camera", or
+/// "keyboard" (macOS: where Fn's own action is turned off). Defaults to
 /// the Privacy root if unrecognised.
 #[tauri::command]
 pub async fn open_privacy_settings(pane: Option<String>) -> Result<(), String> {
@@ -402,6 +403,7 @@ pub async fn open_privacy_settings(pane: Option<String>) -> Result<(), String> {
             Some("camera") => {
                 "x-apple.systempreferences:com.apple.preference.security?Privacy_Camera"
             }
+            Some("keyboard") => "x-apple.systempreferences:com.apple.Keyboard-Settings.extension",
             _ => "x-apple.systempreferences:com.apple.preference.security?Privacy",
         };
         std::process::Command::new("open")
@@ -425,6 +427,30 @@ pub async fn open_privacy_settings(pane: Option<String>) -> Result<(), String> {
 #[tauri::command]
 pub fn relaunch_app(app: AppHandle) {
     app.request_restart();
+}
+
+/// Restarts Clipy, or says why it can't now. Same gate as restart-to-update: a
+/// restart must never cut off a recording or an upload (desktop HARD RULE).
+/// `before` runs once nothing stands in the way.
+pub async fn restart_when_idle<R: Runtime>(
+    app: &AppHandle<R>,
+    before: impl FnOnce(),
+) -> Result<(), String> {
+    let rec = app.state::<crate::recording::RecordingController>();
+    let start_gate = rec.start_restart_gate().lock().await;
+    if !matches!(rec.dto().phase, crate::types::RecordingPhase::Idle) {
+        return Err("A recording is in progress. Stop it before restarting.".into());
+    }
+    if rec.upload_in_flight() {
+        return Err("An upload is still finishing. Try again in a moment.".into());
+    }
+    before();
+    app.request_restart();
+    // `request_restart` only queues the exit. Keep the gate held until the
+    // process is gone, as restart-to-update does, so a recording cannot
+    // start in between and be cut off by the restart.
+    std::mem::forget(start_gate);
+    Ok(())
 }
 
 /// Deep screen-capture probe. The TCC preflight can report "granted" while
@@ -1375,9 +1401,6 @@ fn set_webcam_layout_impl<R: Runtime>(
         Ok(())
     })
 }
-
-/// List recent local Studio recordings so the Home window can reopen
-/// previous editor sessions after the Studio window is closed.
 
 fn recoverable_recording_path(
     app: &AppHandle,
@@ -2434,6 +2457,11 @@ fn place_cursor_trail_window<R: Runtime>(
         window.set_focusable(false).map_err(|e| e.to_string())?;
         crate::cursor_track::set_ignore_cursor_events(&window, true)
             .map_err(|e| format!("cursor trail cursor events: {e}"))?;
+        // Not on macOS, where the level is set below: tao queues this one for
+        // later on the main thread, so it lands after ours and puts the
+        // overlay on the controls' level. The next click on the overlay then
+        // brings it in front of the dock, and every click there draws.
+        #[cfg(not(target_os = "macos"))]
         window
             .set_always_on_top(true)
             .map_err(|e| format!("cursor trail always-on-top: {e}"))?;
@@ -2636,8 +2664,16 @@ pub(crate) fn show_cursor_trail_overlay<R: tauri::Runtime + 'static>(
             let mut capture_scale = capture_point_scale;
             let mut displays: Vec<SourceHighlightRectDto> = Vec::new();
             let mut retry_at: Option<Instant> = None;
+            let mut controls = crate::recording_controls::ControlsWatch::default();
+            // A Flare stroke is on the canvas and has not been lifted.
+            let mut stroke_down = false;
             #[cfg(target_os = "windows")]
             let mut flare_ticks: u32 = 0;
+            #[cfg(target_os = "linux")]
+            let mut pen_ticks: u32 = 0;
+            // A reading of the controls is queued on the main thread.
+            #[cfg(target_os = "linux")]
+            let passing = Arc::new(AtomicBool::new(false));
             while !stop_for_thread.load(Ordering::Relaxed) {
                 if CURSOR_TRAIL_ENABLED.load(Ordering::SeqCst)
                     && crate::cursor_track::current_escape_key_active()
@@ -2661,12 +2697,39 @@ pub(crate) fn show_cursor_trail_overlay<R: tauri::Runtime + 'static>(
                 } else {
                     flare_ticks = 0;
                 }
+                // Linux: which of the overlay and the dock is in front is up
+                // to the window manager, so the pen lets clicks on Clipy's
+                // own windows through instead. Read again a few times a
+                // second, because the palette widens the dock after the pen
+                // comes on and the dock can be moved.
+                #[cfg(target_os = "linux")]
+                if CURSOR_TRAIL_ENABLED.load(Ordering::SeqCst) {
+                    if pen_ticks % 4 == 0 && !passing.swap(true, Ordering::AcqRel) {
+                        let (app, done) = (setup_app.clone(), passing.clone());
+                        let posted = setup_app.run_on_main_thread(move || {
+                            crate::cursor_track::linux_pass_controls_through(
+                                &app,
+                                "cursor-trail",
+                                &["webcam", "webcam-controls", "notes", "stop-controls"],
+                            );
+                            done.store(false, Ordering::Release);
+                        });
+                        if posted.is_err() {
+                            passing.store(false, Ordering::Release);
+                        }
+                    }
+                    pen_ticks = pen_ticks.wrapping_add(1);
+                } else {
+                    pen_ticks = 0;
+                }
                 // Holding Control IS annotating: the pen comes on for the
                 // hold (dock shows it, palette colour and width apply) and
                 // every mouse move draws, no button needed. The overlay
                 // stays click-through so the app underneath keeps the mouse.
                 if control_held && !control_was_held {
                     crate::whats_new::mark_tried(&setup_app, "flare");
+                    // The pointing tip is learned (during a Show take).
+                    crate::talk::tip_triggers::flare_started();
                 }
                 if control_held && !control_was_held && !CURSOR_TRAIL_ENABLED.load(Ordering::SeqCst) {
                     CURSOR_TRAIL_ENABLED.store(true, Ordering::SeqCst);
@@ -2746,8 +2809,17 @@ pub(crate) fn show_cursor_trail_overlay<R: tauri::Runtime + 'static>(
                         }
                     }
                 }
-                if control_held {
+                // The dock, its pen palette and the notes sit above the
+                // overlay and take the mouse, so using them is not pointing
+                // at anything: a Flare pauses there.
+                let on_controls = controls.update(
+                    &setup_app,
+                    control_held,
+                    pointer.map(|(x, y)| (f64::from(x), f64::from(y))),
+                );
+                if control_held && !on_controls {
                     if let Some((x, y)) = pointer {
+                        stroke_down = true;
                         let _ = setup_app.emit_to(
                             "cursor-trail",
                             "cursor-trail-point",
@@ -2758,9 +2830,11 @@ pub(crate) fn show_cursor_trail_overlay<R: tauri::Runtime + 'static>(
                             }),
                         );
                     }
-                } else if control_was_held {
-                    // Lift the pen between holds so the next sweep starts a
-                    // fresh stroke instead of joining the last one.
+                } else if stroke_down {
+                    // Lift the pen between holds, and over the controls, so
+                    // the next sweep starts a fresh stroke instead of joining
+                    // the last one.
+                    stroke_down = false;
                     let _ = setup_app.emit_to(
                         "cursor-trail",
                         "cursor-trail-point",
@@ -2778,6 +2852,23 @@ pub(crate) fn show_cursor_trail_overlay<R: tauri::Runtime + 'static>(
         handle: Some(handle),
     });
     Ok(())
+}
+
+/// Gives the mouse back the moment Stop is pressed. A pen switched on by hand
+/// makes the overlay take every click on its display, and the overlay itself
+/// has to stay up until the last frame is captured, because what was drawn is
+/// part of the picture. So the pen goes off now and
+/// `teardown_cursor_trail_overlay` removes the window once capture has ended.
+pub(crate) fn release_cursor_trail_pen<R: tauri::Runtime>(app: &AppHandle<R>) {
+    if !CURSOR_TRAIL_ENABLED.swap(false, Ordering::SeqCst) {
+        return;
+    }
+    if let Some(window) = app.get_webview_window("cursor-trail") {
+        if let Err(err) = crate::cursor_track::set_ignore_cursor_events(&window, true) {
+            tracing::warn!("cursor trail pen not released at stop: {err}");
+        }
+    }
+    let _ = app.emit("annotation-mode", false);
 }
 
 pub(crate) fn teardown_cursor_trail_overlay<R: tauri::Runtime>(app: &AppHandle<R>) {
@@ -4125,9 +4216,11 @@ pub fn report_webview_error(
     let source = source.map(|s| clip(s, 500));
     let _ = (stack, level);
 
+    // The label is the page's own address, which can name a recording.
+    let window = crate::webview_ended::window_kind(&window_label);
     tracing::warn!(
         surface = "desktop-webview",
-        window = %window_label,
+        window = %window,
         source = source.as_deref().unwrap_or("-"),
         error_message = %message,
         "desktop webview error"
@@ -4682,6 +4775,7 @@ pub async fn start_recording(
         Some(CaptureSourceDto::Area { .. }) => Some("custom_size"),
         _ => None,
     };
+    let camera_only = matches!(source, Some(CaptureSourceDto::Camera { .. }));
     let recording_id = rec
         .start(
             &app,
@@ -4696,6 +4790,9 @@ pub async fn start_recording(
         )
         .await
         .map_err(|e| StartRecordingError::from_anyhow(&e))?;
+    // In-app tips: the first recording is recording now (past the
+    // countdown). Talk and agent takes never come through here.
+    crate::talk::tip_triggers::recording_started(&app, &recording_id, camera_only);
 
     // Recorded after the capture has started because the controller mints
     // the id — and it is safe there, since the intent is only read by
@@ -4829,7 +4926,12 @@ pub async fn stop_recording(
     app: AppHandle,
     rec: State<'_, RecordingController>,
 ) -> Result<RecordingMetadata, String> {
-    rec.stop(&app).await.map_err(|e| format!("{e:#}"))
+    rec.stop(&app).await.map_err(|e| match crate::capture::failure::of(&e) {
+        // A known cause (a network refusing Clipy's certificate) carries a
+        // sentence written for the user; show it in their language.
+        Some(failure) => crate::i18n::localize_message(failure.message()),
+        None => format!("{e:#}"),
+    })
 }
 
 #[tauri::command]
@@ -4905,13 +5007,6 @@ pub async fn handle_deep_link_url(url: String, app: AppHandle) -> Result<(), Str
         .await
         .map_err(|e| format!("{e:#}"))
 }
-
-/// Dev-only escape hatch: bypass the OAuth dance entirely by injecting a
-/// fake desktop session. Used for verifying recording + cursor/zoom
-/// sidecar generation locally without needing the `clipy://` scheme
-/// registered. Uploads will 401 (the bearer is a static string), but
-/// `<id>.cursor.json` + `<id>.zoom.json` get written to the recordings
-/// dir, which is what we're testing.
 
 #[cfg(debug_assertions)]
 fn create_dev_e2e_camera_sidecar(
@@ -6460,6 +6555,7 @@ pub fn update_recording_settings(
 pub async fn update_hotkey(app: AppHandle, hotkey: String) -> Result<(), String> {
     let new_sc = parse_hotkey(&hotkey).ok_or_else(|| UNSUPPORTED_SHORTCUT.to_string())?;
     if crate::recorder_actions::reserved_for(&app, new_sc) { return Err("This shortcut is used by a recording control".into()); }
+    if crate::talk::combo::uses(&app, new_sc) { return Err(crate::i18n::t("errors.talkComboInUse")); }
 
     let store = app.store(SETTINGS_STORE).map_err(|e| e.to_string())?;
     let old_hotkey = store
@@ -6487,6 +6583,7 @@ pub async fn update_hotkey(app: AppHandle, hotkey: String) -> Result<(), String>
     #[cfg(target_os = "linux")]
     crate::rebind_wayland_portal_hotkey(&hotkey);
     crate::recorder_actions::init(&app, &hotkey);
+    crate::talk::combo::a_shortcut_changed(&app);
     Ok(())
 }
 
@@ -6509,6 +6606,29 @@ pub fn update_show_in_dock(app: AppHandle, enabled: bool) -> Result<(), String> 
     .map_err(|e| format!("failed to set activation policy: {e}"))?;
 
     Ok(())
+}
+
+#[cfg(test)]
+mod pen_overlay_level_tests {
+    /// Tao queues `set_always_on_top`, so on macOS it would land after the
+    /// overlay's own level and put it on the dock's. One stroke later every
+    /// click on the dock drew instead (Mac beta 1.1.117).
+    #[test]
+    fn the_mac_pen_overlay_only_gets_the_level_below_the_controls() {
+        let source = include_str!("commands.rs").replace("\r\n", "\n");
+        let from = source
+            .find("fn place_cursor_trail_window<R: Runtime>(")
+            .expect("function");
+        let len = source[from..].find("\n}\n").expect("end of function");
+        let body = &source[from..from + len];
+
+        let on_top: Vec<_> = body.match_indices(".set_always_on_top(").collect();
+        assert_eq!(on_top.len(), 1);
+        assert!(body[..on_top[0].0]
+            .trim_end()
+            .ends_with("#[cfg(not(target_os = \"macos\"))]\n        window"));
+        assert!(body.contains("crate::annotation::set_window_level_below_controls(ns_window)"));
+    }
 }
 
 /// Regression cover for the intermittent

@@ -92,11 +92,39 @@ pub const OFFLINE_START: &str = "You're offline. Connect to the internet and try
 pub const OFFLINE_RECOVER: &str =
     "You're offline. Connect to the internet and try Recover again.";
 
+/// Shown when a start could not reach Clipy because the network refused its
+/// secure connection (a work network or VPN that inspects HTTPS).
+pub const NETWORK_BLOCKED_START: &str = "Your network blocked Clipy's secure connection. \
+     This often happens on a work network or VPN that inspects traffic. \
+     Try another network, or record in your browser at clipy.online.";
+
+/// The same for Recover, and for an upload that stopped after the recording.
+/// The local file is kept.
+pub const NETWORK_BLOCKED_RECOVER: &str = "Your network blocked Clipy's secure connection. \
+     This often happens on a work network or VPN that inspects traffic. \
+     The recording is saved on this computer: try Recover again on another network.";
+
+/// The failure for an upload that reached a network refusing Clipy's
+/// certificate, or `None` when the error is something else. Checked before
+/// the offline check, which a failed handshake would also pass.
+pub fn network_blocked(err: &anyhow::Error, message: &'static str) -> Option<CaptureFailure> {
+    crate::api_error::is_certificate_blocked(err)
+        .then(|| CaptureFailure::new("network_blocked", message).with_error_name("certificate"))
+}
+
 /// The start failure for a refused or failed `/initiate`. The reason stays
 /// `upload_initiate_failed` for the funnel; a connection that never reached
 /// the server gets `error_name` `offline` and a sentence the user can act on
-/// instead of reqwest's error chain. A server refusal passes through as is.
+/// instead of reqwest's error chain, and one a network refused on its
+/// certificate gets `error_name` `certificate`. A server refusal passes
+/// through as is.
 pub fn initiate_failure(err: anyhow::Error) -> anyhow::Error {
+    if crate::api_error::is_certificate_blocked(&err) {
+        return anyhow::Error::new(
+            CaptureFailure::new("upload_initiate_failed", NETWORK_BLOCKED_START)
+                .with_error_name("certificate"),
+        );
+    }
     if crate::api_error::is_offline(&err) {
         return anyhow::Error::new(
             CaptureFailure::new("upload_initiate_failed", OFFLINE_START).with_error_name("offline"),

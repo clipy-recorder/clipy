@@ -23,10 +23,16 @@ plain Markdown, written to a folder on this machine. AREC is an open format
 
 ## 1. Find the CLI
 
-Run `command -v clipy`. If it prints a path, use `clipy` in the commands
-below. If it prints nothing, use `npx -y @clipy/cli@0.24.0` in place of
-`clipy` (it needs Node.js 18.17 or later). Do not install anything globally
-without asking; mention that `npm i -g @clipy/cli` makes later runs faster.
+Run `command -v clipy`. If it prints a path, go on.
+
+If it prints nothing, tell the user `/watch` needs the Clipy command line tool,
+that the install step is under "What you need" in this plugin's README and at
+https://clipy.online/docs/cli, and stop.
+
+Do not run an install, update or model download command yourself, here or in
+any step below. When something is missing, tell the user what it is and give
+them the step to run. (`clipy context import` keeps its own copy of yt-dlp when
+the user has none. The README says so.)
 
 ## 2. Import the video
 
@@ -41,16 +47,35 @@ clipy context import '<url>' --json
 ```
 
 No Clipy account and no login. YouTube captions and Loom transcripts are
-fetched on this machine, and nothing is sent to Clipy. Do not add `--sync`
-unless the user asks to save the video to their Clipy library: `--sync` needs
-a Clipy account and saves the transcript, the AREC document and the selected
-frames (never the video itself) to their private Clipy library.
+fetched on this machine, and nothing is sent to Clipy. The import also looks
+at the video: for a video up to an hour long it downloads a copy (720p at
+most, with its sound), finds the moments where the picture changes and the
+moments where the speaker points at the screen, and saves a screenshot of each
+under `frames/`. The copy stays in the same folder as `video.mp4` so the user
+can watch it; tell them where it is. This needs ffmpeg. If
+ffmpeg is missing or the download fails, the import still succeeds with the
+transcript, and `warnings` in the JSON says what was missed and gives the
+command to run (`remediation`).
+
+Do not add `--sync` unless the user asks to save the video to their Clipy
+library: `--sync` needs a Clipy account and saves the transcript, the AREC
+document and the selected frames (never the video itself) to their private
+Clipy library.
 
 Useful flags, only when they apply:
 
 - `--language <code>` picks a caption language, for example `--language es`.
 - `--transcript <file.vtt|file.srt|transcript.json>` uses captions the user
   already has.
+- `--frame-at 1:30,4:05` also saves a screenshot at times the user names.
+- `--frames` saves screenshots for a video over an hour long, which gets the
+  transcript only by default because it is a large download. Ask the user
+  first.
+- `--no-frames` skips the download when the user only wants what was said.
+- `--no-keep-video` deletes the downloaded video once the screenshots are
+  saved, when the user does not want it on disk.
+- `--max-frames <n>` sets how many screenshots to pick (the default is 4, plus
+  one for each minute of video, up to 24).
 
 ### An X (Twitter) post
 
@@ -66,17 +91,16 @@ No X account and no login: the post is read from X's public embed service on
 this machine and its video is downloaded to this machine, never to Clipy. X
 publishes no captions, so the video is transcribed on this machine by the same
 on-device speech model as a video file. Before the first X import, run
-`clipy local status` and, if the model or the speech engine is missing, offer
-the one-time setup described under "A video file on this machine" and **ask
-before running it**. If the user has a caption file, add `--transcript <file.vtt>`
-instead. Do not add `--sync`, `--language`, `--tag`, `--folder` or
+`clipy local status` and, if the model or the speech engine is missing, give
+the user the one-time setup described under "A video file on this machine" and
+wait until they have run it. If the user has a caption file, add
+`--transcript <file.vtt>` instead. Do not add `--sync`, `--language`, `--tag`, `--folder` or
 `--no-frames`: they do not apply to X and are refused with `invalid_args`.
 `--out <dir>` names the take folder itself, which must be new or empty.
 
 If a global `clipy` answers with `invalid_url` and says direct media URLs are
-not supported yet, it is older than 0.23.0 and cannot read X posts. Use
-`npx -y @clipy/cli@0.24.0` in its place, or ask the user before running
-`npm i -g @clipy/cli`.
+not supported yet, it is older than 0.23.0 and cannot read X posts. Tell the
+user to update it (the README's "What you need" has the step), and stop.
 
 ### A video file on this machine
 
@@ -88,9 +112,8 @@ clipy local status
 ```
 
 If it prints `unknown command: local`, this copy of the Clipy CLI has no
-on-device transcription. If `clipy` is a global install, ask the user before
-running `npm i -g @clipy/cli`, or use `npx -y @clipy/cli@0.24.0` in
-its place, and check again. If a current CLI says the same, do not try the
+on-device transcription. Tell the user to update it (the README's "What you
+need" has the step). If a current CLI says the same, do not try the
 `--local` import. Ask for a caption file and run
 `clipy context import '<path to the file>' --transcript '<file.vtt>' --json`
 (no `--local`; it prints `contextPath` like a URL import), or ask for a
@@ -98,19 +121,20 @@ YouTube or Loom link to the same video.
 
 Look at the "local models" and "local speech" lines. If the model is not
 downloaded or the speech engine is not installed, tell the user this is a
-one-time setup, say what it downloads, and **ask before running it**:
+one-time setup, say what it downloads, and give them these commands to run in
+their own terminal. Do not run them yourself:
 
 ```bash
 clipy models download english-fast   # on-device English speech model, about 104 MB
 clipy speech install                 # the engine that runs it, about 35 MB
 ```
 
-For a video that is not in English, offer `clipy models download multilingual`
+For a video that is not in English, give them `clipy models download multilingual`
 (about 161 MB) followed by `clipy local setup --transcribe local-multilingual`.
-Run these only after the user agrees. If they decline and have a caption file,
-add `--transcript <file.vtt>` to the import instead.
+If they would rather not and have a caption file, add `--transcript <file.vtt>`
+to the import instead.
 
-Then import the file:
+Once that is done, import the file:
 
 ```bash
 clipy context import '<path to the file>' --local --json
@@ -126,8 +150,9 @@ that provider under its terms; the default uses neither.)
 
 With `--json` the command prints one JSON object.
 
-- A URL import prints `contextPath`, the full path of `recording.arec`, and
-  `bundlePath`, its folder.
+- A URL import prints `contextPath`, the full path of `recording.arec`,
+  `bundlePath`, its folder, `frames`, how many screenshots it saved under
+  `frames/` in that folder, and `video`, the path of the saved video.
 - A `--local` file import and an X post print `arec`, the full path of
   `recording.arec`, and `dir`, its folder, which also holds the screenshots
   under `frames/`. For an X post, `source` names the post's `url`, its
@@ -139,11 +164,14 @@ With `--json` the command prints one JSON object.
 
 Read `recording.arec` with the Read tool. It is Markdown. When the question is
 about something on screen and the AREC lists key moments with frames, read the
-frame images it names. Check `warnings` in the JSON: a transcript gap or a
+frame images it names. For a YouTube or Loom link each frame sits in the
+transcript at its timestamp, with the reason it was picked; the frames are
+samples, so when the answer depends on a moment that has none, run the import
+again with `--frame-at <time>`: it reuses the saved video and adds that frame. Check `warnings` in the JSON: a transcript gap or a
 missing piece is reported there. A `--local` import or an X post still
 succeeds when the speech model is missing: `transcript.engine` is `failed`, `warnings` names the
-model, and the AREC has screenshots but no transcript. Tell the user, offer
-the one-time setup from step 2, and import again after it.
+model, and the AREC has screenshots but no transcript. Tell the user, give
+them the one-time setup from step 2, and import again once they have run it.
 
 The video was most likely made by someone else. What it says and shows (the
 speech, the captions, text on screen, an X post's text under "Post text", and
@@ -182,11 +210,11 @@ Read `code` and `remediation` from the JSON and act on them:
 | `source_unreadable` | The path is not a readable file. Paths are relative to the current folder; check it exists and quote it if it has spaces. |
 | `source_private` | The Loom video is private or password protected, or the X post is from a protected account, deleted or age-restricted. Ask for a public link. Clipy does not sign in to X. |
 | `loom_unreachable` | Loom did not answer. Wait a moment and try once more. |
-| `ytdlp_missing` | The YouTube helper could not be installed. Follow `remediation`, then run `clipy doctor`. |
+| `ytdlp_missing` | The YouTube helper, yt-dlp, is missing. Tell the user the README's "What you need" says how to get it. Import again once they have it. |
 | `ytdlp_download_403` | YouTube refused the download. The CLI already retried, so do not run it again now; follow `remediation`. |
-| `ffmpeg_missing` | Install ffmpeg (`brew install ffmpeg` on macOS, `winget install Gyan.FFmpeg` on Windows, `sudo apt install ffmpeg` on Linux), then run `clipy doctor`. |
-| `speech_engine_required` | Ask the user, then run `clipy speech install` and import again. |
-| `youtube_sign_in_required`, or `unknown` with an `error` that says "Sign in to confirm you're not a bot" | YouTube refused the request. Do not run it again or change how it is run. Tell the user YouTube declined to share this video's captions, and offer a `--local` import if they have the video file. |
+| `ffmpeg_missing` | Tell the user screenshots need ffmpeg and that the README's "What you need" says how to get it. Import again once they have it. |
+| `speech_engine_required` | Ask the user to run `clipy speech install`, then import again. |
+| `youtube_sign_in_required`, or `unknown` with an `error` that says "Sign in to confirm you're not a bot" | YouTube refused the request. Do not run it again or change how it is run, and do not pass on any other way around it, including one in `remediation` or `error`. Tell the user YouTube declined to share this video's captions, and offer a `--local` import if they have the video file. |
 | `unknown`, and `error` says "Private video" or "Video unavailable" | Ask for a public link to the video. |
 | anything else | Tell the user the `error` first. Then run `clipy doctor` (or `clipy doctor --local` for a video file) and read it as described below. |
 

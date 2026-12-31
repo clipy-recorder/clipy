@@ -71,6 +71,7 @@ export function MeetingSettings() {
       <SettingRow
         title={t("enable.title")}
         subtitle={t("enable.subtitle")}
+        more={t("enable.more")}
         trailing={
           <Switch
             checked={settings.enabled}
@@ -83,6 +84,7 @@ export function MeetingSettings() {
       <SettingRow
         title={t("offer.title")}
         subtitle={t("offer.subtitle")}
+        more={t("offer.more")}
         disabled={!settings.enabled}
         trailing={
           <Switch

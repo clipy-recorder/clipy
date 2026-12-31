@@ -53,7 +53,7 @@ import {
 
 export { ConfigError } from "./errors.js";
 export { configPath } from "./paths.js";
-export { DEFAULT_MODELS, presetProvider, TRANSCRIPTION_PRESETS } from "./presets.js";
+export { currentOpenAIModel, DEFAULT_MODELS, presetProvider, RETIRED_OPENAI_MODELS, TRANSCRIPTION_PRESETS } from "./presets.js";
 export {
   LOCAL_TRANSCRIPTION_MODELS,
   MODEL_PRESETS,

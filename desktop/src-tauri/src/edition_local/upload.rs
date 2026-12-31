@@ -22,6 +22,14 @@ pub struct UploaderHandle {
     pub health: Arc<dyn Fn() -> UploadHealth + Send + Sync>,
 }
 
+/// Same shape as the official type. Never constructed here.
+#[derive(Clone, Debug)]
+#[allow(dead_code)]
+pub struct RecordingName {
+    pub text: String,
+    pub by_person: bool,
+}
+
 #[derive(Debug)]
 pub(crate) struct UploadCancelled;
 
@@ -39,6 +47,11 @@ pub(crate) fn is_upload_cancelled(error: &anyhow::Error) -> bool {
         .any(|cause| cause.downcast_ref::<UploadCancelled>().is_some())
 }
 
+/// The local edition asks no Clipy server for a dictation clip.
+pub(crate) fn validated_direct_origin(_api_base: &str, _direct: Option<&str>) -> Option<String> {
+    None
+}
+
 pub struct StreamingUploader;
 
 impl StreamingUploader {
@@ -50,7 +63,7 @@ impl StreamingUploader {
         _bearer: String,
         _recording_id: RecordingId,
         _file_path: PathBuf,
-        _recording_name: Option<String>,
+        _recording_name: Option<RecordingName>,
         _requested_max_height: Option<u32>,
         _cleanup_local_on_complete: bool,
     ) -> Result<UploaderHandle> {
@@ -65,7 +78,7 @@ impl StreamingUploader {
         _bearer: String,
         _recording_id: RecordingId,
         _file_path: PathBuf,
-        _recording_name: Option<String>,
+        _recording_name: Option<RecordingName>,
         _cleanup_local_on_complete: bool,
     ) -> Result<UploaderHandle> {
         bail!("Clipy Local does not upload recordings")

@@ -182,7 +182,6 @@ pub(crate) fn collapse_spaces(s: &str) -> String {
 /// order, numbers as JavaScript prints them, no whitespace.
 #[derive(Clone, Debug)]
 pub(crate) enum Json {
-    Null,
     Num(f64),
     Str(String),
     Arr(Vec<Json>),
@@ -202,17 +201,8 @@ impl Json {
         self
     }
 
-    /// Adds a key only when there is a value, like an `undefined` property.
-    pub(crate) fn with_opt(self, key: &str, value: Option<Json>) -> Self {
-        match value {
-            Some(v) => self.with(key, v),
-            None => self,
-        }
-    }
-
     pub(crate) fn write(&self, out: &mut String) {
         match self {
-            Json::Null => out.push_str("null"),
             // JSON.stringify writes non-finite numbers as null.
             Json::Num(n) if !n.is_finite() => out.push_str("null"),
             Json::Num(n) => out.push_str(&to_js_string(*n)),
@@ -334,8 +324,7 @@ mod tests {
         let v = Json::obj()
             .with("a", Json::Num(1.0))
             .with("b", Json::Str("q\"\\\n\u{1}\u{2028}".into()))
-            .with_opt("c", None)
-            .with("d", Json::Arr(vec![Json::Null, Json::Num(0.5)]));
+            .with("d", Json::Arr(vec![Json::Num(f64::NAN), Json::Num(0.5)]));
         assert_eq!(
             v.to_json_string(),
             "{\"a\":1,\"b\":\"q\\\"\\\\\\n\\u0001\u{2028}\",\"d\":[null,0.5]}"

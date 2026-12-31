@@ -1,7 +1,7 @@
 {
   "name": "record",
   "displayName": "Record",
-  "version": "1.0.6",
+  "version": "1.0.14",
   "description": "Show Claude Code instead of typing it out. /record starts a Clipy screen recording on your Mac or Windows PC; talk through what you want, say stop, and Claude reads the recording as an AREC file (transcript, key moments and a screenshot of each) and gets to work. The video stays on your computer.",
   "author": {
     "name": "Clipy",
@@ -10,5 +10,10 @@
   "homepage": "https://clipy.online/for-agents",
   "repository": "https://github.com/clipy-recorder/clipy",
   "license": "Apache-2.0",
+  "icon": "./.claude-plugin/icon.png",
+  "documentationUrl": "https://github.com/clipy-recorder/clipy/tree/main/plugins/record#readme",
+  "privacyPolicyUrl": "https://clipy.online/privacy",
+  "termsOfServiceUrl": "https://clipy.online/terms",
+  "supportUrl": "https://clipy.online/support",
   "keywords": ["screen-recording", "record", "video", "transcript", "arec"]
 }

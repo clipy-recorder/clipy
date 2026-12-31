@@ -75,9 +75,6 @@ fn apply(catalog: Catalog) {
     *current().lock().unwrap_or_else(|p| p.into_inner()) = Some(catalog);
 }
 
-/// Applies the saved catalog, then fetches a fresh one (official app only)
-/// at launch and every six hours.
-
 #[cfg(test)]
 mod tests {
     use super::*;

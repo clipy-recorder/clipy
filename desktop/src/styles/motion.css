@@ -1,0 +1,142 @@
+/* The apps' shared motion language, and Tip's part in it.
+ *
+ * One entrance curve, one small spring. Everything moves with transform and
+ * opacity, runs once, and stops under reduced motion. Nothing here may be
+ * used by the recording dock, its hint, the camera bubble or the recorder's
+ * recording and paused screens: a picture of those can be in the video. */
+:root {
+  --ease-flash: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --ease-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+/* Tip stands on something, so every squash and hop is rooted at the feet. */
+.tip, .tip img { display: block; transform-origin: 45% 88%; }
+.tip img { width: 100%; height: 100%; -webkit-user-select: none; user-select: none; }
+.tip-drop { animation: tip-drop 620ms var(--ease-flash) backwards; }
+@keyframes tip-drop {
+  0%   { opacity: 0; transform: translateY(-36px) rotate(-5deg); }
+  45%  { opacity: 1; transform: translateY(0) scale(1.09, 0.88); }
+  68%  { transform: translateY(-5px) scale(0.97, 1.04); }
+  86%  { transform: translateY(0) scale(1.02, 0.98); }
+  100% { opacity: 1; transform: none; }
+}
+@keyframes tip-hop {
+  0%   { transform: none; }
+  18%  { transform: scale(1.07, 0.9); }
+  48%  { transform: translateY(-14px) scale(0.97, 1.05) rotate(2deg); }
+  76%  { transform: scale(1.06, 0.93); }
+  100% { transform: none; }
+}
+
+/* A tick that draws itself once, for "done" moments. */
+.draw-check path { stroke-dasharray: 24; animation: draw-check 380ms 160ms var(--ease-flash) backwards; }
+@keyframes draw-check { from { stroke-dashoffset: 24; } to { stroke-dashoffset: 0; } }
+
+/* Anything pressable gives a little under the finger. */
+.clipy-press { transition: transform 120ms var(--ease-flash), background-color 160ms, border-color 160ms, color 160ms, box-shadow 160ms; }
+.clipy-press:active:not(:disabled) { transform: scale(0.97); }
+
+/* The raised half of a segmented control. It slides, so the eye follows the
+   choice instead of finding it again. */
+.clipy-thumb {
+  position: absolute;
+  background: rgb(var(--rc-surface));
+  box-shadow: 0 1px 2px rgba(10, 13, 22, 0.08), 0 4px 10px -6px rgba(10, 13, 22, 0.28), 0 0 0 1px rgba(10, 13, 22, 0.05);
+  transition: transform 300ms var(--ease-spring), width 300ms var(--ease-flash);
+}
+
+/* The record ring in the Start button: it opens up as the pointer arrives. */
+.clipy-rec {
+  display: grid;
+  width: 15px;
+  height: 15px;
+  place-items: center;
+  border-radius: 50%;
+  border: 2px solid rgba(255, 255, 255, 0.75);
+  transition: transform 260ms var(--ease-spring);
+}
+.clipy-rec::after { content: ""; width: 6px; height: 6px; border-radius: 50%; background: #fff; }
+.clipy-start:not(:disabled):is(:hover, :focus-visible) .clipy-rec { transform: scale(1.25); }
+
+/* Tip's stage above Start: whatever height the controls leave free. The
+   recorder asks for a little more window for it (fitPopoverToContent in
+   routes/Home.tsx); on a small screen Tip steps out instead of squeezing. */
+.clipy-stage {
+  flex: 1 1 0;
+  min-height: 0;
+  container-type: size;
+  overflow: hidden;
+}
+.clipy-stage-in {
+  position: relative;
+  display: flex;
+  visibility: hidden;
+  height: 100%;
+  align-items: flex-end;
+  justify-content: center;
+}
+.popover-shell[data-measuring] .clipy-stage { min-height: 92px; }
+.clipy-stage-center .clipy-stage-in { align-items: center; }
+@container (min-height: 64px) {
+  .clipy-stage-in { visibility: visible; }
+}
+.clipy-stage .tip {
+  width: min(128px, 108cqh) !important;
+  height: min(128px, 108cqh) !important;
+  margin-bottom: -8px;
+}
+.clipy-stage-center .tip { width: min(150px, 90cqh) !important; height: min(150px, 90cqh) !important; margin-bottom: 0; }
+/* --mic is the microphone level, 0 to 1, set on the recorder's shell. */
+.clipy-stage .tip img { transform: scale(calc(1 - var(--mic, 0) * 0.05), calc(1 + var(--mic, 0) * 0.09)); }
+/* Set by `components/TipStage.tsx` and removed when the hop ends, so moving
+   off Start early never cuts it short. */
+.clipy-stage-hop .tip img { animation: tip-hop 560ms var(--ease-flash); }
+/* Rings of sound around Tip: the microphone hears you. */
+.clipy-ring {
+  position: absolute;
+  left: 50%;
+  bottom: -78px;
+  width: 200px;
+  height: 200px;
+  margin-left: -100px;
+  border-radius: 50%;
+  border: 1.5px solid rgb(var(--rc-water));
+  opacity: calc(var(--mic, 0) * var(--ring-o));
+  transform: scale(calc(0.62 + var(--mic, 0) * var(--ring-s)));
+  transition: transform 120ms linear, opacity 120ms linear;
+}
+
+/* Cloud to Local AI: night spreads out from the switch, and day comes back
+   the same way. The old look is cut away where the new one arrives, because
+   on glass both are see-through. Controls stay clickable throughout. */
+@property --look-r {
+  syntax: "<length>";
+  inherits: true;
+  initial-value: 0px;
+}
+::view-transition { pointer-events: none; }
+::view-transition-old(root),
+::view-transition-new(root) {
+  mix-blend-mode: normal;
+  animation: clipy-look 460ms var(--ease-flash) both;
+}
+::view-transition-new(root) { clip-path: circle(var(--look-r) at var(--look-x, 50%) 84px); }
+::view-transition-old(root) {
+  -webkit-mask-image: radial-gradient(circle at var(--look-x, 50%) 84px, transparent var(--look-r), #000 var(--look-r));
+  mask-image: radial-gradient(circle at var(--look-x, 50%) 84px, transparent var(--look-r), #000 var(--look-r));
+}
+@keyframes clipy-look { from { --look-r: 0px; } to { --look-r: 820px; } }
+
+/* The recorder's rows arrive one after the other when it opens. */
+.clipy-arrive > * { animation: clipy-arrive 320ms var(--ease-flash) backwards; }
+.clipy-arrive > :nth-child(2) { animation-delay: 30ms; }
+.clipy-arrive > :nth-child(3) { animation-delay: 60ms; }
+.clipy-arrive > :nth-child(n + 4) { animation-delay: 90ms; }
+@keyframes clipy-arrive { from { opacity: 0; transform: translateY(8px); } }
+
+@media (prefers-reduced-motion: reduce) {
+  .tip-drop, .tip img, .draw-check path, .clipy-arrive > * { animation: none !important; }
+  .clipy-press, .clipy-thumb, .clipy-rec { transition: none; }
+  .clipy-press:active:not(:disabled), .clipy-start .clipy-rec, .clipy-stage .tip img { transform: none !important; }
+  .clipy-ring { display: none; }
+}

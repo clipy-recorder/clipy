@@ -31,6 +31,11 @@ pub const LOCAL_TAKE_UPLOADED: &str = "local_take_uploaded";
 pub const LOCAL_TAKE_UPLOAD_FAILED: &str = "local_take_upload_failed";
 /// Periodic resource sample during a take (`recording_health.rs`).
 pub const RECORDING_HEALTH: &str = "recording_health";
+/// A Windows hardware encoder's output did not decode: it turned bad during
+/// the take (`stage` `mid_take`) or the finished take did not read back
+/// (`post_stop`). The encoder is retired until the next update
+/// (`encoder_health.rs`).
+pub const RECORDING_ENCODER_OUTPUT_INVALID: &str = "recording_encoder_output_invalid";
 /// A Talk to your agent take ended: Show or Dictate (`stage`), why
 /// (`reason_code`: key_released, key_tapped, escape, shortcut, time_limit,
 /// recording_controls, recording_started) and how long it ran.
@@ -204,9 +209,36 @@ impl Event {
     }
 }
 
+impl Event {
+    /// A Windows `recording_failed` without `video_encoder` gets the encoder
+    /// its take opened, from `encoder_for`. Several places send that event
+    /// and most never had the encoder, so a failed take did not say which
+    /// one it ran on.
+    fn with_take_encoder(mut self, encoder_for: impl Fn(&str) -> Option<&'static str>) -> Self {
+        if self.name != RECORDING_FAILED || self.extra.contains_key("video_encoder") {
+            return self;
+        }
+        if let Some(name) = self.recording_id.as_deref().and_then(encoder_for) {
+            self.extra
+                .insert("video_encoder".into(), Value::String(name.to_owned()));
+        }
+        self
+    }
+}
+
+/// `with_take_encoder` on Windows, from the encoder the latest take opened.
+fn add_take_encoder(event: Event) -> Event {
+    if cfg!(target_os = "windows") {
+        event.with_take_encoder(crate::recording_health::video_encoder_for)
+    } else {
+        event
+    }
+}
+
 /// Send without waiting. The normal path: a recording has just failed and the
 /// caller has a user to answer to.
 pub fn send<R: Runtime>(app: &AppHandle<R>, event: Event) {
+    let event = add_take_encoder(event);
     // The local edition reports nothing anywhere.
     let _ = (app, event);
 }
@@ -214,6 +246,7 @@ pub fn send<R: Runtime>(app: &AppHandle<R>, event: Event) {
 /// Send and wait, up to `budget`. Only for the quit path, where the process is
 /// about to disappear and there is no later chance to report.
 pub async fn send_bounded<R: Runtime>(app: &AppHandle<R>, event: Event, budget: Duration) {
+    let event = add_take_encoder(event);
     let _ = (app, event, budget);
 }
 
@@ -373,6 +406,37 @@ fn slug(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failed_take_names_the_encoder_it_opened() {
+        let lookup = |id: &str| (id == "rec-1").then_some("h264_mf");
+        let props = Event::new(RECORDING_FAILED)
+            .recording("rec-1")
+            .with_take_encoder(lookup)
+            .properties();
+        assert_eq!(props["video_encoder"], "h264_mf");
+
+        // What the caller already set wins.
+        let props = Event::new(RECORDING_FAILED)
+            .recording("rec-1")
+            .measure("video_encoder", Some("libx264"))
+            .with_take_encoder(lookup)
+            .properties();
+        assert_eq!(props["video_encoder"], "libx264");
+
+        // Another take, no recording id, or another event: nothing added.
+        for event in [
+            Event::new(RECORDING_FAILED).recording("rec-2"),
+            Event::new(RECORDING_FAILED),
+            Event::new(RECORDING_CANCELLED).recording("rec-1"),
+        ] {
+            assert!(event
+                .with_take_encoder(lookup)
+                .properties()
+                .get("video_encoder")
+                .is_none());
+        }
+    }
 
     #[test]
     fn installer_kind_reads_what_each_package_leaves_beside_the_app() {

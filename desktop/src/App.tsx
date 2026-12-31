@@ -1,8 +1,7 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useTranslations } from "use-intl";
 import {
   getAuthState,
-  installWebviewErrorReporting,
   onAuthStateChanged,
   onScreenshotShortcut,
   getDistribution,
@@ -10,6 +9,7 @@ import {
   setGuestMode,
   showScreenshotPanel,
   type AuthStateDto,
+  signOut,
 } from "./lib/bridge";
 import Login from "./routes/Login";
 import Home from "./routes/Home";
@@ -30,6 +30,8 @@ import Notes from "./routes/Notes";
 import ClipboardHistory from "./routes/ClipboardHistory";
 import PasteFallback from "./routes/PasteFallback";
 import LearnedToast from "./routes/LearnedToast";
+import TipCard from "./routes/TipCard";
+import PermissionGuide from "./routes/PermissionGuide";
 import ScreenshotEditor from "./routes/ScreenshotEditor";
 import Viewer from "./routes/Viewer";
 import Library from "./routes/Library";
@@ -37,6 +39,11 @@ import CursorTarget from "./routes/CursorTarget";
 import CursorTrail from "./routes/CursorTrail";
 import DictationPill from "./routes/DictationPill";
 import DebugOverlay from "./routes/DebugOverlay";
+import ActCompanion from "./routes/ActCompanion";
+import ActMarks from "./routes/ActMarks";
+import ActCard from "./routes/ActCard";
+import ActBox from "./routes/ActBox";
+import ActTask from "./routes/ActTask";
 import { LOCAL_EDITION } from "./lib/edition";
 import {
   cachedDesktopConfig,
@@ -121,6 +128,24 @@ function AppRoutes() {
       .catch(() => {});
     return () => controller.abort();
   }, []);
+  // The end-of-trial card on a GitHub install: sign out, and once that lands
+  // carry on as a guest instead of showing Login.
+  const guestAfterSignOut = useRef(false);
+  const useWithoutAccount = async () => {
+    guestAfterSignOut.current = true;
+    try {
+      await signOut();
+    } catch (err) {
+      guestAfterSignOut.current = false;
+      throw err;
+    }
+  };
+  useEffect(() => {
+    if (signedIn || !guestAfterSignOut.current) return;
+    guestAfterSignOut.current = false;
+    setLocalGuest(true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [signedIn]);
   useEffect(() => {
     if (signedIn && localGuest) setLocalGuest(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -135,10 +160,6 @@ function AppRoutes() {
     window.addEventListener("hashchange", onHash);
     return () => window.removeEventListener("hashchange", onHash);
   }, []);
-
-  // Crash telemetry: every webview (main + overlays) forwards unhandled
-  // errors and promise rejections to Rust → Sentry when configured.
-  useEffect(() => installWebviewErrorReporting(), []);
 
   useEffect(() => {
     if (import.meta.env.VITE_SENTRY_SMOKE_TEST === "1") {
@@ -160,6 +181,7 @@ function AppRoutes() {
     hash === "#cursor-trail" ||
     hash === "#dictation-pill" ||
     hash === "#debug-overlay" ||
+    hash.startsWith("#act-") ||
     hash === "#onboarding" ||
     hash.startsWith("#whats-new") ||
     hash.startsWith("#settings") ||
@@ -167,6 +189,8 @@ function AppRoutes() {
     hash === "#clipboard" ||
     hash === "#paste-fallback" ||
     hash === "#dictionary-toast" ||
+    hash === "#tip" ||
+    hash === "#permission-guide" ||
     hash === "#screenshot-editor" ||
     hash.startsWith("#viewer") ||
     hash.startsWith("#library") ||
@@ -215,7 +239,12 @@ function AppRoutes() {
 
     onAuthStateChanged((next) => {
       receivedAuthEvent = true;
-      if (active) setState(next);
+      if (!active) return;
+      setState(next);
+      // Also sent when another window chooses "Use without an account"
+      // (`set_guest_mode`): the setup window does, and this one then opens
+      // Home. Nothing else saves that choice while signed out.
+      if (!next.signed_in && readGuestChoice()) setLocalGuestState(true);
     })
       .then((fn) => {
         unlisten = fn;
@@ -264,13 +293,22 @@ function AppRoutes() {
   if (hash === "#cursor-trail") return <CursorTrail />;
   if (hash === "#dictation-pill") return <DictationPill />;
   if (hash === "#debug-overlay") return <DebugOverlay />;
-  if (hash === "#onboarding") return <Onboarding />;
+  if (hash === "#act-companion") return <ActCompanion />;
+  if (hash === "#act-marks") return <ActMarks />;
+  if (hash === "#act-card") return <ActCard />;
+  if (hash === "#act-box") return <ActBox />;
+  if (hash === "#act-task") return <ActTask />;
+  if (hash === "#onboarding") {
+    return <Onboarding guest={guestMode && localGuest} onUseWithoutAccount={guestMode ? () => setLocalGuest(true) : undefined} />;
+  }
   if (hash.startsWith("#whats-new")) return <WhatsNew />;
   if (hash.startsWith("#settings")) return <SettingsWindow />;
   if (hash === "#notes") return <Notes />;
   if (hash === "#clipboard") return <ClipboardHistory />;
   if (hash === "#paste-fallback") return <PasteFallback />;
   if (hash === "#dictionary-toast") return <LearnedToast />;
+  if (hash === "#tip") return <TipCard />;
+  if (hash === "#permission-guide") return <PermissionGuide />;
   if (hash === "#screenshot-editor") return <ScreenshotEditor />;
   if (hash.startsWith("#viewer")) return <Viewer />;
   if (hash.startsWith("#library")) return <Library />;
@@ -291,7 +329,7 @@ function AppRoutes() {
     );
   }
 
-  if (state.signed_in && state.user) return <Home key={state.user.id} user={state.user} initialLocal={localGuest} />;
+  if (state.signed_in && state.user) return <Home key={state.user.id} user={state.user} initialLocal={localGuest} onUseWithoutAccount={guestMode ? useWithoutAccount : undefined} />;
   // Signed out, Login offers sign-in and "Use without an account". A guest
   // records Local takes, processed on this computer (the Rust preflight and
   // moment selection fall back to on-device when there is no token), and

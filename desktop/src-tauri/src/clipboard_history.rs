@@ -1072,6 +1072,14 @@ mod platform {
             Ok(watcher)
         }
 
+        fn has_owner(&self) -> bool {
+            self.conn
+                .get_selection_owner(self.clipboard)
+                .ok()
+                .and_then(|cookie| cookie.reply().ok())
+                .is_some_and(|reply| reply.owner != x11rb::NONE)
+        }
+
         /// Whether the clipboard's owner marks the item as a password: it
         /// offers `x-kde-passwordManagerHint` among its TARGETS. `None` when
         /// the owner does not answer in time.
@@ -1124,6 +1132,11 @@ mod platform {
             Some(watcher) => watcher.is_private(),
             None => Some(false),
         }
+    }
+
+    /// Whether anything is on the clipboard at all.
+    pub fn has_owner() -> bool {
+        watcher().is_some_and(|w| w.has_owner())
     }
 
     /// The clipboard plugin reports a failed text read the same way as no
@@ -1250,6 +1263,40 @@ mod platform {
     }
 }
 
+// ---------- For `clipboard_swap` ----------
+
+pub(crate) fn change_count() -> i64 {
+    platform::change_count()
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) use platform::{has_owner, is_private};
+
+/// Keeps a Talk take's words in the history. They pass through the clipboard
+/// marked transient (`clipboard_swap`), so the watcher does not pick them up.
+pub(crate) fn record_dictated(app: &AppHandle, text: &str) {
+    if !crate::recorder_actions::is_live(app, SHORTCUT_ACTION) {
+        return;
+    }
+    if app.state::<ClipboardHistory>().record(text.to_string(), None) {
+        let _ = app.emit_to(LABEL, EVENT_CHANGED, ());
+    }
+}
+
+/// The history, newest first, for `clipboard_swap`'s live test.
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) fn test_history(app: &AppHandle) -> Vec<String> {
+    let history = app.state::<ClipboardHistory>();
+    let entries = history.entries.lock();
+    entries
+        .iter()
+        .map(|e| match e.image {
+            Some(_) => "[image]".to_string(),
+            None => e.text.clone(),
+        })
+        .collect()
+}
+
 // ---------- Setup and the watcher ----------
 
 pub fn is_enabled(app: &AppHandle) -> bool {
@@ -1265,6 +1312,7 @@ pub fn init(app: &AppHandle) {
     let history = ClipboardHistory::load(path, is_enabled(app));
     history.expire(now_ms());
     app.manage(history);
+    open_on_request(app);
     #[cfg(target_os = "linux")]
     close_picker_when_a_take_starts(app);
 
@@ -1314,10 +1362,17 @@ fn watch(app: AppHandle) {
     let mut attempts = 0;
     let mut retrying = last;
     loop {
+        crate::clipboard_swap::seen(last);
         std::thread::sleep(POLL_INTERVAL);
         let history = app.state::<ClipboardHistory>();
-        let count = platform::change_count();
+        let (count, own) = crate::clipboard_swap::observe();
         if count == last {
+            continue;
+        }
+        // A Talk paste borrowing the clipboard, or giving back what was on
+        // it: nothing the user copied.
+        if own {
+            last = count;
             continue;
         }
         if count != retrying {
@@ -1515,6 +1570,30 @@ fn picker_size(work_width: f64, work_height: f64) -> (f64, f64) {
     let width = (work_width * 0.64).clamp(760.0_f64.min(work_width * 0.95), 1500.0);
     let height = (work_height * 0.72).clamp(520.0_f64.min(work_height * 0.9), 940.0);
     (width.round(), height.round())
+}
+
+/// Sent by the tray menu, which is generic over the runtime and cannot call
+/// `toggle_picker` itself.
+pub const EVENT_OPEN_REQUESTED: &str = "clipboard-history:open-requested";
+
+/// Opens the picker for the tray menu. With the history off there is nothing
+/// to open, so it shows the Settings page that turns it on.
+fn open_on_request(app: &AppHandle) {
+    use tauri::Listener;
+    let handle = app.clone();
+    app.listen_any(EVENT_OPEN_REQUESTED, move |_| {
+        let app = handle.clone();
+        tauri::async_runtime::spawn(async move {
+            let opened = if is_enabled(&app) {
+                open_clipboard_history(app).await
+            } else {
+                crate::settings_window::show_settings_window(app, Some("clipboard".into())).await
+            };
+            if let Err(error) = opened {
+                tracing::warn!("clipboard history did not open: {error}");
+            }
+        });
+    });
 }
 
 pub async fn toggle_picker(app: AppHandle) -> Result<(), String> {
@@ -1812,8 +1891,38 @@ pub(crate) fn frontmost_target() -> Option<PasteTarget> {
     platform::current_target()
 }
 
+/// The process and window `target` stands for, as the system names them. On
+/// macOS only the app is known.
+pub(crate) fn target_ids(target: PasteTarget) -> Option<(i64, Option<u64>)> {
+    #[cfg(target_os = "macos")]
+    {
+        let PasteTarget::Pid(pid) = target;
+        Some((i64::from(pid), None))
+    }
+    #[cfg(target_os = "windows")]
+    {
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
+        let PasteTarget::Hwnd(raw) = target;
+        let mut pid = 0u32;
+        // SAFETY: a stale handle reads as pid 0.
+        unsafe { GetWindowThreadProcessId(HWND(raw as *mut _), Some(&mut pid)) };
+        (pid != 0).then_some((i64::from(pid), Some(raw as u64)))
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let PasteTarget::Window(window) = target;
+        crate::linux_x11::window_pid(window).map(|pid| (i64::from(pid), Some(u64::from(window))))
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
+    {
+        let _ = target;
+        None
+    }
+}
+
 /// What `paste_text_reporting` managed to do.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct PasteReport {
     /// The text reached the clipboard.
     pub clipboard_written: bool,
@@ -1821,56 +1930,222 @@ pub(crate) struct PasteReport {
     pub can_paste: bool,
     /// ⌘V / Ctrl+V was sent to the target (or to the frontmost app).
     pub keystroke_sent: bool,
+    /// The borrowed clipboard, to end with `clipboard_swap::settle`.
+    pub paste: Option<crate::clipboard_swap::Paste>,
 }
 
 /// Puts `text` on the clipboard and presses ⌘V / Ctrl+V in `target`, or in
 /// whatever is frontmost when there is none, saying which step stopped it.
-/// The text stays on the clipboard afterwards either way (nothing is
-/// restored), so a paste that did not land can still be pasted by hand.
+/// What the user had copied is saved first; the caller ends the paste with
+/// `clipboard_swap::settle`, which puts it back, or leaves the text on the
+/// clipboard when it did not land. Where Clipy cannot press keys the text is
+/// simply copied, for the user to paste.
 pub(crate) async fn paste_text_reporting(
     app: &AppHandle,
     text: &str,
     target: Option<PasteTarget>,
 ) -> PasteReport {
     let mut report = PasteReport::default();
-    if let Err(err) = app.clipboard().write_text(text.to_string()) {
-        tracing::warn!("paste text could not reach the clipboard: {err:#}");
+    report.can_paste = platform::can_paste();
+    if !report.can_paste {
+        match app.clipboard().write_text(text.to_string()) {
+            Ok(()) => report.clipboard_written = true,
+            Err(err) => tracing::warn!("paste text could not reach the clipboard: {err:#}"),
+        }
         return report;
+    }
+    match crate::clipboard_swap::begin(app, text).await {
+        Ok(paste) => report.paste = Some(paste),
+        Err(err) => {
+            tracing::warn!("paste text could not reach the clipboard: {err}");
+            return report;
+        }
     }
     report.clipboard_written = true;
-    if !platform::can_paste() {
-        return report;
-    }
-    report.can_paste = true;
     let mut activated = false;
     if let Some(target) = target {
         if !platform::is_frontmost(target) {
-            if !platform::activate(target) {
+            if !bring_to_front(target).await {
+                tracing::info!("paste target could not be brought back to the front");
                 return report;
             }
             activated = true;
-            // Activation is asynchronous; a keystroke sent before the other
-            // app is frontmost lands nowhere.
-            for _ in 0..50 {
-                if platform::is_frontmost(target) {
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
-            if !platform::is_frontmost(target) {
-                return report;
-            }
+        }
+        // The user may have clicked into another window of the same app
+        // while showing something; the paste goes back to the window the
+        // take started in.
+        let raised = tauri::async_runtime::spawn_blocking(move || talk_focus::restore(target))
+            .await
+            .unwrap_or(false);
+        if raised {
+            tracing::info!("paste target's window raised again for the paste");
+            activated = true;
         }
     }
     // A beat for an app that was just brought forward (or an unknown one)
     // to make its text field key again. A known target that stayed in front
     // (a dictation into the field being typed in) needs none, and every
-    // paste used to wait for it.
-    if activated || target.is_none() {
+    // paste used to wait for it. 60 ms was too short for apps brought back
+    // from behind (Electron apps, terminals): ⌘V arrived before their text
+    // view was first responder again and landed nowhere.
+    if activated {
+        tokio::time::sleep(ACTIVATION_SETTLE).await;
+    } else if target.is_none() {
         tokio::time::sleep(Duration::from_millis(60)).await;
     }
+    wait_for_modifiers_up().await;
+    crate::clipboard_swap::paste_key_next();
     report.keystroke_sent = platform::post_paste();
     report
+}
+
+/// How long an app brought back to the front gets before ⌘V.
+const ACTIVATION_SETTLE: Duration = Duration::from_millis(180);
+/// How long a paste waits for Shift, Control, Option or Command to be let go.
+const MODIFIER_WAIT: Duration = Duration::from_millis(1500);
+
+/// Activates `target` and waits until it is frontmost. Falls back to
+/// Accessibility on macOS, where an app that is not itself active can have
+/// its activation request refused (macOS 14 cooperative activation).
+async fn bring_to_front(target: PasteTarget) -> bool {
+    async fn wait_front(target: PasteTarget, limit: Duration) -> bool {
+        let deadline = std::time::Instant::now() + limit;
+        loop {
+            if platform::is_frontmost(target) {
+                return true;
+            }
+            if std::time::Instant::now() >= deadline {
+                return false;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+    if platform::activate(target) && wait_front(target, Duration::from_millis(400)).await {
+        return true;
+    }
+    let forced = tauri::async_runtime::spawn_blocking(move || talk_focus::force_front(target))
+        .await
+        .unwrap_or(false);
+    if forced {
+        tracing::info!("paste target brought to the front through Accessibility");
+    }
+    wait_front(target, Duration::from_millis(if forced { 800 } else { 400 })).await
+}
+
+/// Waits (bounded) until no modifier key is physically held, so ⌘V is not
+/// read as ⌃⌘V or ⌥⌘V while the user still holds Control to point or the
+/// talk key.
+async fn wait_for_modifiers_up() {
+    let deadline = std::time::Instant::now() + MODIFIER_WAIT;
+    let mut waited = false;
+    while talk_focus::modifiers_held() {
+        if std::time::Instant::now() >= deadline {
+            tracing::info!("pasting with a modifier key still held");
+            return;
+        }
+        waited = true;
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    if waited {
+        // The key-up has to reach the target before the synthetic ⌘V.
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    }
+}
+
+/// Remembers the window of `target` a Talk take starts in, so its paste can
+/// go back to that window (macOS), and whether a text field had focus there
+/// (`paste_fallback::choose_target`). Runs off the caller's thread: it is AX
+/// IPC with another app.
+pub(crate) fn remember_talk_window(target: Option<PasteTarget>) {
+    talk_focus::forget();
+    // Nothing from the previous take stands in while the thread reads.
+    crate::paste_fallback::record_start_field(None);
+    if let Some(target) = target {
+        let _ = std::thread::Builder::new()
+            .name("clipy-talk-focus".into())
+            .spawn(move || {
+                talk_focus::remember(target);
+                crate::paste_fallback::record_start_field(Some(target));
+            });
+    }
+}
+
+/// Drops the remembered window once the take's paste is done.
+pub(crate) fn forget_talk_window() {
+    talk_focus::forget();
+}
+
+/// Focus helpers for the Talk paste. Only macOS has them; elsewhere they do
+/// nothing, apart from the modifier check on Windows.
+#[cfg(target_os = "macos")]
+mod talk_focus {
+    use super::PasteTarget;
+
+    extern "C" {
+        fn clipy_ax_set_frontmost(pid: std::ffi::c_int) -> std::ffi::c_int;
+        fn clipy_remember_talk_window(pid: std::ffi::c_int) -> std::ffi::c_int;
+        fn clipy_forget_talk_window();
+        fn clipy_restore_talk_window(pid: std::ffi::c_int) -> std::ffi::c_int;
+        fn clipy_paste_modifiers_held() -> std::ffi::c_int;
+    }
+
+    pub fn force_front(target: PasteTarget) -> bool {
+        let PasteTarget::Pid(pid) = target;
+        // SAFETY: only an integer crosses; the native side refuses Clipy's own pid.
+        unsafe { clipy_ax_set_frontmost(pid) != 0 }
+    }
+
+    pub fn remember(target: PasteTarget) {
+        let PasteTarget::Pid(pid) = target;
+        // SAFETY: as above. Blocking AX IPC, never on the main thread.
+        unsafe { clipy_remember_talk_window(pid) };
+    }
+
+    pub fn forget() {
+        // SAFETY: no arguments.
+        unsafe { clipy_forget_talk_window() };
+    }
+
+    pub fn restore(target: PasteTarget) -> bool {
+        let PasteTarget::Pid(pid) = target;
+        // SAFETY: as above.
+        unsafe { clipy_restore_talk_window(pid) != 0 }
+    }
+
+    pub fn modifiers_held() -> bool {
+        // SAFETY: no arguments; reads the HID modifier state.
+        unsafe { clipy_paste_modifiers_held() != 0 }
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+mod talk_focus {
+    use super::PasteTarget;
+
+    pub fn force_front(_: PasteTarget) -> bool {
+        false
+    }
+    pub fn remember(_: PasteTarget) {}
+    pub fn forget() {}
+    pub fn restore(_: PasteTarget) -> bool {
+        false
+    }
+
+    #[cfg(target_os = "windows")]
+    pub fn modifiers_held() -> bool {
+        use windows::Win32::UI::Input::KeyboardAndMouse::{
+            GetAsyncKeyState, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
+        };
+        [VK_SHIFT, VK_CONTROL, VK_MENU, VK_LWIN, VK_RWIN]
+            .into_iter()
+            // SAFETY: reads one key's state.
+            .any(|key| unsafe { GetAsyncKeyState(i32::from(key.0)) } < 0)
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    pub fn modifiers_held() -> bool {
+        false
+    }
 }
 
 /// Brings `target` to the front, as the picker does after a paste.
@@ -1886,10 +2161,28 @@ pub(crate) fn clipy_is_frontmost() -> bool {
     platform::own_app_frontmost()
 }
 
+/// Opens the picker, or leaves it open: the button in Settings.
+#[tauri::command]
+pub async fn open_clipboard_history(app: AppHandle) -> Result<(), String> {
+    let open = app
+        .get_webview_window(LABEL)
+        .is_some_and(|window| window.is_visible().unwrap_or(false));
+    if open {
+        return Ok(());
+    }
+    toggle_picker(app).await
+}
+
 /// Esc: close without pasting, back in the app the user was typing in.
 #[tauri::command]
 pub fn hide_clipboard_history(app: AppHandle) {
     return_focus(&app);
+}
+
+/// Whether an app is running, by its bundle id.
+#[cfg(target_os = "macos")]
+pub(crate) fn app_is_running(bundle_id: &std::ffi::CStr) -> bool {
+    platform::is_running(bundle_id)
 }
 
 /// Clipboard managers that ship on ⇧⌘V. When two apps register the same
