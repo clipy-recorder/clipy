@@ -676,6 +676,44 @@ describe("grouping", () => {
     expect(merged[1].t).toBeCloseTo(130.3);
   });
 
+  it("drops tokens timed outside the audio the piece was given", () => {
+    const plan: ChunkPlan = {
+      index: 0,
+      extractStartSec: 2,
+      extractDurSec: 4,
+      keepStartSec: -Infinity,
+      keepEndSec: Infinity,
+      hardCut: false,
+    };
+
+    const merged = mergeChunkTokens([
+      {
+        plan,
+        tokens: [" a", " b", " c", " d", " e"],
+        timestamps: [-1, 0, 1, 3.5, 5],
+      },
+    ]);
+
+    expect(merged.map((x) => x.token)).toEqual([" b", " c", " d"]);
+    expect(merged.map((x) => x.t)).toEqual([2, 3, 5.5]);
+  });
+
+  it("does not let an out-of-range token from one piece join the seam", () => {
+    const plans: ChunkPlan[] = [
+      { index: 0, extractStartSec: 0, extractDurSec: 10, keepStartSec: -Infinity, keepEndSec: 5, hardCut: false },
+      { index: 1, extractStartSec: 4, extractDurSec: 10, keepStartSec: 5, keepEndSec: Infinity, hardCut: false },
+    ];
+
+    const merged = mergeChunkTokens([
+      { plan: plans[0], tokens: [" one", " two"], timestamps: [1, 4.5] },
+      // " three" starts before the audio this piece was given, so its 3.5 s
+      // would land inside the first piece's range.
+      { plan: plans[1], tokens: [" two", " three", " four"], timestamps: [0.5, -0.5, 3] },
+    ]);
+
+    expect(merged.map((x) => x.token)).toEqual([" one", " two", " four"]);
+  });
+
   it("reconciles tokens across three consecutive chunks", () => {
     const plans: ChunkPlan[] = [
       {
