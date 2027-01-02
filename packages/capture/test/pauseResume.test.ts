@@ -44,6 +44,13 @@ const FFMPEG = script(
     '  [ -n "$out" ] && echo video > "$out"',
     "  exit 0",
     "fi",
+    'if [ -n "$FAKE_FAIL_AT" ] && [ "$n" -eq "$FAKE_FAIL_AT" ]; then',
+    '  if [ -n "$FAKE_STOP_LOG" ]; then cat > "$FAKE_STOP_LOG"; else cat > /dev/null; fi',
+    '  if [ -n "$out" ]; then',
+    '    if [ -n "$FAKE_EMPTY_AT" ] && [ "$n" -eq "$FAKE_EMPTY_AT" ]; then : > "$out"; else echo video > "$out"; fi',
+    "  fi",
+    '  exit "${FAKE_EXIT_CODE:-1}"',
+    "fi",
     "cat > /dev/null",
     '[ -n "$out" ] && echo video > "$out"',
     "exit 0",
@@ -97,5 +104,17 @@ describe.skipIf(process.platform === "win32")("maxSeconds across pause() and res
     // Three 3.5 s segments are 10.5 s of video, over the 10 s limit. Counting
     // wall-clock spans instead makes the take look cut short.
     expect(result.warnings.filter((w) => /stopped early/.test(w))).toEqual([]);
+  }, 30_000);
+
+  it("warns when the resumed recorder exits with an error and leaves an empty segment", async () => {
+    const stopLog = join(dir, "stop.log");
+    const env = { ...baseEnv, FAKE_FAIL_AT: "2", FAKE_EMPTY_AT: "2", FAKE_STOP_LOG: stopLog };
+    const session = await startCapture({ source: "display:0", outPath: join(dir, "empty-resumed.mp4"), xDisplay: ":99" }, { env });
+    await session.pause();
+    await session.resume();
+    const result = await session.stop();
+    expect(readFileSync(result.path, "utf8").trim()).toBe("video");
+    expect(readFileSync(stopLog, "utf8").trim()).toBe("q");
+    expect(result.warnings.filter((w) => /ffmpeg exited with 1\b/i.test(w))).toHaveLength(1);
   }, 30_000);
 });

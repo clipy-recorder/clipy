@@ -680,21 +680,22 @@ export async function startCapture(options: CaptureOptions, internal: StartOptio
       // Only the segment that was recording at stop() can have ended early or
       // crashed; a segment ended by pause() stopped on purpose.
       const recording = wasRecording ? segments[segments.length - 1] : undefined;
-      const live = recording && kept.includes(recording) ? recording : undefined;
-      if (live) {
-        const selfStopped = live.exit.at < stopRequestedAt;
+      if (recording && kept.includes(recording)) {
+        const selfStopped = recording.exit.at < stopRequestedAt;
         if (selfStopped) {
-          const hitLimit = options.maxSeconds !== undefined && recordedMs >= options.maxSeconds * 1000 - 1500 && live.exit.code === 0;
+          const hitLimit = options.maxSeconds !== undefined && recordedMs >= options.maxSeconds * 1000 - 1500 && recording.exit.code === 0;
           if (!hitLimit) {
             warnings.push(
               resolved.windowCapture
                 ? "the window changed size or closed, so the recording stopped early"
-                : `ffmpeg stopped early (exit ${live.exit.code ?? live.exit.signal}): ${tail(live.stderr, 3)}`,
+                : `ffmpeg stopped early (exit ${recording.exit.code ?? recording.exit.signal}): ${tail(recording.stderr, 3)}`,
             );
           }
-        } else if (live.exit.code !== 0 && live.exit.code !== 255) {
-          warnings.push(`ffmpeg exited with ${live.exit.code ?? live.exit.signal}; the file was kept up to its last complete fragment`);
+        } else if (recording.exit.code !== 0 && recording.exit.code !== 255) {
+          warnings.push(`ffmpeg exited with ${recording.exit.code ?? recording.exit.signal}; the file was kept up to its last complete fragment`);
         }
+      } else if (recording && recording.exit.code !== 0 && recording.exit.code !== 255) {
+        warnings.push(`ffmpeg exited with ${recording.exit.code ?? recording.exit.signal}; the last segment could not be kept`);
       }
 
       const info = await probe(outPath, realRunner, env);
