@@ -4,7 +4,7 @@ import { readFile } from "node:fs/promises";
 import { throwIfAborted } from "../audio.js";
 import { groupWordsForLanguage, toTimeline, type TimedWord } from "../chunking.js";
 import type { HostedProviderConfig } from "../types.js";
-import { languageCode, speakerField, type AudioInput, type EngineOutput } from "./common.js";
+import { languageCode, speakerField, uploadProgress, type AudioInput, type EngineOutput } from "./common.js";
 import { joinUrl, ProviderError, requestJson, sleep, tryPollJson } from "./http.js";
 
 export const REVAI_BASE_URL = "https://api.rev.ai";
@@ -154,6 +154,13 @@ export async function transcribeRevAI(
   const auth = { Authorization: `Bearer ${config.apiKey}` };
   const pollMs = limits.pollIntervalMs ?? 3000;
   const timeoutMs = limits.timeoutMs ?? 60 * 60 * 1000;
+  let reported = 0;
+  const report = (fraction: number) => {
+    if (fraction > reported) {
+      reported = fraction;
+      input.onProgress?.(fraction);
+    }
+  };
 
   throwIfAborted(input.signal);
   const audio = await readFile(input.wavPath);
@@ -171,10 +178,12 @@ export async function transcribeRevAI(
       joinUrl(base, "speechtotext/v1/jobs"),
       { method: "POST", headers: auth, body: form },
       input.signal,
+      undefined,
+      { onUploadProgress: uploadProgress(input.onProgress ? report : undefined, 0.2) },
     ),
   );
   if (!created.success) throw new ProviderError(provider, 200, "unexpected answer shape");
-  input.onProgress?.(0.2);
+  report(0.2);
 
   const started = Date.now();
   let job = created.data;
@@ -202,7 +211,7 @@ export async function transcribeRevAI(
         }
         throw err;
       }
-      input.onProgress?.(Math.min(0.95, 0.2 + (Date.now() - started) / Math.max(60_000, input.info.durationSec * 300)));
+      report(Math.min(0.95, 0.2 + (Date.now() - started) / Math.max(60_000, input.info.durationSec * 300)));
     }
   } finally {
     clearTimeout(timer);
@@ -220,7 +229,7 @@ export async function transcribeRevAI(
 
   // Rev.ai diarizes by default; retain its labels only when requested.
   const words = extractWords(transcript.data.monologues, config.diarize);
-  input.onProgress?.(1);
+  report(1);
   return {
     segments: toTimeline(groupWordsForLanguage(words, config.language || job.language), input.info.durationSec),
     language: config.language ?? languageCode(job.language),

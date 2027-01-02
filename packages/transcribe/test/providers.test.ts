@@ -2112,6 +2112,35 @@ describe("upload progress", () => {
     expect(input.progress.at(-1)).toBe(1);
   });
 
+  it("reports upload slices for revai before polling, and never goes down when the upload is sent again", async () => {
+    const input = await audioInput(16);
+    let beforeUploadAnswer: number[] = [];
+    let posts = 0;
+    let polls = 0;
+    server = await fakeServer((req, res) => {
+      if (req.url === "/speechtotext/v1/jobs" && req.method === "POST") {
+        if (posts++ === 0) {
+          beforeUploadAnswer = [...input.progress];
+          res.setHeader("retry-after", "0");
+          return json(res, {}, 429);
+        }
+        return json(res, { id: "rev-prog", status: "in_progress" });
+      }
+      if (req.url === "/speechtotext/v1/jobs/rev-prog") {
+        return json(res, { id: "rev-prog", status: ++polls < 2 ? "in_progress" : "transcribed" });
+      }
+      if (req.url === "/speechtotext/v1/jobs/rev-prog/transcript") {
+        return json(res, { monologues: [{ speaker: 0, elements: [{ type: "text", value: "Hi", ts: 0, end_ts: 0.9 }] }] });
+      }
+      json(res, {}, 404);
+    });
+    await transcribeRevAI(input, { apiKey: KEY, baseUrl: server.url }, { pollIntervalMs: 5 });
+    expect(posts).toBe(2);
+    assertStrictlyIncreasing(beforeUploadAnswer, 4, 0.2);
+    assertStrictlyIncreasing(input.progress, 5, 1);
+    expect(input.progress.at(-1)).toBe(1);
+  });
+
   it.each([
     { name: "deepgram", status: 429 },
     { name: "deepgram", status: 503 },
