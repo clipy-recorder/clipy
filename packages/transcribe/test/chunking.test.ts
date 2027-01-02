@@ -1064,6 +1064,26 @@ describe("grouping", () => {
     ]);
   });
 
+  it.each([
+    ["《", "》"],
+    ["【", "】"],
+    ["〈", "〉"],
+  ])("keeps Chinese opening punctuation %s%s with the speaker who says it", (open, close) => {
+    const words = [
+      { start: 0, end: 1, text: "哪本书？", speaker: "A" },
+      { start: 1.2, end: 1.2, text: open, speaker: "B" },
+      { start: 1.2, end: 1.8, text: "活着", speaker: "B" },
+      { start: 1.8, end: 1.8, text: close, speaker: "B" },
+    ];
+
+    const segments = groupWordsForLanguage(words, "zh", `哪本书？${open}活着${close}`);
+
+    expect(segments.map(({ speaker, text }) => [speaker, text])).toEqual([
+      ["A", "哪本书？"],
+      ["B", `${open}活着${close}`],
+    ]);
+  });
+
   it("handles unspaced joiner, whitespace tokens, boundaries, and multiple punctuation tokens", () => {
     // Unspaced (CJK) with post-pause full stop and closing quote
     expect(

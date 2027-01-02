@@ -503,7 +503,7 @@ export interface TimedWord {
 const SENTENCE_END =
   /[.!?…。！？\u0964\u0965\u061F\u06D4\u0589\u1362\u1367\u104B\u17D4]["'’”)\]}」』）]?$/;
 /** Opening punctuation that begins a phrase rather than closing the previous one. */
-const OPENING_PUNCT = /^[(\[{“‘「『（¿¡]/u;
+const OPENING_PUNCT = /^[(\[{“‘「『（¿¡《【〈]/u;
 
 // Providers use both ISO 639-1 and 639-3, sometimes with a region or script subtag.
 const UNSPACED_LANGUAGE = /^(?:ja|jpn|zh|zho|chi|cmn|yue|th|tha|lo|lao|km|khm|my|mya|bur)(?:[-_]|$)/i;
