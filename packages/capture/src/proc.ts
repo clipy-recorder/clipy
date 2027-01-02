@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { accessSync, constants, statSync } from "node:fs";
-import { delimiter, join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import type { Platform } from "./types.js";
 
 export function currentPlatform(): Platform {
@@ -115,7 +115,14 @@ export function ffprobePath(platform: Platform = currentPlatform(), env: NodeJS.
   const ffmpeg = ffmpegPath(platform, env);
   if (ffmpeg) {
     const sibling = ffmpeg.replace(/ffmpeg(\.exe)?$/i, (_m, ext: string | undefined) => `ffprobe${ext ?? ""}`);
-    if (sibling !== ffmpeg && findExecutable(sibling, platform, env)) return sibling;
+    if (sibling !== ffmpeg) {
+      if (findExecutable(sibling, platform, env)) return sibling;
+    } else {
+      // No "ffmpeg" to swap (e.g. ffmpeg-7): try a conventional ffprobe in the same folder.
+      const ext = /\.exe$/i.test(ffmpeg) ? ".exe" : "";
+      const inFolder = join(dirname(ffmpeg), `ffprobe${ext}`);
+      if (findExecutable(inFolder, platform, env)) return inFolder;
+    }
   }
   return findExecutable("ffprobe", platform, env, true);
 }
