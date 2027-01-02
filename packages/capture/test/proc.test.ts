@@ -231,6 +231,13 @@ describe("ffprobePath", () => {
     expect(ffprobePath("linux", { PATH: [lone, elsewhere].join(delimiter) })).toBe(onPath);
   });
 
+  it("finds a plain ffprobe beside an ffmpeg whose name has no 'ffmpeg' to swap", () => {
+    const dir = tempDir();
+    const ffmpeg = stub(dir, "ffmpeg-7");
+    const ffprobe = stub(dir, "ffprobe");
+    expect(ffprobePath("linux", { PATH: tempDir(), CLIPY_FFMPEG: ffmpeg })).toBe(ffprobe);
+  });
+
   it("falls back to ffprobe on PATH when there is no ffmpeg at all", () => {
     const dir = tempDir();
     const ffprobe = stub(dir, "ffprobe");
