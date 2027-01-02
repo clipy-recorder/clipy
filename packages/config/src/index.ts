@@ -29,7 +29,7 @@
  */
 import { randomBytes } from "node:crypto";
 import { chmodSync, lstatSync, mkdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { PROVIDER_BASE_URLS, type ModelProvider } from "@clipy/moments";
 import { ConfigError } from "./errors.js";
 import { configPath, envValue } from "./paths.js";
@@ -475,7 +475,9 @@ export function saveConfig(patch: Partial<StoredConfig>, env: NodeJS.ProcessEnv 
   } catch (error) {
     throw cannotWrite(error);
   }
-  const temp = `${target}.${randomBytes(6).toString("hex")}.tmp`;
+  // The temporary name keeps its own length so that it fits next to a
+  // destination name that already uses the full 255 byte budget.
+  const temp = join(dirname(target), `.clipy-config-${randomBytes(6).toString("hex")}.tmp`);
   try {
     writeFileSync(temp, `${JSON.stringify(parsed.data, null, 2)}\n`, { mode: 0o600 });
     chmodSync(temp, 0o600);
