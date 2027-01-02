@@ -116,6 +116,24 @@ fn openai_compatible_splits_large_audio_and_merges_offsets() {
     assert!(reqs.iter().all(|r| r.body.len() < max as usize + 2048));
 }
 
+#[test]
+fn quiet_speech_is_sent_to_the_provider() {
+    // The recording above at about -48 dBFS: every sample is under -30 dB.
+    let mut pcm = audio(25.0, &[(9.0, 10.5), (19.0, 20.5)]);
+    pcm.iter_mut().for_each(|s| *s *= 0.01);
+    let cancel = CancelToken::new();
+    let mut sent = 0;
+    run_in_pieces(&AudioInput::new(&pcm, &cancel), 12.0, 12.0, |_, _| {
+        sent += 1;
+        Ok(PieceOutput {
+            segments: Vec::new(),
+            language: None,
+        })
+    })
+    .unwrap();
+    assert_eq!(sent, 3);
+}
+
 /// A 25 s recording with pauses near 10 s and 20 s, sent as three pieces of
 /// at most 12 s. `status_for` gets the request number (from 1) and returns
 /// the HTTP status to answer it with.

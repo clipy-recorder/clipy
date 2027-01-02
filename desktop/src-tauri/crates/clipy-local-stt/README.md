@@ -275,7 +275,9 @@ finds its cache from `OUT_DIR`).
 Silence detection is the same energy rule the TS package and Clipy's hosted
 worker use (ffmpeg `silencedetect=noise=-30dB:d=0.4`), reimplemented over the
 samples: a sample under -30 dBFS is quiet, a quiet run of at least 0.4 s is a
-silence. Silero VAD was considered and not used: it is another model to
+silence. In a recording whose level is under -35 dBFS the threshold is 12 dB
+under that level instead, so speech from a mic with low gain is not taken for
+silence (`Silences::measure` in `audio.rs`, a port of `silenceThresholds`). Silero VAD was considered and not used: it is another model to
 download, verify and ask consent for; cuts only need a pause, which the energy
 rule finds in normal speech; and the same rule keeps CLI and app transcripts
 identical. Its weakness is constant background noise (a fan, music), where no
