@@ -2729,6 +2729,30 @@ describe("revai", () => {
     await expectSafeError(transcribeRevAI(await audioInput(1), { apiKey: KEY, baseUrl: server.url }, { pollIntervalMs: 5 }), "revai", 500);
     expect(polls).toBe(5);
   });
+
+  it("rejects an HTTP 200 error object from the transcript endpoint without reporting completion", async () => {
+    server = await fakeServer((req, res) => {
+      if (req.url === "/speechtotext/v1/jobs/rev-err/transcript") return json(res, { error: SECRET_TEXT });
+      return json(res, { id: "rev-err", status: "transcribed" });
+    });
+    const progress: number[] = [];
+    const input = { ...(await audioInput(1)), onProgress: (f: number) => progress.push(f) };
+    await expectSafeError(transcribeRevAI(input, { apiKey: KEY, baseUrl: server.url }), "revai", 200);
+    expect(progress).not.toContain(1);
+  });
+
+  it.each([{}, { monologues: [] }])("accepts valid empty transcript payload %j", async (payload) => {
+    server = await fakeServer((req, res) => {
+      if (req.url === "/speechtotext/v1/jobs/rev-empty/transcript") return json(res, payload);
+      return json(res, { id: "rev-empty", status: "transcribed" });
+    });
+    const progress: number[] = [];
+    const input = { ...(await audioInput(1)), onProgress: (f: number) => progress.push(f) };
+    const r = await transcribeRevAI(input, { apiKey: KEY, baseUrl: server.url });
+    expect(r.segments).toEqual([]);
+    expect(r.engine).toBe("revai");
+    expect(progress).toContain(1);
+  });
 });
 
 describe("speechmatics", () => {

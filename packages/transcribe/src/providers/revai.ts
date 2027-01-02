@@ -208,14 +208,16 @@ export async function transcribeRevAI(
     clearTimeout(timer);
   }
 
-  const transcript = Transcript.safeParse(
-    await requestJson(
-      provider,
-      joinUrl(base, `speechtotext/v1/jobs/${encodeURIComponent(job.id)}/transcript`),
-      { headers: { ...auth, Accept: REVAI_TRANSCRIPT_ACCEPT } },
-      input.signal,
-    ),
+  const rawTranscript = await requestJson(
+    provider,
+    joinUrl(base, `speechtotext/v1/jobs/${encodeURIComponent(job.id)}/transcript`),
+    { headers: { ...auth, Accept: REVAI_TRANSCRIPT_ACCEPT } },
+    input.signal,
   );
+  if (rawTranscript !== null && typeof rawTranscript === "object" && "error" in rawTranscript && !("monologues" in rawTranscript)) {
+    throw new ProviderError(provider, 200, "unexpected answer shape");
+  }
+  const transcript = Transcript.safeParse(rawTranscript);
   if (!transcript.success) throw new ProviderError(provider, 200, "unexpected answer shape");
 
   // Rev.ai diarizes by default; retain its labels only when requested.
